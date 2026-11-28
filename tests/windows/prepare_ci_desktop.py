@@ -1,0 +1,91 @@
+"""Dismiss one identified onboarding window on disposable GitHub ARM runners."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import ctypes as C
+import json
+import os
+import sys
+import time
+from ctypes import wintypes as W
+from pathlib import Path
+
+
+def prepare(backend_root: Path, evidence_dir: Path):
+    if not (
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+        and os.environ.get("RUNNER_OS") == "Windows"
+        and os.environ.get("RUNNER_ARCH", "").upper() == "ARM64"
+    ):
+        raise RuntimeError("This fixture preparation is only for a disposable GitHub Windows ARM runner")
+    sys.path.insert(0, str(backend_root.resolve()))
+    from reach_windows.backend import WindowsBackend
+
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    backend = WindowsBackend(evidence_dir / "preparation-state")
+    candidates = {target["hwnd"]: target for target in backend.targets()}
+    # EnumWindows enumerates desktop-app top-level windows; the runner's
+    # immersive CoreWindow may only be visible through GetForegroundWindow.
+    foreground = backend.u.GetForegroundWindow()
+    if foreground:
+        candidates[foreground] = backend._window(foreground)
+    matches = [
+        target
+        for target in candidates.values()
+        if target["title"] == "Microsoft account"
+        and target["class"] == "Windows.UI.Core.CoreWindow"
+        and target["app"].lower() == "wwahost.exe"
+    ]
+    report = {
+        "matches": len(matches),
+        "foreground": candidates.get(foreground),
+        "windows": [],
+    }
+    for target in matches:
+        # Validate the exact system executable as well as title/class/PID before
+        # sending a normal window-close request. Never kill a named process.
+        handle = backend.k.OpenProcess(0x1000, False, target["pid"])
+        if not handle:
+            raise RuntimeError("Could not verify the onboarding process")
+        try:
+            value, size = C.create_unicode_buffer(32768), W.DWORD(32768)
+            if not backend.k.QueryFullProcessImageNameW(handle, 0, value, C.byref(size)):
+                raise RuntimeError("Could not verify the onboarding executable")
+            expected = Path(os.environ["SystemRoot"]) / "System32" / "WWAHost.exe"
+            if Path(value.value) != expected:
+                raise RuntimeError("Unexpected executable for the onboarding window: " + value.value)
+        finally:
+            backend.k.CloseHandle(handle)
+        observed = backend.observe(target)
+        png = base64.b64decode(observed["screenshot"].pop("base64"))
+        stem = f"onboarding-{target['hwnd']:x}"
+        (evidence_dir / f"{stem}.png").write_bytes(png)
+        (evidence_dir / f"{stem}.json").write_text(json.dumps(observed, indent=2), encoding="utf-8")
+        hwnd = backend._resolve(target)
+        backend.u.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+        backend.u.PostMessageW.restype = W.BOOL
+        if not backend.u.PostMessageW(hwnd, 0x10, 0, 0):
+            raise RuntimeError("Windows rejected the exact onboarding window close request")
+        until = time.monotonic() + 10
+        while time.monotonic() < until and backend.u.IsWindowVisible(hwnd):
+            time.sleep(0.1)
+        if backend.u.IsWindowVisible(hwnd) or backend._owns_foreground(hwnd):
+            raise RuntimeError("The exact onboarding window did not close; no broader cleanup attempted")
+        report["windows"].append({"target": target, "operation": "WM_CLOSE", "disappeared": True})
+    (evidence_dir / "preparation.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--backend-root", required=True, type=Path)
+    parser.add_argument("--evidence-dir", required=True, type=Path)
+    args = parser.parse_args()
+    print(json.dumps(prepare(args.backend_root, args.evidence_dir)))
+
+
+if __name__ == "__main__":
+    main()

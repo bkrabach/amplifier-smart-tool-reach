@@ -81,6 +81,9 @@ jobs:
       - name: Installed private Linux desktop check
         if: runner.os == 'Linux'
         run: uv run python tests/linux/package_smoke.py dist/reach/reach output/native-package-smoke
+      - name: Prepare disposable Windows ARM desktop
+        if: matrix.platform == 'windows-arm64'
+        run: uv run python tests/windows/prepare_ci_desktop.py --backend-root platforms/windows --evidence-dir output/windows-ci-preparation
       - name: Installed native Windows check
         if: runner.os == 'Windows'
         run: uv run python tests/windows/binary_smoke.py --binary dist/reach/reach.exe --evidence-dir output/windows-native-package --expected-architecture ${{ matrix.architecture }}
@@ -111,6 +114,7 @@ jobs:
             output/windows-native-package/binary-result.json
             output/windows-native-package/*.png
             output/windows-native-package/server-*.log
+            output/windows-ci-preparation/**
           if-no-files-found: ignore
           retention-days: 7
       - name: Native Mac acceptance evidence

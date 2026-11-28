@@ -198,6 +198,7 @@ func activity(_ target: [String: Any]) -> [String: Any] {
         return ["idle_seconds":appIdle, "desktop_idle_seconds":desktopIdle,
                 "scope":"app", "frontmost":isFront, "input_monitoring":eventTap != nil,
                 "held_input":inputHeld, "held_key_count":physicalKeys.count, "held_button_count":physicalButtons.count,
+                "agent_held_key_count":heldKeys.count,"agent_held_button_count":heldButtons.count,
                 "attribution":eventTap != nil ? "tagged-native-events" : "foreground-idle-fallback"]
     }
 }

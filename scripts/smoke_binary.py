@@ -14,6 +14,28 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
+def remove_fixture(state: Path):
+    # Chromium-family children can release, delete, or finish writing profile
+    # files shortly after shutdown. Retry only these observed teardown races,
+    # and require the whole owned fixture directory to be removed.
+    for attempt in range(50):
+        try:
+            shutil.rmtree(state)
+            return
+        except FileNotFoundError:
+            if not state.exists():
+                return
+            if attempt == 49:
+                raise
+        except OSError as error:
+            if attempt == 49 or not (
+                error.errno == errno.ENOTEMPTY
+                or (os.name == "nt" and isinstance(error, PermissionError))
+            ):
+                raise
+        time.sleep(0.1)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
@@ -135,20 +157,7 @@ def main():
             }
         finally:
             stop()
-            # Chromium-family child processes can release or finish writing
-            # profile files shortly after shutdown. Retry only the observed
-            # teardown races, and require this owned fixture to be removed.
-            for attempt in range(50):
-                try:
-                    shutil.rmtree(state)
-                    break
-                except OSError as error:
-                    if attempt == 49 or not (
-                        error.errno == errno.ENOTEMPTY
-                        or (os.name == "nt" and isinstance(error, PermissionError))
-                    ):
-                        raise
-                    time.sleep(0.1)
+            remove_fixture(state)
     print(json.dumps(report))
 
 

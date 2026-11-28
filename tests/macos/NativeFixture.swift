@@ -6,7 +6,16 @@ final class Pad: NSView {
     var scrolls = 0
     override var acceptsFirstResponder: Bool { true }
     override func draw(_ rect: NSRect) { NSColor.controlBackgroundColor.setFill(); rect.fill() }
-    override func mouseDown(with event: NSEvent) { label.stringValue = "pointer down" }
+    override func mouseDown(with event: NSEvent) {
+        label.stringValue = "pointer down"
+        if let marker = ProcessInfo.processInfo.environment["REACH_NATIVE_INTERRUPT_MARKER"],
+           let mode = try? String(contentsOfFile:marker+".armed",encoding:.utf8) {
+            try? FileManager.default.removeItem(atPath:marker+".armed")
+            try? Data("mouse down\n".utf8).write(to:URL(fileURLWithPath:marker+".started"))
+            if mode == "block" { Thread.sleep(forTimeInterval:2) }
+            try? Data("ready\n".utf8).write(to:URL(fileURLWithPath:marker+".finished"))
+        }
+    }
     override func mouseDragged(with event: NSEvent) { drags += 1; label.stringValue = "drag \(drags)" }
     override func mouseUp(with event: NSEvent) { label.stringValue = "pointer up \(drags)" }
     override func scrollWheel(with event: NSEvent) { scrolls += 1; label.stringValue = "scroll \(scrolls)" }

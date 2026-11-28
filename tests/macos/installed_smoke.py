@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import signal
 import subprocess
 import tempfile
 import threading
@@ -33,6 +32,7 @@ def run(args):
     owned_targets = []
     external_work = tempfile.TemporaryDirectory(prefix="reach-native-event-")
     external_program = Path(external_work.name) / "external-input"
+    interrupt_marker = Path(external_work.name) / "interruption"
 
     def record(name, evidence):
         report["checks"].append({"name": name, "passed": True, "evidence": evidence})
@@ -76,6 +76,7 @@ def run(args):
             [str(Path(args.fixture) / "Contents/MacOS/ReachNativeTest")],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env={**os.environ, "REACH_NATIVE_INTERRUPT_MARKER": str(interrupt_marker)},
         )
         deadline = time.monotonic() + 15
         while True:
@@ -150,42 +151,66 @@ def run(args):
             except RuntimeError as error:
                 errors.append(str(error))
 
-        thread = threading.Thread(target=dragging)
-        thread.start()
-        time.sleep(0.3)
+        def start_interruptible_drag(*, block=False):
+            # Start with the pointer already at the owned drag origin. A file
+            # acknowledgment proves the fixture consumed down before we test
+            # interruption, rather than counting an earlier yield as success.
+            act(a, "window_focus", {})
+            act(a, "click", {"x": x, "y": y})
+            wait_idle(a)
+            errors.clear()
+            for suffix in (".started", ".finished"):
+                interrupt_marker.with_suffix(suffix).unlink(missing_ok=True)
+            interrupt_marker.with_suffix(".armed").write_text("block" if block else "observe")
+            running = threading.Thread(target=dragging)
+            running.start()
+            end = time.monotonic() + 5
+            while not interrupt_marker.with_suffix(".started").exists():
+                assert running.is_alive() and not errors, errors
+                if time.monotonic() >= end:
+                    raise RuntimeError("The fixture did not acknowledge its drag mouse-down")
+                time.sleep(0.01)
+            time.sleep(0.05)
+            assert running.is_alive() and not errors, errors
+            held = backend.activity(a)
+            assert held["agent_held_button_count"] == 1, held
+            return running, held
+
+        thread, before = start_interruptible_drag()
         cancel.set()
         backend.release_inputs()
+        after = backend.activity(a)
+        assert after["agent_held_button_count"] == after["agent_held_key_count"] == 0, after
         thread.join(timeout=5)
-        assert not thread.is_alive() and errors
-        record("cancel_mid_drag_releases_inputs", errors)
+        assert not thread.is_alive() and any("Native action cancelled" in error for error in errors), errors
+        record(
+            "cancel_mid_drag_releases_inputs",
+            {"mouse_down_acknowledged": True, "before": before, "after": after, "errors": list(errors)},
+        )
         cancel.clear()
-        errors.clear()
-        wait_idle(a)
-        thread = threading.Thread(target=dragging)
-        thread.start()
-        time.sleep(0.3)
-        # Freeze only this synthetic target to make AX IPC wait. Stop must
-        # still release input promptly while the target cannot answer it.
-        try:
-            os.kill(fixture_process.pid, signal.SIGSTOP)
-            time.sleep(0.1)
-            started = time.monotonic()
-            backend.release_inputs()
-            release_seconds = time.monotonic() - started
-        finally:
-            os.kill(fixture_process.pid, signal.SIGCONT)
+        thread, before = start_interruptible_drag(block=True)
+        assert not interrupt_marker.with_suffix(".finished").exists()
+        started = time.monotonic()
+        backend.release_inputs()
+        release_seconds = time.monotonic() - started
+        assert not interrupt_marker.with_suffix(".finished").exists()
+        after = backend.activity(a)
+        assert after["agent_held_button_count"] == after["agent_held_key_count"] == 0, after
         thread.join(timeout=5)
-        assert not thread.is_alive() and errors
+        assert not thread.is_alive() and any("Native action cancelled" in error for error in errors), errors
         assert release_seconds < 0.75, release_seconds
         record(
             "stop_release_does_not_wait_for_unresponsive_target",
-            {"release_seconds": release_seconds, "synthetic_target_suspended": True, "errors": errors},
+            {
+                "release_seconds": release_seconds,
+                "mouse_down_acknowledged": True,
+                "target_ui_blocked_during_release": True,
+                "before": before,
+                "after": after,
+                "errors": list(errors),
+            },
         )
-        errors.clear()
-        wait_idle(a)
-        thread = threading.Thread(target=dragging)
-        thread.start()
-        time.sleep(0.3)
+        thread, before = start_interruptible_drag()
         # A separate OS event source exercises attribution through the native
         # event tap. This is simulated external input, not a physical-user claim.
         subprocess.run(
@@ -193,7 +218,18 @@ def run(args):
         )
         thread.join(timeout=5)
         assert not thread.is_alive() and any("Yielded to physical user input" in e for e in errors), errors
-        record("yield_to_external_untagged_native_event", {"simulation": True, "errors": errors})
+        after = backend.activity(a)
+        assert after["agent_held_button_count"] == after["agent_held_key_count"] == 0, after
+        record(
+            "yield_to_external_untagged_native_event",
+            {
+                "simulation": True,
+                "mouse_down_acknowledged": True,
+                "before": before,
+                "after": after,
+                "errors": list(errors),
+            },
+        )
         # Human-activity yield does not latch a durable stop in this backend.
         wait_idle(a)
         act(a, "keys", {"keys": "left"})
