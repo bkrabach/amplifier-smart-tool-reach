@@ -155,7 +155,28 @@ def run(args):
             # Start with the pointer already at the owned drag origin. A file
             # acknowledgment proves the fixture consumed down before we test
             # interruption, rather than counting an earlier yield as success.
-            act(a, "window_focus", {})
+            for attempt in range(1, 4):
+                wait_idle(a)
+                view = observation(a)
+                assert view["accessibility"]["title"] == "Reach Native Test A"
+                preparation = {"attempt": attempt, "target": a["id"], "block": block}
+                report.setdefault("fixture_focus_preparations", []).append(preparation)
+                try:
+                    backend.action(a, "window_focus", {})
+                except RuntimeError as error:
+                    preparation["error"] = str(error)
+                    # macOS activation can still be completing from the prior
+                    # foreground restoration. This exact error proves no input
+                    # was sent. Retry only focus preparation after a new view;
+                    # never replay keys, gestures, or uncertain mutations.
+                    if str(error) != "Selected app did not acquire foreground focus; input was not sent":
+                        raise
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.2)
+                else:
+                    preparation["focused"] = True
+                    break
             act(a, "click", {"x": x, "y": y})
             wait_idle(a)
             errors.clear()
