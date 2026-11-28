@@ -10,15 +10,8 @@ function Export-BuildVariable([string] $Name, [string] $Value) {
 }
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\**\bin\Hostarm64\arm64\dumpbin.exe' |
-    Select-Object -First 1
-if (-not $dumpbin) { throw 'The native ARM64 MSVC toolchain is required.' }
-$nativeCompiler = Join-Path (Split-Path $dumpbin -Parent) 'cl.exe'
-if (-not (Test-Path $nativeCompiler)) { throw 'The native ARM64 C/C++ compiler is missing.' }
-Export-BuildVariable REACH_ARM64_MSVC_COMPILER $nativeCompiler
-Export-BuildVariable CC $nativeCompiler
-Export-BuildVariable CXX $nativeCompiler
 $visualStudio = (& $vswhere -latest -products '*' -property installationPath | Select-Object -First 1)
+if (-not $visualStudio) { throw 'The native ARM64 MSVC toolchain is required.' }
 $devcmd = Join-Path $visualStudio 'Common7\Tools\VsDevCmd.bat'
 $nativeEnvironment = & cmd.exe /d /s /c "`"$devcmd`" -no_logo -arch=arm64 -host_arch=arm64 >nul && set"
 if ($LASTEXITCODE -ne 0) { throw 'Could not activate the native ARM64 MSVC environment.' }
@@ -33,6 +26,34 @@ foreach ($line in $nativeEnvironment) {
         if ($name -in $buildVariables) { Export-BuildVariable $name $line.Substring($separator + 1) }
     }
 }
+# Match the compiler to the headers/libraries selected by VsDevCmd; an image
+# may contain several older toolsets alongside its current default.
+if (-not $env:VCToolsInstallDir) { throw 'VsDevCmd did not select an MSVC toolset.' }
+$nativeBin = Join-Path $env:VCToolsInstallDir 'bin\Hostarm64\arm64'
+$nativeCompiler = Join-Path $nativeBin 'cl.exe'
+$dumpbin = Join-Path $nativeBin 'dumpbin.exe'
+if (-not (Test-Path $nativeCompiler) -or -not (Test-Path $dumpbin)) {
+    throw 'The selected toolset lacks native ARM64 compiler utilities.'
+}
+Export-BuildVariable REACH_ARM64_MSVC_COMPILER $nativeCompiler
+Export-BuildVariable CC $nativeCompiler
+Export-BuildVariable CXX $nativeCompiler
+Write-Host "MSVC toolset $env:VCToolsVersion; compiler $((Get-Item $nativeCompiler).VersionInfo.FileVersion) at $nativeCompiler"
+$compilerProbe = Join-Path $env:RUNNER_TEMP 'reach-arm64-msvc-probe'
+New-Item -ItemType Directory -Path $compilerProbe -Force | Out-Null
+$probeSource = Join-Path $compilerProbe 'probe.cpp'
+@'
+#include <vector>
+#ifndef _M_ARM64
+#error Expected native ARM64 compiler
+#endif
+int main() { std::vector<int> values{1, 2}; return values.size() == 2 ? 0 : 1; }
+'@ | Set-Content -LiteralPath $probeSource -Encoding ascii
+$probeExe = Join-Path $compilerProbe 'probe.exe'
+& $nativeCompiler /nologo /EHsc /MD /std:c++17 "/Fe$probeExe" "/Fo$(Join-Path $compilerProbe 'probe.obj')" $probeSource
+if ($LASTEXITCODE -ne 0) { throw 'Native ARM64 compiler and standard-library headers do not agree.' }
+& $probeExe
+if ($LASTEXITCODE -ne 0) { throw 'Native ARM64 compiled executable did not run successfully.' }
 # primp's pinned cmake crate predates the runner's Visual Studio version.
 # Ninja uses the native compiler environment without guessing a VS generator.
 Export-BuildVariable CMAKE_GENERATOR 'Ninja'
@@ -70,6 +91,8 @@ function Assert-Arm64Code([string] $Path) {
 }
 Assert-Arm64Code (Join-Path $clang 'clang.exe')
 Assert-Arm64Code (Join-Path $clang 'libclang.dll')
+Assert-Arm64Code $probeExe
+Write-Host 'Native ARM64 compiler, standard library, executable and LLVM binding tools verified.'
 
 $rustHost = (& rustc -vV | Select-String '^host:').ToString()
 if ($LASTEXITCODE -ne 0) { throw 'Native Rust is required on the Windows ARM runner.' }

@@ -128,10 +128,26 @@ def main():
 
         def key(value):
             before = ratio()
-            receipt = engine.call(
-                "desktop.action",
-                {"target": target, "action": "keys", "params": {"keys": value}, "wait_seconds": 30},
-            )
+            try:
+                receipt = engine.call(
+                    "desktop.action",
+                    {"target": target, "action": "keys", "params": {"keys": value}, "wait_seconds": 30},
+                )
+            except ReachError as error:
+                if error.code != "stopped":
+                    # Observe an uncertain result without replaying the key.
+                    failure = {"keys": value, "ratio_before": before, "error": str(error)}
+                    try:
+                        failure["ratio_after"] = ratio()
+                        failure["owned_windows"] = [
+                            {k: row.get(k) for k in ("id", "window_id", "geometry", "onscreen")}
+                            for row in engine.call("desktop.targets")
+                            if row.get("pid") == edge.pid
+                        ]
+                    except Exception as readback_error:
+                        failure["readback_error"] = str(readback_error)
+                    report["failed_native_action_readback"] = failure
+                raise
             result = receipt["result"]
             if result.get("code") == "reobserve_required":
                 # Validate the fresh target view; the caller then recomputes its

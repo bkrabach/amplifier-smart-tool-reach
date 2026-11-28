@@ -249,10 +249,6 @@ func native<T>(_ target: [String: Any], admitted: UInt64, restoreFocus: Bool = t
     let previous = NSWorkspace.shared.frontmostApplication
     let previousAX = previous.map { attr(AXUIElementCreateApplication($0.processIdentifier), kAXFocusedWindowAttribute) }
     guard let app = NSRunningApplication(processIdentifier: pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0)) else { throw Failure("Target app exited") }
-    guard app.activate(options: []) else { throw Failure("macOS could not activate the selected app") }
-    AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
-    AXUIElementSetAttributeValue(ax, kAXMainAttribute as CFString, kCFBooleanTrue)
-    AXUIElementSetAttributeValue(ax, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     defer {
         releaseInputs(cancel:false)
         if restoreFocus && locked({ lastHuman <= human }), NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier {
@@ -262,6 +258,31 @@ func native<T>(_ target: [String: Any], admitted: UInt64, restoreFocus: Bool = t
                 AXUIElementPerformAction(old as! AXUIElement, kAXRaiseAction as CFString)
             }
         }
+    }
+    // App activation is asynchronous. Let it finish before choosing a window,
+    // otherwise activation can replace that choice during the first key event.
+    // Leave an already focused target alone rather than starting another focus
+    // transition for every action.
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
+        guard app.activate(options: []) else { throw Failure("macOS could not activate the selected app") }
+        for _ in 0..<100 {
+            try check(initial,human,target:target,foreground:false)
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { break }
+            Thread.sleep(forTimeInterval:0.01)
+        }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+            throw Failure("Selected app did not acquire foreground focus; input was not sent")
+        }
+    }
+    try check(initial,human,target:target,foreground:false)
+    let focused = attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute)
+    let alreadyFocused: Bool
+    if let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() { alreadyFocused = sameWindow(focused as! AXUIElement,row) }
+    else { alreadyFocused = false }
+    if !alreadyFocused {
+        AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(ax, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(ax, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
     var ready = false
     var focusFailure: Error?
