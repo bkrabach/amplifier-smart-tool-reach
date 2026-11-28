@@ -1,9 +1,14 @@
 """Check an actual installed folder without importing Reach from the checkout."""
 
 import argparse
+import errno
 import json
+import os
+import shutil
+import signal
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -16,6 +21,37 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve()
     process = None
+
+    def stop():
+        if process is None:
+            return
+        if os.name == "nt":
+            if process.poll() is None:
+                # Windows terminate() kills only the helper. Its owned browser
+                # and driver may otherwise retain this test's profile handles.
+                subprocess.run(
+                    ["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
+                    capture_output=True,
+                    check=False,
+                )
+            process.wait(timeout=15)
+        else:
+            # start() gives this fixture its own process group, including any
+            # browser children. Never match or terminate another host process.
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=15)
+
     with tempfile.TemporaryDirectory(prefix="reach-installed-smoke-") as directory:
         state = Path(directory)
 
@@ -25,6 +61,7 @@ def main():
                 [str(binary), "--state-dir", str(state), "serve", "--port", "0"],
                 stdout=subprocess.PIPE,
                 text=True,
+                start_new_session=os.name != "nt",
             )
             startup = json.loads(process.stdout.readline())
             assert startup["listening"].startswith("http://127.0.0.1:")
@@ -74,8 +111,7 @@ def main():
             assert observed["screenshot"]["base64"]
             call("browser.close", {"target": page})
             call("control.stop")
-            process.terminate()
-            process.wait(timeout=15)
+            stop()
             connection = start()
             assert call("system.info")["device_id"] == info["device_id"]
             stopped = call("control.status")
@@ -84,27 +120,36 @@ def main():
             call("control.resume", {"generation": stopped["generation"]})
             page = call("browser.open")["result"]["target"]
             call("browser.close", {"target": page})
-            print(
-                json.dumps(
-                    {
-                        "passed": True,
-                        "info": info,
-                        "checks": [
-                            "bundled_browser_launch",
-                            "observed_form_effect",
-                            "screenshot",
-                            "device_identity_after_restart",
-                            "durable_stop",
-                            "stop_rejects_input",
-                            "explicit_resume",
-                        ],
-                    }
-                )
-            )
+            report = {
+                "passed": True,
+                "info": info,
+                "checks": [
+                    "bundled_browser_launch",
+                    "observed_form_effect",
+                    "screenshot",
+                    "device_identity_after_restart",
+                    "durable_stop",
+                    "stop_rejects_input",
+                    "explicit_resume",
+                ],
+            }
         finally:
-            if process is not None and process.poll() is None:
-                process.terminate()
-                process.wait(timeout=15)
+            stop()
+            # Chromium-family child processes can release or finish writing
+            # profile files shortly after shutdown. Retry only the observed
+            # teardown races, and require this owned fixture to be removed.
+            for attempt in range(50):
+                try:
+                    shutil.rmtree(state)
+                    break
+                except OSError as error:
+                    if attempt == 49 or not (
+                        error.errno == errno.ENOTEMPTY
+                        or (os.name == "nt" and isinstance(error, PermissionError))
+                    ):
+                        raise
+                    time.sleep(0.1)
+    print(json.dumps(report))
 
 
 if __name__ == "__main__":

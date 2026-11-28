@@ -31,6 +31,9 @@ foreach ($line in $nativeEnvironment) {
 # primp's pinned cmake crate predates the runner's Visual Studio version.
 # Ninja uses the native compiler environment without guessing a VS generator.
 Export-BuildVariable CMAKE_GENERATOR 'Ninja'
+Export-BuildVariable CMAKE_TOOLCHAIN_FILE (Join-Path $PSScriptRoot 'arm64-msvc.cmake')
+# Cargo's default nested sdist paths exceed CMake's Windows object-path budget.
+Export-BuildVariable CARGO_TARGET_DIR (Join-Path $env:RUNNER_TEMP 'reach-arm64-cargo')
 $clang = Join-Path $env:ProgramFiles 'LLVM\bin'
 if (Test-Path (Join-Path $clang 'libclang.dll')) { Export-BuildVariable LIBCLANG_PATH $clang }
 function Assert-Arm64Archive([string] $Path) {

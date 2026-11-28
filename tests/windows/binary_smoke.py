@@ -94,6 +94,15 @@ def main():
         report["checks"].append({"name": name, "passed": True, **detail})
         print(name, flush=True)
 
+    def stop_helper():
+        if process and process.poll() is None:
+            subprocess.run(
+                ["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+            )
+            process.wait(timeout=10)
+
     def launch(number):
         nonlocal process, log, local
         log = (root / f"server-{number}.log").open("w", encoding="utf-8")
@@ -280,8 +289,7 @@ def main():
             raise AssertionError("Stop cleared on idle")
         except ReachError as error:
             assert error.code == "stopped", error
-        process.terminate()
-        process.wait(timeout=10)
+        stop_helper()
         log.close()
         launch(2)
         state = call("control.status", {"scope": target["id"]})
@@ -378,9 +386,7 @@ def main():
         report["error"] = repr(error)
         raise
     finally:
-        if process and process.poll() is None:
-            process.terminate()
-            process.wait(timeout=10)
+        stop_helper()
         if log:
             log.close()
         if fixture and fixture.poll() is None:

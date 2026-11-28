@@ -6,6 +6,7 @@ input to the synthetic fixture; it does not inspect or alter another app.
 
 import argparse
 import json
+import select
 import subprocess
 import time
 from pathlib import Path
@@ -29,6 +30,8 @@ def main():
         serial += 1
         helper.stdin.write(json.dumps({"id": str(serial), "method": method, **params}) + "\n")
         helper.stdin.flush()
+        if not select.select([helper.stdout], [], [], 15)[0]:
+            raise RuntimeError("Native modal fixture request timed out")
         reply = json.loads(helper.stdout.readline())
         if "error" in reply:
             raise RuntimeError(reply["error"])

@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -29,6 +30,8 @@ def run(args):
     report = {"platform": "macos", "checks": [], "started": time.time()}
     fixture_process = None
     owned_targets = []
+    external_work = tempfile.TemporaryDirectory(prefix="reach-native-event-")
+    external_program = Path(external_work.name) / "external-input"
 
     def record(name, evidence):
         report["checks"].append({"name": name, "passed": True, "evidence": evidence})
@@ -56,6 +59,18 @@ def run(args):
         capabilities = backend.capabilities()
         assert capabilities["accessibility"] and capabilities["screen_capture"]
         record("native_permissions", capabilities)
+        subprocess.run(
+            [
+                "/usr/bin/xcrun",
+                "swiftc",
+                "-O",
+                str(Path(__file__).with_name("ExternalInput.swift")),
+                "-o",
+                str(external_program),
+            ],
+            check=True,
+            capture_output=True,
+        )
         fixture_process = subprocess.Popen(
             [str(Path(args.fixture) / "Contents/MacOS/ReachNativeTest")],
             stdout=subprocess.DEVNULL,
@@ -150,14 +165,9 @@ def run(args):
         time.sleep(0.3)
         # A separate OS event source exercises attribution through the native
         # event tap. This is simulated external input, not a physical-user claim.
-        external = (
-            "import CoreGraphics; let e=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:CGPoint(x:"
-            + str(w["x"] + x)
-            + ",y:"
-            + str(w["y"] + y)
-            + "),mouseButton:.left)!;e.post(tap:.cghidEventTap)"
+        subprocess.run(
+            [str(external_program), "move", str(w["x"] + x), str(w["y"] + y)], check=True, capture_output=True
         )
-        subprocess.run(["/usr/bin/swift", "-e", external], check=True, capture_output=True)
         thread.join(timeout=5)
         assert not thread.is_alive() and any("Yielded to physical user input" in e for e in errors), errors
         record("yield_to_external_untagged_native_event", {"simulation": True, "errors": errors})
@@ -170,16 +180,11 @@ def run(args):
         act(a, "window_focus", {})
 
         def external_button(down):
-            source = (
-                "import CoreGraphics;let e=CGEvent(mouseEventSource:nil,mouseType:."
-                + ("leftMouseDown" if down else "leftMouseUp")
-                + ",mouseCursorPosition:CGPoint(x:"
-                + str(w["x"] + x)
-                + ",y:"
-                + str(w["y"] + y)
-                + "),mouseButton:.left)!;e.post(tap:.cghidEventTap)"
+            subprocess.run(
+                [str(external_program), "down" if down else "up", str(w["x"] + x), str(w["y"] + y)],
+                check=True,
+                capture_output=True,
             )
-            subprocess.run(["/usr/bin/swift", "-e", source], check=True, capture_output=True)
 
         try:
             external_button(True)
@@ -236,6 +241,8 @@ def run(args):
                 fixture_process.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 fixture_process.kill()
+                fixture_process.wait(timeout=5)
+        external_work.cleanup()
 
 
 if __name__ == "__main__":
