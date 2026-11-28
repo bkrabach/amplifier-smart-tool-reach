@@ -243,3 +243,47 @@ async def test_viewer_discards_old_queued_input_across_control_and_target_change
         server.shutdown()
         server.server_close()
         engine.close()
+
+
+@pytest.mark.asyncio
+async def test_mac_permission_card_updates_after_grant_without_check_again(tmp_path):
+    class PermissionNative(HighDpiNative):
+        granted = False
+        capability_reads = 0
+
+        def capabilities(self):
+            self.capability_reads += 1
+            return {
+                "permission_setup": {"missing": [] if self.granted else ["Accessibility", "Screen Recording"]}
+            }
+
+    class MacHelper(Engine):
+        async def acall(self, method, params=None, *, request_id=None):
+            result = await super().acall(method, params, request_id=request_id)
+            if method == "system.info":
+                result["platform"] = "Darwin"
+            return result
+
+    native = PermissionNative()
+    engine = MacHelper(tmp_path, native)
+    server = make_server(engine, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    token = engine.store.pair(engine.store.new_pairing_code(), "Permission setup test")["token"]
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            ui = await browser.new_page()
+            await ui.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await ui.locator("#permissions").wait_for(state="visible")
+            assert "Accessibility" in await ui.locator("#permissionMessage").inner_text()
+            initial_reads = native.capability_reads
+            # Represent the person completing the OS grant, without another dashboard click.
+            native.granted = True
+            await ui.get_by_role("status").filter(has_text="Mac access is ready.").wait_for(timeout=8000)
+            assert not await ui.locator("#permissions").is_visible()
+            assert native.capability_reads > initial_reads
+            await browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        engine.close()

@@ -107,7 +107,22 @@ def main():
         )
         terminal = window("Reach package terminal")
         proof = root / "typed-proof.txt"
-        native(terminal, "type", {"text": f"printf 'Reach package typed this' > {proof}"})
+        command = {"text": f"printf 'Reach package typed this' > {proof}"}
+        typed = native(terminal, "type", command)["result"]
+        if typed.get("status") == "not_started":
+            # A newly started input monitor can initially wait for idle. Consume
+            # the fresh view and select our still-empty owned terminal again;
+            # this is a new action, not a replay of an uncertain dispatch.
+            assert typed["code"] == "reobserve_required" and typed["effect"] == "none"
+            fresh = typed["observation"]
+            assert fresh["target"]["id"] == terminal["id"]
+            assert base64.b64decode(fresh["screenshot"]["base64"]).startswith(b"\x89PNG")
+            current = window("Reach package terminal")
+            assert current["window_id"] == terminal["window_id"]
+            assert not proof.exists()
+            typed = native(current, "type", command)["result"]
+            report["checks"]["initial_idle_refresh"] = True
+        assert typed.get("status") != "not_started", typed
         native(terminal, "keys", {"keys": "Return"})
         until = time.monotonic() + 4
         while not proof.exists() and time.monotonic() < until:

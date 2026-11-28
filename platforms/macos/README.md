@@ -32,12 +32,15 @@ Accessibility and Screen Recording permission are required for their respective
 features. Input Monitoring enables direct activity attribution. `capabilities()`
 reports the actual grants. A new signed app identity can require native setup even
 when another application already has access.
-The dashboard's **Set up Mac access** button and Reach's menu-bar item open the
-next missing native permission panel. `request_permissions(kind="all")` exposes
-the same model-free setup operation; it never changes macOS privacy databases.
-Grant Reach access in that panel, then refresh the dashboard. If macOS requests
-a restart, quit and reopen Reach. The stable app identity retains existing grants
-across signed updates.
+Opening Reach.app starts setup automatically: Reach opens the next missing macOS
+permission panel, waits for the person to authorize access, then advances to the
+next permission. It does not repeatedly reopen a pending panel. The dashboard
+refreshes permission status automatically; **Set up Mac access** and the menu-bar
+item remain available to retry setup. `request_permissions(kind="all")` exposes
+the same model-free, one-panel-at-a-time operation. Reach never changes macOS
+privacy databases or confirms an OS authorization for the person. If macOS
+requests a restart, quit and reopen Reach. The stable app identity retains
+existing grants across signed updates.
 
 The package includes helper source. Development use compiles it locally with
 Apple command-line tools. Set `REACH_MACOS_HELPER` to an already built executable

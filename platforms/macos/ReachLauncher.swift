@@ -7,6 +7,8 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
     var server: Process?
     var status: NSStatusItem?
     var closing = false
+    var accessTimer: Timer?
+    var requestedPermission: String?
     let port = 7331
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -52,27 +54,56 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
                 }
             }
             try process.run();server = process
+            // Guide first launch through the OS grants automatically. Only the
+            // person confirms them; a pending pane is never repeatedly opened.
+            accessTimer = Timer.scheduledTimer(withTimeInterval:2,repeats:true) { [weak self] _ in
+                self?.advanceAccessSetup()
+            }
         } catch { showError(error.localizedDescription) }
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool)->Bool { openReach();return true }
     @objc func openReach() { NSWorkspace.shared.open(URL(string:"http://127.0.0.1:\(port)")!) }
-    @objc func setUpAccess() {
-        let pane: String
-        if !AXIsProcessTrusted() {
+    func nextMissingPermission() -> String? {
+        if !AXIsProcessTrusted() { return "Privacy_Accessibility" }
+        if !CGPreflightScreenCaptureAccess() { return "Privacy_ScreenCapture" }
+        if !CGPreflightListenEventAccess() { return "Privacy_ListenEvent" }
+        return nil
+    }
+    func advanceAccessSetup() {
+        guard !closing else { return }
+        guard let pane = nextMissingPermission() else {
+            accessTimer?.invalidate();accessTimer = nil;requestedPermission = nil
+            return
+        }
+        guard pane != requestedPermission else { return }
+        requestAccess(pane)
+    }
+    func requestAccess(_ pane: String) {
+        requestedPermission = pane
+        switch pane {
+        case "Privacy_Accessibility":
             _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
-            pane = "Privacy_Accessibility"
-        } else if !CGPreflightScreenCaptureAccess() {
+        case "Privacy_ScreenCapture":
             _ = CGRequestScreenCaptureAccess()
-            pane = "Privacy_ScreenCapture"
-        } else if !CGPreflightListenEventAccess() {
+        case "Privacy_ListenEvent":
             _ = CGRequestListenEventAccess()
-            pane = "Privacy_ListenEvent"
-        } else { openReach(); return }
+        default: return
+        }
         NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+    }
+    @objc func setUpAccess() {
+        guard let pane = nextMissingPermission() else { openReach(); return }
+        requestAccess(pane)
+        if accessTimer == nil {
+            accessTimer = Timer.scheduledTimer(withTimeInterval:2,repeats:true) { [weak self] _ in
+                self?.advanceAccessSetup()
+            }
+        }
     }
     @objc func quitReach() { NSApplication.shared.terminate(nil) }
     func applicationWillTerminate(_ notification:Notification) {
         closing = true
+        accessTimer?.invalidate()
         if server?.isRunning == true { server?.terminate() }
     }
     func showError(_ message:String) {
