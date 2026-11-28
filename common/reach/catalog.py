@@ -8,6 +8,10 @@ METHODS = {
     "system.info": ("Installed version and device identity", {}),
     "system.connection": ("Pairing route and public TLS fingerprint", {}),
     "system.capabilities": ("Actual native and browser capabilities", {}),
+    "native.request_permissions": (
+        "Open native macOS capture/input setup for this Reach app",
+        {"kind": "all (default), accessibility, screen_capture or input_monitoring"},
+    ),
     "desktop.targets": ("List desktops and native windows", {}),
     "desktop.observe": (
         "Capture the selected native target",
@@ -105,6 +109,9 @@ def skill(capability=None):
         f"Skill directory: {Path(__file__).parent}\n"
         "Repository: https://github.com/bkrabach/amplifier-smart-tool-reach\n"
         f"Version: {data['version']}\n\n{body}\n\n"
+        "Global options go before the capability: --state-dir PATH selects private state; "
+        "--device NAME selects a saved connection (default: REACH_DEVICE or default). "
+        "-V/--version prints the installed version; -h is the concise summary.\n\n"
         "Each capability has its own skill: reach <capability> --help.\n"
         + "\n".join(
             f"- {name} [{'model-backed' if name in {'perform', 'decide'} else 'deterministic'}] — {desc.splitlines()[0]}"
@@ -117,13 +124,13 @@ def skill(capability=None):
 CAPABILITIES = {
     "manifest": "Print installed Smart Tool metadata as JSON. No arguments. Example: reach manifest.",
     "methods": "Print ordinary methods, arguments and descriptions as JSON. No arguments. Example: reach methods.",
-    "serve": "Start the persistent device helper. --host defaults to 127.0.0.1; --port to 7331. --tls is required for a remote listening address. --open opens the local dashboard. Example: reach serve --open. Prints connection and temporary pairing details, then runs until interrupted.",
+    "serve": "Start the persistent device helper. --host defaults to 127.0.0.1; --port to 7331. --tls is required for a remote listening address. --open opens the local dashboard. --remote adds a TLS listener on port+1 while keeping the default loopback dashboard; use it without --tls or a different --host. Example: reach serve --open --remote. Prints connection and temporary pairing details, then runs until interrupted.",
     "pair": "Link this caller to a helper. Positional URL; --code required; --fingerprint is the device SHA256 fingerprint for self-signed TLS; --name labels this caller; --device names the saved connection, default default. Example: reach pair https://device:7331 --code 12345678 --fingerprint SHA256. Saves credentials in private per-user state, returns device identity without the token.",
     "call": "Call any ordinary method. Positional METHOD; --params is a JSON object (default {}); --request-id optionally reuses a known request ID. Example: reach call desktop.targets. Results are JSON; mutation responses contain request_id, device_id and result. Failures exit nonzero. Read reach methods for every method's argument names.",
     "stop": "Durably stop automation in --scope (default device). Example: reach stop --scope TARGET_ID. Returns stopped state and generation.",
     "resume": "Deliberately resume --scope (default device) using its current Stop generation. Example: reach resume --scope TARGET_ID. Only use for an explicit Resume; ordinary activity clears automatically.",
     "perform": 'Use Amplifier Agent to perform an instruction. Positional INSTRUCTION; --target required JSON target; --context optional JSON data; --config optional JSON provider/model configuration. Example: reach perform \'Read this page title\' --target \'{...}\' --config \'{"provider":"openai","model":"YOUR_MODEL"}\'. Returns task outcome, calls and available usage. Missing model configuration fails clearly.',
-    "decide": 'Ask a typed model decision. Positional REQUEST is JSON; --config optional provider/model JSON. Example: reach decide \'{"kind":"choice","question":"Which label means save?","options":["Save","Cancel"]}\'. Returns validated answer or explicit failure/inconclusive result.',
+    "decide": 'Ask a typed model decision. Positional REQUEST is JSON with kind, question and optional input. A choice requires choices, a name-to-description object; a score requires finite minimum and maximum; a predicate returns a boolean. --config is optional provider/model JSON. Example: reach decide \'{"kind":"choice","question":"Which action saves?","choices":{"save":"Save changes","cancel":"Discard changes"}}\'. Returns status and answer with value/reason, or explicit failure/inconclusive result. Provider credentials are required for the selected model.',
     "setup": "Install optional runtime prerequisites. Positional COMPONENT is browser or linux-desktop. Example: reach setup browser. Browser uses its bundled Playwright driver to download Chromium. Linux desktop invokes the supported system package manager; it installs only documented graphical prerequisites. Returns process status.",
     "mcp": 'Expose ordinary tools and scoped Stop/Resume over MCP stdio. No arguments. Example agent configuration: {"command":"reach","args":["mcp"]}. Reads the saved default connection; stdout is reserved for protocol messages.',
 }

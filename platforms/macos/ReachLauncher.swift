@@ -1,4 +1,5 @@
 import Cocoa
+import ApplicationServices
 
 // Finder launches this small native app. The bundled runner owns the server;
 // the launcher only starts/stops its own child and opens its local interface.
@@ -10,6 +11,7 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
         menu.addItem(withTitle:"Open Reach",action:#selector(openReach),keyEquivalent:"")
+        menu.addItem(withTitle:"Set Up Mac Access…",action:#selector(setUpAccess),keyEquivalent:"")
         menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle:"Quit Reach",action:#selector(quitReach),keyEquivalent:"q")
         for item in menu.items { item.target = self }
@@ -54,6 +56,20 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool)->Bool { openReach();return true }
     @objc func openReach() { NSWorkspace.shared.open(URL(string:"http://127.0.0.1:\(port)")!) }
+    @objc func setUpAccess() {
+        let pane: String
+        if !AXIsProcessTrusted() {
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
+            pane = "Privacy_Accessibility"
+        } else if !CGPreflightScreenCaptureAccess() {
+            _ = CGRequestScreenCaptureAccess()
+            pane = "Privacy_ScreenCapture"
+        } else if !CGPreflightListenEventAccess() {
+            _ = CGRequestListenEventAccess()
+            pane = "Privacy_ListenEvent"
+        } else { openReach(); return }
+        NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+    }
     @objc func quitReach() { NSApplication.shared.terminate(nil) }
     func applicationWillTerminate(_ notification:Notification) {
         closing = true

@@ -44,6 +44,7 @@ library directly instead of parsing another CLI invocation.
 
 ```python
 from reach import Reach
+
 r = Reach()
 opened = r.call("browser.open", {"url": "https://example.com", "headless": True})
 target = opened["result"]["target"]

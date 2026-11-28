@@ -2,6 +2,7 @@
 
 import argparse
 import importlib.metadata
+import json
 import platform
 import subprocess
 import sys
@@ -29,6 +30,23 @@ def main():
         "--paths",
         str(root / "common"),
     ]
+    identity = root / "build" / "build-info.json"
+    identity.parent.mkdir(exist_ok=True)
+    identity.write_text(
+        json.dumps(
+            {
+                "source_revision": subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=root, text=True
+                ).strip(),
+                "source_dirty": bool(
+                    subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip()
+                ),
+                "platform": platform.system(),
+                "architecture": platform.machine(),
+            }
+        )
+    )
+    command.extend(["--add-data", f"{identity}:reach"])
     for name in (
         "reach",
         "reach_linux",

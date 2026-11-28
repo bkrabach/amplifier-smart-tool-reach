@@ -25,8 +25,16 @@ From source:
 git clone https://github.com/bkrabach/amplifier-smart-tool-reach.git
 cd amplifier-smart-tool-reach
 uv sync --frozen
-uv run reach serve --open --remote
+uv run --frozen reach serve --open --remote
 ```
+
+This Git checkout is also the supported Python library installation. Run scripts
+with `uv run --frozen python your_script.py` from the checkout, or select its
+`.venv` interpreter in your application. It includes the tested Agent dependency
+revisions from `uv.lock`. General `pip install` and `uv tool install` resolution
+does not apply this lock and its dependency overrides, so those are not supported
+installation paths for this release. Update the checkout with `git pull
+--ff-only`, then run `uv sync --frozen` again.
 
 Optional components:
 
@@ -34,6 +42,9 @@ Optional components:
 reach setup browser        # separate Chromium browser
 reach setup linux-desktop  # X11 private desktop prerequisites on Ubuntu
 ```
+
+For a Git installation, prefix these and subsequent CLI commands with
+`uv run --frozen`, or activate the checkout's `.venv` first.
 
 A signed-in desktop is needed for existing native apps. Private Linux sessions
 can run headlessly. Unattended unlock is outside the initial release.
@@ -63,10 +74,12 @@ full task. Models can differ by purpose. Explicit model selection is honored;
 unsupported combinations and unknown costs are reported.
 
 ```python
+target = r.call("browser.open", {"url": "https://example.com"})["result"]["target"]
 result = await r.perform(
     "Read the page and report its title", target,
     config={"provider": "openai", "model": "YOUR_MODEL"},
 )
+r.call("browser.close", {"target": target})
 ```
 
 ## Agent integration
@@ -87,8 +100,9 @@ manage the selected work without the original creator's permission.
 
 ## Read the docs
 
+- [Usage and API examples](docs/USAGE.md)
 - [Vision and contracts](contracts/README.md)
-- [macOS backend and setup](platforms/macos/README.md)
+- [macOS setup](platforms/macos/README.md), [Windows setup](platforms/windows/README.md), [Linux setup](platforms/linux/README.md)
 - [Common library](common/README.md)
 - [Contributing](CONTRIBUTING.md) and [agent contributor guidance](AGENTS.md)
 

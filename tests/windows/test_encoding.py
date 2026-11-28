@@ -2,6 +2,7 @@
 
 import importlib.util
 import struct
+import threading
 import unittest
 import zlib
 from pathlib import Path
@@ -36,6 +37,40 @@ class EncodingTests(unittest.TestCase):
                 raw += data
             position += size + 12
         self.assertEqual(zlib.decompress(raw), b"\0\xff\0\0\0\xff\0")
+
+    def test_failed_release_keeps_input_for_next_release_attempt(self):
+        instance = object.__new__(backend.WindowsBackend)
+        instance._input_lock = threading.RLock()
+        instance._held_keys = [(0x11, 0), (0x41, 0)]
+        instance._held_buttons = {"left"}
+        released = []
+
+        def key(vk, up, scan):
+            if vk == 0x11:
+                raise backend.WindowsBackendError("injected release failure")
+            released.append(vk)
+
+        instance._key_event = key
+        instance._button = lambda *args: None
+        with self.assertRaises(backend.WindowsBackendError):
+            instance.release_inputs()
+        self.assertEqual(released, [0x41])
+        self.assertEqual(instance._held_keys, [(0x11, 0)])
+        self.assertEqual(instance._held_buttons, set())
+        instance._key_event = lambda *args: None
+        instance.release_inputs()
+        self.assertEqual(instance._held_keys, [])
+
+    def test_external_hold_blocks_desktop_and_only_its_app_scope(self):
+        instance = object.__new__(backend.WindowsBackend)
+        instance._external_held = {}
+        instance._pid = lambda hwnd: hwnd
+        instance._track_external_hold(0xA2, True, 10)
+        self.assertTrue(instance._held_conflicts(20, "desktop"))
+        self.assertTrue(instance._held_conflicts(10, "target"))
+        self.assertFalse(instance._held_conflicts(20, "target"))
+        instance._track_external_hold(0xA2, False, 20)
+        self.assertFalse(instance._held_conflicts(10, "desktop"))
 
 
 if __name__ == "__main__":

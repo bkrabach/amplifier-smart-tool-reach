@@ -1,0 +1,282 @@
+"""Exercise an actual Windows download with private state and an owned Edge window.
+
+Run with an installed Reach Python environment. The executable under test supplies
+the server/backend; this script is only the HTTP client and fixture launcher.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.request import urlopen
+
+from reach.errors import ReachError
+from reach.transport import request
+from reach_windows.build_helpers import compile_helper
+
+
+def wait_for(fn, description, timeout=20):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            value = fn()
+            if value:
+                return value
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.2)
+    raise AssertionError("Timed out waiting for " + description)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--evidence-dir", required=True, type=Path)
+    parser.add_argument("--wsl-host", help="Also call the native helper over this address from installed WSL")
+    parser.add_argument(
+        "--remote-hold-seconds", type=float, default=0, help="Bounded window for a second caller's acceptance"
+    )
+    args = parser.parse_args()
+    root = args.evidence_dir.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    state_dir = root / "state"
+    edge_pid_path = root / "edge-pids.jsonl"
+    profile = root / "dashboard-edge-profile"
+    edge_path = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft/Edge/Application/msedge.exe"
+    launcher = root / "open_browser.py"
+    launcher.write_text(
+        "import json,subprocess,sys\n"
+        + "command="
+        + repr(
+            [
+                str(edge_path),
+                "--guest",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-mode",
+                "--user-data-dir=" + str(profile),
+                "--new-window",
+            ]
+        )
+        + "\np=subprocess.Popen(command+[sys.argv[1]])\n"
+        + "with open("
+        + repr(str(edge_pid_path))
+        + ",'a') as f: f.write(json.dumps({'pid':p.pid})+'\\n')\n",
+        encoding="utf-8",
+    )
+    env = dict(os.environ, REACH_STATE_DIR=str(state_dir))
+    env["BROWSER"] = f'"{sys.executable}" "{launcher}" %s &'
+    report = {
+        "started_at": datetime.now(UTC).isoformat(),
+        "binary": str(args.binary),
+        "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
+        "checks": [],
+    }
+    process = fixture = None
+    log = None
+    local = None
+    target = None
+
+    def passed(name, **detail):
+        report["checks"].append({"name": name, "passed": True, **detail})
+        print(name, flush=True)
+
+    def launch(number):
+        nonlocal process, log, local
+        log = (root / f"server-{number}.log").open("w", encoding="utf-8")
+        process = subprocess.Popen([str(args.binary)], env=env, stdout=log, stderr=log)
+        wait_for(lambda: (state_dir / "local-connection.json").exists(), "local connection")
+        local = json.loads((state_dir / "local-connection.json").read_text())
+        wait_for(lambda: request(local["url"], "/health"), "binary health")
+        return json.loads((root / f"server-{number}.log").read_text().splitlines()[0])
+
+    def call(method, params=None, request_id=None):
+        return request(
+            local["url"],
+            "/call",
+            {"method": method, "params": params or {}, "request_id": request_id},
+            token=local["token"],
+        )
+
+    def text():
+        return json.loads((root / "fixture-state.json").read_text(encoding="utf-8-sig"))["text"]
+
+    def set_value(value, **extra):
+        return call(
+            "desktop.action",
+            {
+                "target": target,
+                "action": "ui.set_value",
+                "params": {"selector": {"automation_id": "ReachValue"}, "value": value},
+                **extra,
+            },
+        )
+
+    try:
+        receipt = launch(1)
+        report["system"] = call("system.info")
+        with urlopen(local["url"] + "/", timeout=5) as response:
+            assert b"Reach" in response.read()
+        wait_for(lambda: edge_pid_path.exists(), "no-argument browser launch")
+        dashboard = wait_for(
+            lambda: next((t for t in call("desktop.targets") if "Reach · This device" in t["title"]), None),
+            "visible dashboard window",
+        )
+        report["dashboard_target"] = dashboard
+        passed("no-argument executable starts dashboard and opens dedicated Edge guest")
+        connection = call("system.connection")
+        remote_url = "https://127.0.0.1:7332"
+        remote = request(
+            remote_url,
+            "/pair",
+            {"code": receipt["pairing_code"], "name": "Binary acceptance"},
+            fingerprint=connection["fingerprint"],
+        )
+        remote_info = request(
+            remote_url,
+            "/call",
+            {"method": "system.info"},
+            token=remote["token"],
+            fingerprint=connection["fingerprint"],
+        )
+        assert remote_info["device_id"] == report["system"]["device_id"]
+        passed("TLS listener pairs and performs authenticated call with pinned identity")
+        capabilities = call("system.capabilities")
+        report["capabilities"] = capabilities
+        passed("packaged native and browser capabilities load")
+        opened = call(
+            "browser.open",
+            {
+                "url": "data:text/html,<title>Reach packaged browser fixture</title><h1>Packaged browser works</h1>",
+                "headless": True,
+                "channel": "msedge",
+            },
+        )["result"]["target"]
+        try:
+            browser_observation = call("browser.observe", {"target": opened})
+            assert browser_observation["screenshot"]["base64"]
+            assert "Packaged browser works" in json.dumps(browser_observation)
+            passed("packaged Playwright driver opens and observes isolated headless Edge")
+        finally:
+            call("browser.close", {"target": opened})
+        fixture_exe = compile_helper(Path(__file__).with_name("fixture.cs"), root / "fixture.exe", gui=True)
+        fixture = subprocess.Popen([str(fixture_exe), str(root / "fixture-state.json")])
+        target = wait_for(
+            lambda: next((t for t in call("desktop.targets") if t["pid"] == fixture.pid), None),
+            "binary native fixture target",
+        )
+        observed = call("desktop.observe", {"target": target})
+        assert observed["accessibility"]["available"]
+        png = base64.b64decode(observed["screenshot"]["base64"])
+        assert png.startswith(b"\x89PNG")
+        (root / "binary-fixture.png").write_bytes(png)
+        passed("binary bundled UIA and PNG observe actual native window")
+        if args.wsl_host:
+            # The owned state carries the same pairing identity across the WSL
+            # boundary; no global trust or networking configuration is changed.
+            remote_config = root / "wsl-connection.json"
+            remote_config.write_text(
+                json.dumps(
+                    {
+                        "url": "https://" + args.wsl_host + ":7332/call",
+                        "token": remote["token"],
+                        "target": target,
+                        "certificate": (state_dir / "certificate.pem").read_text(),
+                    }
+                )
+            )
+            wsl_script = root / "wsl_check.py"
+            wsl_script.write_text(
+                "import base64,json,ssl,sys,urllib.request\n"
+                "c=json.load(open(sys.argv[1])); ctx=ssl.create_default_context(cadata=c['certificate']); ctx.check_hostname=False\n"
+                "r=urllib.request.Request(c['url'],data=json.dumps({'method':'desktop.observe','params':{'target':c['target']}}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+c['token']})\n"
+                "with urllib.request.urlopen(r,context=ctx,timeout=15) as response: value=json.load(response)\n"
+                "assert value['accessibility']['available']\n"
+                "assert base64.b64decode(value['screenshot']['base64']).startswith(b'\\x89PNG')\n"
+                "print(json.dumps({'passed':True,'route':'WSL -> native Windows Tailscale TLS','target_id':value['target']['id']}))\n"
+            )
+
+            def wsl_path(path):
+                return "/mnt/" + path.drive[0].lower() + "/" + path.as_posix()[3:]
+
+            probe = subprocess.run(
+                ["wsl.exe", "--exec", "python3", wsl_path(wsl_script), wsl_path(remote_config)],
+                capture_output=True,
+                text=True,
+                timeout=25,
+            )
+            assert probe.returncode == 0, probe.stderr
+            passed(
+                "WSL caller controls outer native Windows over Tailscale TLS",
+                receipt=json.loads(probe.stdout),
+            )
+            time.sleep(max(0, min(60, args.remote_hold_seconds)))
+        set_value("binary installed")
+        wait_for(lambda: text() == "binary installed", "binary value mutation")
+        passed("binary native mutation changes actual application")
+        call("control.activity", {"scope": target["id"]})
+        try:
+            set_value("must yield", wait_seconds=0)
+            raise AssertionError("Recent activity did not yield")
+        except ReachError as error:
+            assert error.code == "yielded", error
+        set_value("automatically idle", wait_seconds=5)
+        wait_for(lambda: text() == "automatically idle", "idle retry value readback")
+        passed("activity yields then retries after idle without approval")
+        stopped = call("control.stop", {"scope": target["id"]})
+        time.sleep(2.1)
+        try:
+            set_value("must remain stopped")
+            raise AssertionError("Stop cleared on idle")
+        except ReachError as error:
+            assert error.code == "stopped", error
+        process.terminate()
+        process.wait(timeout=10)
+        log.close()
+        launch(2)
+        state = call("control.status", {"scope": target["id"]})
+        assert state["stopped"] and state["generation"] == stopped["generation"]
+        try:
+            set_value("must remain stopped after restart")
+            raise AssertionError("Stop cleared on restart")
+        except ReachError as error:
+            assert error.code == "stopped", error
+        call("control.resume", {"scope": target["id"], "generation": state["generation"]})
+        set_value("explicit scoped resume")
+        wait_for(lambda: text() == "explicit scoped resume", "scoped resume value readback")
+        passed("Stop survives idle and process restart; scoped Resume restores control")
+        report["passed"] = True
+    except Exception as error:
+        report["passed"] = False
+        report["error"] = repr(error)
+        raise
+    finally:
+        if process and process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
+        if log:
+            log.close()
+        if fixture and fixture.poll() is None:
+            fixture.terminate()
+            fixture.wait(timeout=5)
+        if edge_pid_path.exists():
+            for line in edge_pid_path.read_text().splitlines():
+                subprocess.run(
+                    ["taskkill.exe", "/PID", str(json.loads(line)["pid"]), "/T", "/F"],
+                    capture_output=True,
+                    check=False,
+                )
+        report["finished_at"] = datetime.now(UTC).isoformat()
+        (root / "binary-result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

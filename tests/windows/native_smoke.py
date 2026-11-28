@@ -37,7 +37,7 @@ def main():
     args = parser.parse_args()
     if args.backend_root:
         sys.path.insert(0, str(args.backend_root))
-    from reach_windows.backend import INPUT, MOUSEINPUT, WindowsBackend, WindowsBackendError
+    from reach_windows.backend import INPUT, KEYBDINPUT, MOUSEINPUT, WindowsBackend, WindowsBackendError
     from reach_windows.build_helpers import compile_helper
 
     evidence = args.evidence_dir
@@ -192,6 +192,31 @@ def main():
             "external input hook yields and ordinary idle can continue",
             sensor_probe="injected independent source",
         )
+
+        def external_control(up=False):
+            event = INPUT(type=1, ki=KEYBDINPUT(0x11, 0x1D, 2 if up else 0, 0, 0x54455354))
+            assert backend.u.SendInput(1, ctypes.byref(event), ctypes.sizeof(INPUT)) == 1
+
+        external_control()
+        try:
+            time.sleep(2.1)
+            assert backend.activity(target)["idle_seconds"] == 0
+            assert backend.activity(target)["held_external_input_count"] >= 1
+            try:
+                backend.action(target, "key", {"keys": "escape"})
+                raise AssertionError("Native input mixed with a held external Control key")
+            except WindowsBackendError as exc:
+                assert "held human activity" in str(exc)
+        finally:
+            external_control(True)
+        wait_for(
+            lambda: backend.activity(target)["held_external_input_count"] == 0, "external Control release"
+        )
+        backend.action(target, "key", {"keys": "escape"})
+        passed(
+            "held external Control prevents idle resume until release",
+            sensor_probe="injected independent source",
+        )
         try:
             backend.observe({**target, "pid": target["pid"] + 1}, False)
             raise AssertionError("Recycled target mismatch was accepted")
@@ -255,11 +280,36 @@ def main():
         )
         foreground = backend.u.GetForegroundWindow()
         backend.action(
-            target, "ui.set_value", {"selector": {"automation_id": "ReachValue"}, "value": "background UIA"}
+            target,
+            "ui.set_value",
+            {"selector": {"automation_id": "ReachValue"}, "value": "background UIA", "background": True},
         )
         wait_for(lambda: state().get("text") == "background UIA", "background value readback")
         assert backend.u.GetForegroundWindow() == foreground
         passed("background UIA value write preserves foreground Edge")
+        # The fallback selects an already visible caption. Arrange only these
+        # two owned fixtures side by side so this test does not require clicking
+        # through an occluding browser or another user's window.
+        bounds = backend._geometry(target["hwnd"])
+        right = bounds["x"] + bounds["width"] + 20
+        assert backend.u.SetWindowPos(
+            browser["hwnd"],
+            None,
+            right,
+            bounds["y"],
+            max(500, backend.u.GetSystemMetrics(0) - right - 10),
+            bounds["height"],
+            0x14,
+        )
+        time.sleep(0.2)
+        activation = backend.u.SetForegroundWindow
+        backend.u.SetForegroundWindow = lambda hwnd: False
+        try:
+            backend.action(target, "focus", {})
+            assert backend.u.GetForegroundWindow() == target["hwnd"]
+        finally:
+            backend.u.SetForegroundWindow = activation
+        passed("verified caption click activates exact window when programmatic activation is refused")
         # Exact binding: switch to our other fixture and check input still chooses
         # the requested Edge window, not whichever window happened to be active.
         backend.action(target, "focus", {})
@@ -272,6 +322,9 @@ def main():
     except Exception as exc:
         report["passed"] = False
         report["error"] = repr(exc)
+        report["caption_diagnostic"] = getattr(backend, "_caption_diagnostic", None)
+        if target:
+            report["failure_activity"] = backend.activity(target)
         if browser:
             try:
                 debug = backend.observe(browser)

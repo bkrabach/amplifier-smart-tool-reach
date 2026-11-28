@@ -5,6 +5,7 @@ Signing identities and notarization profiles stay in the Mac's Keychain.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import plistlib
@@ -19,6 +20,7 @@ def build(output: Path, *, identity: str | None = None, universal: bool = False)
     contents=app / "Contents"
     executable=contents / "MacOS" / "reach-macos-helper"
     executable.parent.mkdir(parents=True,exist_ok=True)
+    source=Path(__file__).parent/"native"/"ReachMacOS.swift"
     (contents/"Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier":"com.bkrabach.reach.control",
         "CFBundleName":"Reach Control", "CFBundleDisplayName":"Reach Control",
@@ -26,8 +28,8 @@ def build(output: Path, *, identity: str | None = None, universal: bool = False)
         "CFBundleShortVersionString":"0.1.0", "CFBundleVersion":"1",
         "LSUIElement":True, "LSMinimumSystemVersion":"13.0",
         "NSHighResolutionCapable":True,
+        "ReachNativeSourceSHA256":hashlib.sha256(source.read_bytes()).hexdigest(),
     }))
-    source=Path(__file__).parent/"native"/"ReachMacOS.swift"
     command=["/usr/bin/xcrun","swiftc","-O",str(source),"-o",str(executable)]
     if universal:
         pieces=[]

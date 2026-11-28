@@ -16,6 +16,10 @@ var appHuman: [pid_t: Double] = [:]
 var eventTap: CFMachPort?
 var heldKeys: Set<CGKeyCode> = []
 var heldButtons: Set<Int> = []
+// Separate physical state from input emitted by this helper. A quiet held key
+// or button is still a person using the desktop, regardless of elapsed time.
+var physicalKeys: Set<CGKeyCode> = []
+var physicalButtons: Set<Int> = []
 var references: [String: (AXUIElement, String)] = [:]
 
 struct Failure: Error, CustomStringConvertible {
@@ -103,8 +107,19 @@ func targets() -> [[String: Any]] {
         return result
     }
 }
+func sampleHeldInput() {
+    locked {
+        physicalKeys = Set((0..<128).map { CGKeyCode($0) }.filter {
+            !heldKeys.contains($0) && CGEventSource.keyState(.hidSystemState, key: $0)
+        })
+        physicalButtons = Set((0..<32).filter {
+            !heldButtons.contains($0) && CGEventSource.buttonState(.hidSystemState, button: CGMouseButton(rawValue: UInt32($0))!)
+        })
+    }
+}
 func monitor(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        sampleHeldInput()
         if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
         return Unmanaged.passUnretained(event)
     }
@@ -112,12 +127,27 @@ func monitor(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         locked {
             lastHuman = now()
             if let app = NSWorkspace.shared.frontmostApplication { appHuman[app.processIdentifier] = lastHuman }
+            let key = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+            switch type {
+            case .keyDown: physicalKeys.insert(key)
+            case .keyUp: physicalKeys.remove(key)
+            case .flagsChanged:
+                // Query the changed hardware key, not aggregate event flags:
+                // those flags can also contain one of our synthetic modifiers.
+                if CGEventSource.keyState(.hidSystemState, key: key) { physicalKeys.insert(key) }
+                else { physicalKeys.remove(key) }
+            case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+                physicalButtons.insert(Int(event.getIntegerValueField(.mouseEventButtonNumber)))
+            case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+                physicalButtons.remove(Int(event.getIntegerValueField(.mouseEventButtonNumber)))
+            default: break
+            }
         }
     }
     return Unmanaged.passUnretained(event)
 }
 func startMonitor() {
-    let types: [CGEventType] = [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .scrollWheel]
+    let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
     let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
     eventTap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
         eventsOfInterest: mask, callback: { _, type, event, _ in monitor(type, event) }, userInfo: nil)
@@ -129,18 +159,23 @@ func startMonitor() {
     // Before the tap starts, the OS idle clock is the only available evidence.
     let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)
     locked { lastHuman = now() - max(0, idle.isFinite ? idle : 0) }
+    sampleHeldInput()
 }
 func activity(_ target: [String: Any]) -> [String: Any] {
-    locked {
+    if eventTap == nil { sampleHeldInput() }
+    return locked {
         let pid = pid_t(target["pid"] as? Int ?? 0)
         let isFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         let desktopIdle: Double
-        if eventTap != nil { desktopIdle = max(0, now() - lastHuman) }
+        let inputHeld = !physicalKeys.isEmpty || !physicalButtons.isEmpty
+        if inputHeld { desktopIdle = 0 }
+        else if eventTap != nil { desktopIdle = max(0, now() - lastHuman) }
         else { desktopIdle = max(0, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)) }
         let local = appHuman[pid]
-        let appIdle = local.map { max(0, now() - $0) } ?? (isFront ? desktopIdle : 86400)
+        let appIdle = isFront && inputHeld ? 0 : (local.map { max(0, now() - $0) } ?? (isFront ? desktopIdle : 86400))
         return ["idle_seconds":appIdle, "desktop_idle_seconds":desktopIdle,
                 "scope":"app", "frontmost":isFront, "input_monitoring":eventTap != nil,
+                "held_input":inputHeld, "held_key_count":physicalKeys.count, "held_button_count":physicalButtons.count,
                 "attribution":eventTap != nil ? "tagged-native-events" : "foreground-idle-fallback"]
     }
 }
@@ -165,7 +200,7 @@ func releaseInputs(cancel: Bool = true) {
 func check(_ initial: UInt64, _ human: Double, target: [String: Any], foreground: Bool = true) throws {
     try locked {
         if generation != initial { throw Failure("Native action cancelled; any already-delivered input may have taken effect") }
-        if lastHuman > human { throw Failure("Yielded to physical user input; re-observe after idle before continuing") }
+        if lastHuman > human || !physicalKeys.isEmpty || !physicalButtons.isEmpty { throw Failure("Yielded to physical user input; re-observe after idle before continuing") }
         let row = try selected(target)
         if foreground {
             let pid = pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0)
@@ -248,7 +283,7 @@ func tree(_ element: AXUIElement, target: String, depth: Int, count: inout Int) 
     if let p = position(element), let s = size(element) { node["geometry"] = rectJSON(CGRect(origin:p,size:s)) }
     var actions: CFArray?
     if AXUIElementCopyActionNames(element,&actions) == .success { node["actions"] = actions as? [String] ?? [] }
-    if depth < 10 && count < 500 { node["children"] = children(element).prefix(80).map { tree($0,target:target,depth:depth+1,count:&count) } }
+    if depth < 20 && count < 500 { node["children"] = children(element).prefix(80).map { tree($0,target:target,depth:depth+1,count:&count) } }
     else { node["truncated"] = !children(element).isEmpty }
     return node
 }
@@ -409,6 +444,38 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
         return ["status":"dispatched","delivery":"native-hid","target":target,"input_scope":"desktop"]
     }
 }
+let permissionSettings = [
+    "accessibility":"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    "screen_capture":"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    "input_monitoring":"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+]
+func permissionSetup() -> [String: Any] {
+    var missing: [String] = []
+    if !AXIsProcessTrusted() { missing.append("accessibility") }
+    if !CGPreflightScreenCaptureAccess() { missing.append("screen_capture") }
+    if eventTap == nil { missing.append("input_monitoring") }
+    return ["missing":missing,"settings":permissionSettings,
+            "message":"Enable Reach in macOS Privacy & Security. Set up Mac access opens the next missing permission. Reopen Reach if macOS asks; existing grants are kept."]
+}
+func requestPermissions(_ kind: String) throws -> [String: Any] {
+    guard kind == "all" || permissionSettings[kind] != nil else { throw Failure("Unknown macOS permission kind") }
+    let missing = permissionSetup()["missing"] as? [String] ?? []
+    // One native panel at a time, so a second request doesn't hide the first.
+    let requested = kind == "all" ? missing.first : kind
+    if let requested {
+        DispatchQueue.main.async {
+            switch requested {
+            case "accessibility": _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
+            case "screen_capture": _ = CGRequestScreenCaptureAccess()
+            case "input_monitoring": _ = CGRequestListenEventAccess()
+            default: break
+            }
+            if let url = permissionSettings[requested].flatMap(URL.init(string:)) { NSWorkspace.shared.open(url) }
+            if eventTap == nil { startMonitor() }
+        }
+    }
+    return ["requested":requested.map { [$0] } ?? [],"permission_setup":permissionSetup(),"grant_requires_os_confirmation":true]
+}
 func handle(_ request: [String: Any], admitted: UInt64) throws -> Any {
     let target=request["target"] as? [String:Any] ?? [:]
     let params=request["params"] as? [String:Any] ?? [:]
@@ -418,7 +485,9 @@ func handle(_ request: [String: Any], admitted: UInt64) throws -> Any {
                 "screen_capture":CGPreflightScreenCaptureAccess(),"input_monitoring":eventTap != nil,
                 "actions":["keys","type","click","scroll","drag","accessibility","set_value","app_open","window_focus","window_close","window_minimize","clipboard_read","clipboard_write"],
                 "background_actions":["accessibility","set_value","window_close","window_minimize"],
-                "native_input_scope":"desktop","pointer_coordinates":"window-local-points"] as [String:Any]
+                "native_input_scope":"desktop","pointer_coordinates":"window-local-points",
+                "permission_setup":permissionSetup()] as [String:Any]
+    case "request_permissions": return try requestPermissions(params["kind"] as? String ?? "all")
     case "targets": return targets()
     case "observe": return try observe(target,screenshot:params["screenshot"] as? Bool ?? true)
     case "action": return try action(target,name:request["action"] as? String ?? "",params:params,admitted:admitted)

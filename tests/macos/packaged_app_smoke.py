@@ -44,6 +44,10 @@ def run(args):
             if time.monotonic()>deadline:raise RuntimeError("Installed Reach app did not start its local server")
             time.sleep(.2)
         record("app_launch_and_health",health)
+        if args.expected_revision:
+            assert health.get("build",{}).get("source_revision")==args.expected_revision
+            assert health["build"].get("source_dirty") is False
+            record("installed_source_identity",health["build"])
         caps=call("system.capabilities")
         assert caps["native"]["accessibility"] and caps["native"]["screen_capture"],caps["native"]
         record("actual_app_native_permissions",caps["native"])
@@ -102,4 +106,5 @@ def run(args):
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     for name in ("app","fixture","state","output"):parser.add_argument("--"+name,type=Path,required=True)
+    parser.add_argument("--expected-revision",help="Required exact clean source identity for final release qualification")
     run(parser.parse_args())

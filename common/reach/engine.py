@@ -3,11 +3,13 @@
 import asyncio
 import base64
 import inspect
+import json
 import platform
 import subprocess
 import threading
 import time
 import uuid
+from contextvars import ContextVar
 from pathlib import Path
 
 from reach import __version__
@@ -28,6 +30,7 @@ class Engine:
         self._activity = {}
         self._cancel = threading.Event()
         self._native_scopes = set()
+        self._browser_stop_snapshot = ContextVar("reach_browser_stop_snapshot", default=None)
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, name="reach-control", daemon=True)
         self._thread.start()
@@ -52,7 +55,9 @@ class Engine:
             self.browser = BrowserManager(self.store.path)
             if hasattr(self.browser, "set_stop_checker"):
                 self.browser.set_stop_checker(
-                    lambda target: self.store.check_stopped([str(target.get("id", "device"))])
+                    lambda target: self._check_control(
+                        [str(target.get("id", "device"))], self._browser_stop_snapshot.get()
+                    )
                 )
         return self.browser
 
@@ -92,10 +97,20 @@ class Engine:
             )
         return match
 
-    async def _wait_ready(self, target, scopes, native, action, arguments, wait_seconds):
+    def _check_control(self, scopes, snapshot=None):
+        self.store.check_stopped(scopes)
+        if snapshot and any(
+            self.store.status(scope)["generation"] != generation for scope, generation in snapshot.items()
+        ):
+            raise ReachError(
+                "cancelled",
+                "This request was cancelled by a Stop. Observe current state before submitting new work.",
+            )
+
+    async def _wait_ready(self, target, scopes, native, action, arguments, wait_seconds, snapshot=None):
         start = time.monotonic()
         while True:
-            self.store.check_stopped(scopes)
+            self._check_control(scopes, snapshot)
             scope = scopes[0]
             activity_age = time.monotonic() - max(
                 self._activity.get(scope, 0), self._activity.get("device", 0)
@@ -127,6 +142,7 @@ class Engine:
         params = dict(params or {})
         request_id = request_id or uuid.uuid4().hex
         if method == "system.info":
+            identity = Path(__file__).parent / "build-info.json"
             return {
                 "name": "Reach",
                 "version": __version__,
@@ -134,6 +150,7 @@ class Engine:
                 "platform": platform.system(),
                 "architecture": platform.machine(),
                 "hostname": platform.node(),
+                "build": json.loads(identity.read_text()) if identity.exists() else {"source_install": True},
             }
         if method == "system.capabilities":
             return {
@@ -211,6 +228,7 @@ class Engine:
         scopes = [scope]
         if params.get("task"):
             scopes.append("task:" + str(params["task"]))
+        snapshot = {s: self.store.status(s)["generation"] for s in {"device", *scopes}}
         lock_scope = "native-input" if native else scope
         lock = self._locks.setdefault(lock_scope, asyncio.Lock())
         action = params.get("action", "")
@@ -219,25 +237,29 @@ class Engine:
             # A busy shared desktop must not occupy the input lock while an
             # unrelated private desktop is ready to work.
             await self._wait_ready(
-                target, scopes, native, action, arguments, float(params.get("wait_seconds", 10))
+                target, scopes, native, action, arguments, float(params.get("wait_seconds", 10)), snapshot
             )
         async with lock:
             cleanup = method in {"browser.close", "environment.close"}
             if not cleanup:
-                self.store.check_stopped(scopes)
+                self._check_control(scopes, snapshot)
             if method.endswith("action"):
-                await self._wait_ready(target, scopes, native, action, arguments, 0)
+                await self._wait_ready(target, scopes, native, action, arguments, 0, snapshot)
             replay = self.store.begin_operation(request_id, method, params)
             if replay is not None:
                 return replay
             try:
                 if method == "desktop.action":
                     self._native_scopes = set(scopes)
-                    self.store.check_stopped(scopes)
+                    self._check_control(scopes, snapshot)
                     self._cancel.clear()
                     result = await self._invoke(self.native().action, target, action, arguments)
                 elif method == "browser.action":
-                    result = await self._invoke(self.browsers().action, target, action, arguments)
+                    token = self._browser_stop_snapshot.set(snapshot)
+                    try:
+                        result = await self._invoke(self.browsers().action, target, action, arguments)
+                    finally:
+                        self._browser_stop_snapshot.reset(token)
                 elif method == "browser.open":
                     result = await self._invoke(self.browsers().open, **params)
                 elif method == "browser.connect":
@@ -247,6 +269,11 @@ class Engine:
                     result = await self._invoke(self.browsers().close, target)
                 elif method == "environment.create":
                     result = await self._invoke(self.desktops().create, **params)
+                elif method == "native.request_permissions":
+                    backend = self.native()
+                    if not hasattr(backend, "request_permissions"):
+                        raise ReachError("unsupported", "This platform does not use macOS permission setup.")
+                    result = await self._invoke(backend.request_permissions, kind=params.get("kind", "all"))
                 elif method == "environment.close":
                     result = await self._invoke(self.desktops().close, params["name"])
                 elif method == "files.write":

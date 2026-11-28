@@ -12,3 +12,4 @@ output/
 .env
 *.pem
 *.key
+platforms/windows/reach_windows/uia.exe

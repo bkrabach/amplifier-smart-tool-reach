@@ -85,6 +85,9 @@ def main(argv=None):
             if args.component == "browser":
                 from playwright._impl._driver import compute_driver_executable, get_driver_env
 
+                from reach.browser import configure_browser_cache
+
+                configure_browser_cache()
                 executable, driver = compute_driver_executable()
                 return subprocess.call(
                     [str(executable), str(driver), "install", "chromium"], env=get_driver_env()

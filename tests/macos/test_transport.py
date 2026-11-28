@@ -22,6 +22,8 @@ def reply(value):
  with write:print(json.dumps(value),flush=True)
 def action(request):
  if request.get('action')=='disconnect':os._exit(1)
+ if request.get('action')=='close_pipe_before_exit':
+  os.close(sys.stdout.fileno());__import__('time').sleep(.3);os._exit(1)
  if not stopped.wait(3):reply({'id':request['id'],'error':'fixture never received release'})
  else:reply({'id':request['id'],'error':'cancelled during action'})
 for line in sys.stdin:
@@ -66,6 +68,12 @@ def test_stop_interrupts_inflight_native_request(backend):
 def test_lost_reply_is_not_retried_and_next_connection_can_start(backend):
     with pytest.raises(RuntimeError,match='mutation may have happened'):
         backend.action({'id':'fixture'},'disconnect',{})
+    assert backend.capabilities()=={'ready':True}
+
+
+def test_eof_before_process_exit_fences_transport(backend):
+    with pytest.raises(RuntimeError,match='mutation may have happened'):
+        backend.action({'id':'fixture'},'close_pipe_before_exit',{})
     assert backend.capabilities()=={'ready':True}
 
 

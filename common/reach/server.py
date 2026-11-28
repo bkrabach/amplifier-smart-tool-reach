@@ -18,6 +18,12 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
         raise ReachError("tls_required", "Remote listening requires --tls. Local use can bind to 127.0.0.1.")
 
     class Handler(BaseHTTPRequestHandler):
+        def handle(self):
+            try:
+                super().handle()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # A TLS identity probe can disconnect before sending HTTP.
+
         def log_message(self, *args):
             pass  # Never log pairing material, tokens or task content.
 

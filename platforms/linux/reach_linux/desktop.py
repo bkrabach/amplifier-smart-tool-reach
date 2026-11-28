@@ -13,7 +13,7 @@ from pathlib import Path
 
 class DesktopManager:
     def __init__(self, state_dir):
-        self.root = Path(state_dir) / "desktops"
+        self.root = Path(state_dir).expanduser().resolve() / "desktops"
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def _path(self, name):
@@ -74,6 +74,7 @@ class DesktopManager:
                     f"{width}x{height}x24",
                     "-nolisten",
                     "tcp",
+                    "-noreset",
                     "-auth",
                     str(authority),
                 ],
@@ -97,6 +98,7 @@ class DesktopManager:
             log.close()
             item = {
                 "id": f"desktop:{name}",
+                "session_id": secrets.token_hex(16),
                 "kind": "desktop",
                 "name": name,
                 "display": display,

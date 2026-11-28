@@ -202,6 +202,12 @@ class WindowsBackend:
         self._last_global = time.monotonic() - self._system_idle()
         self._initial_activity = self._last_global
         self._last_app: dict[int, float] = {}
+        initial_pid = self._pid(self.u.GetForegroundWindow())
+        self._external_held: dict[int, int] = {
+            key: initial_pid
+            for key in range(1, 255)
+            if key not in (0x10, 0x11, 0x12) and self.u.GetAsyncKeyState(key) & 0x8000
+        }
         self._hook_ready = threading.Event()
         self._hook_error = None
         self._hook_thread_id = None
@@ -220,6 +226,7 @@ class WindowsBackend:
             fn.restype, fn.argtypes = result, args
 
         sig(self.u, "GetForegroundWindow", W.HWND, [])
+        sig(self.u, "GetAsyncKeyState", C.c_short, [C.c_int])
         sig(self.u, "GetWindowThreadProcessId", W.DWORD, [W.HWND, C.POINTER(W.DWORD)])
         sig(self.u, "GetAncestor", W.HWND, [W.HWND, W.UINT])
         sig(self.u, "IsWindow", W.BOOL, [W.HWND])
@@ -233,6 +240,13 @@ class WindowsBackend:
         sig(self.u, "GetClientRect", W.BOOL, [W.HWND, C.POINTER(W.RECT)])
         sig(self.u, "ClientToScreen", W.BOOL, [W.HWND, C.POINTER(W.POINT)])
         sig(self.u, "SetForegroundWindow", W.BOOL, [W.HWND])
+        sig(self.u, "SetWindowPos", W.BOOL, [W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT])
+        sig(
+            self.u,
+            "SendMessageTimeoutW",
+            W.LPARAM,
+            [W.HWND, W.UINT, W.WPARAM, W.LPARAM, W.UINT, W.UINT, C.POINTER(C.c_size_t)],
+        )
         sig(self.u, "ShowWindow", W.BOOL, [W.HWND, C.c_int])
         sig(self.u, "WindowFromPoint", W.HWND, [W.POINT])
         sig(self.u, "GetDC", W.HDC, [W.HWND])
@@ -349,7 +363,10 @@ class WindowsBackend:
                 "clipboard.read",
                 "clipboard.write",
             ],
-            "background": {"ui.set_value": "app-dependent UI Automation ValuePattern", "native_input": False},
+            "background": {
+                "ui.set_value": "background=true: UIA2 ValuePattern with automatic focus disabled; app-dependent",
+                "native_input": False,
+            },
             "input_scope": "desktop for native input; target for UIA set_value",
             "activity": "native keyboard/mouse hooks; own synthetic events excluded",
             "limitations": [
@@ -452,8 +469,13 @@ class WindowsBackend:
     def _watch_input(self):
         callback = C.WINFUNCTYPE(LRESULT, C.c_int, W.WPARAM, W.LPARAM)
 
-        def record(hwnd):
+        def record(hwnd, kind, flags, extra):
             now = time.monotonic()
+            self._last_external_input = {
+                "kind": kind,
+                "injected": bool(flags & (16 if kind == "keyboard" else 1)),
+                "extra_info": int(extra),
+            }
             self._last_global = now
             pid = self._pid(hwnd) if hwnd else 0
             self._last_app[pid] = now
@@ -467,7 +489,10 @@ class WindowsBackend:
             if code >= 0:
                 event = C.cast(lparam, C.POINTER(KBDHOOK)).contents
                 if event.dwExtraInfo != INPUT_TAG:
-                    record(self.u.GetForegroundWindow())
+                    self._track_external_hold(
+                        int(event.vkCode), int(wparam) in (0x100, 0x104), self.u.GetForegroundWindow()
+                    )
+                    record(self.u.GetForegroundWindow(), "keyboard", event.flags, event.dwExtraInfo)
             return self.u.CallNextHookEx(None, code, wparam, lparam)
 
         @callback
@@ -475,7 +500,22 @@ class WindowsBackend:
             if code >= 0:
                 event = C.cast(lparam, C.POINTER(MOUSEHOOK)).contents
                 if event.dwExtraInfo != INPUT_TAG:
-                    record(self.u.WindowFromPoint(event.pt))
+                    message = int(wparam)
+                    buttons = {
+                        0x201: (1, True),
+                        0x202: (1, False),
+                        0x204: (2, True),
+                        0x205: (2, False),
+                        0x207: (4, True),
+                        0x208: (4, False),
+                    }
+                    if message in buttons:
+                        key, down = buttons[message]
+                        self._track_external_hold(key, down, self.u.WindowFromPoint(event.pt))
+                    elif message in (0x20B, 0x20C):
+                        key = 5 if event.mouseData >> 16 == 1 else 6
+                        self._track_external_hold(key, message == 0x20B, self.u.WindowFromPoint(event.pt))
+                    record(self.u.WindowFromPoint(event.pt), "mouse", event.flags, event.dwExtraInfo)
             return self.u.CallNextHookEx(None, code, wparam, lparam)
 
         hooks = []
@@ -498,24 +538,36 @@ class WindowsBackend:
             for hook in hooks:
                 self.u.UnhookWindowsHookEx(hook)
 
+    def _track_external_hold(self, key, down, hwnd):
+        if down:
+            self._external_held[key] = self._pid(hwnd) if hwnd else 0
+        else:
+            self._external_held.pop(key, None)
+
+    def _held_conflicts(self, hwnd, scope):
+        held = self._external_held.copy()
+        return bool(held) if scope == "desktop" else self._pid(hwnd) in held.values()
+
     def activity(self, target):
         hwnd = self._resolve(target)
         # Global idle is conservative for native foreground operations. Structured
         # background operations can request target scope without broad reservations.
         return {
-            "idle_seconds": max(0.0, time.monotonic() - self._last_global),
+            "idle_seconds": 0.0 if self._external_held else max(0.0, time.monotonic() - self._last_global),
             "scope": "desktop",
-            "target_idle_seconds": max(
-                0.0, time.monotonic() - self._last_app.get(self._pid(hwnd), self._initial_activity)
-            ),
+            "target_idle_seconds": 0.0
+            if self._held_conflicts(hwnd, "target")
+            else max(0.0, time.monotonic() - self._last_app.get(self._pid(hwnd), self._initial_activity)),
             "source": "win32_input_hooks",
             "own_input_excluded": True,
+            "last_external_input": getattr(self, "_last_external_input", None),
+            "held_external_input_count": len(self._external_held),
         }
 
     def input_scope(self, target, action, params):
         if action in ("clipboard.read",):
             return "none"
-        return "target" if action == "ui.set_value" else "desktop"
+        return "target" if action == "ui.set_value" and params.get("background") else "desktop"
 
     def _check(self, hwnd=None):
         if self._cancel.is_set():
@@ -525,6 +577,12 @@ class WindowsBackend:
         if self._interrupted.is_set():
             raise WindowsBackendError(
                 "Windows input yielded to human activity; observe again after idle before continuing"
+            )
+        if self._active_scope not in (None, "none") and self._held_conflicts(
+            self._active_hwnd, self._active_scope
+        ):
+            raise WindowsBackendError(
+                "Windows input yielded to held human activity; wait for keys and buttons to be released before retrying"
             )
         if hwnd and not self.u.IsWindowEnabled(hwnd):
             raise WindowsBackendError(
@@ -544,16 +602,62 @@ class WindowsBackend:
 
     def _foreground(self, hwnd):
         self._check()
+        if not self.u.IsWindowEnabled(hwnd):
+            raise WindowsBackendError(
+                "The selected window is disabled by a modal dialog; select that dialog explicitly"
+            )
         if self.u.IsIconic(hwnd):
             self.u.ShowWindow(hwnd, 9)
         if not self._owns_foreground(hwnd):
             self.u.SetForegroundWindow(hwnd)
             time.sleep(0.05)
         if not self._owns_foreground(hwnd):
+            self._caption_focus(hwnd)
+            time.sleep(0.05)
+        if not self._owns_foreground(hwnd):
             raise WindowsBackendError(
                 "Windows did not allow the selected window to become foreground; native input was not delivered"
             )
         self._check(hwnd)
+
+    def _caption_focus(self, hwnd):
+        """Activate by clicking a verified caption, never another app's input."""
+        self._check()
+        self.u.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x13)
+        time.sleep(0.1)
+        self._caption_diagnostic = {"target": hwnd, "before": self.u.GetForegroundWindow(), "candidates": []}
+        geometry = self._geometry(hwnd)
+        for dx in (geometry["width"] // 2, 80, geometry["width"] - 160):
+            for dy in (12, 20, 28):
+                x, y = geometry["x"] + dx, geometry["y"] + dy
+                if not (0 <= dx < geometry["width"] and 0 <= dy < geometry["height"]):
+                    continue
+                candidate_root = self.u.GetAncestor(self.u.WindowFromPoint(W.POINT(x, y)), 2)
+                self._caption_diagnostic["candidates"].append({"x": x, "y": y, "root": candidate_root})
+                if candidate_root != hwnd:
+                    continue
+                hit = C.c_size_t()
+                point = ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+                if (
+                    not self.u.SendMessageTimeoutW(hwnd, 0x84, 0, point, 2, 200, C.byref(hit))
+                    or hit.value != 2
+                ):
+                    continue
+                with self._input_lock:
+                    self._caption_diagnostic["clicked"] = {"x": x, "y": y}
+                    self._check()
+                    if self.u.GetAncestor(self.u.WindowFromPoint(W.POINT(x, y)), 2) != hwnd:
+                        return
+                    left, top = self.u.GetSystemMetrics(76), self.u.GetSystemMetrics(77)
+                    width, height = self.u.GetSystemMetrics(78), self.u.GetSystemMetrics(79)
+                    mx = round((x - left) * 65535 / max(1, width - 1))
+                    my = round((y - top) * 65535 / max(1, height - 1))
+                    self._send(INPUT(type=0, mi=MOUSEINPUT(mx, my, 0, 0xC001, 0, INPUT_TAG)))
+                    self._check()
+                    self._held_buttons.add("left")
+                    self._button("left")
+                    self.release_inputs()
+                return
 
     def _send(self, event):
         if self.u.SendInput(1, C.byref(event), C.sizeof(INPUT)) != 1:
@@ -618,18 +722,20 @@ class WindowsBackend:
     def release_inputs(self):
         with self._input_lock:
             errors = []
-            while self._held_keys:
-                vk, scan = self._held_keys.pop()
+            for vk, scan in reversed(tuple(self._held_keys)):
                 try:
                     self._key_event(vk, True, scan)
                 except WindowsBackendError as exc:
                     errors.append(str(exc))
+                else:
+                    self._held_keys.remove((vk, scan))
             for name in tuple(self._held_buttons):
                 try:
                     self._button(name, True)
                 except WindowsBackendError as exc:
                     errors.append(str(exc))
-                self._held_buttons.discard(name)
+                else:
+                    self._held_buttons.discard(name)
             if errors:
                 raise WindowsBackendError("Could not release all held input: " + "; ".join(errors))
 
@@ -643,6 +749,8 @@ class WindowsBackend:
             try:
                 self._check()
                 if action.startswith("ui."):
+                    if self._active_scope == "desktop":
+                        self._foreground(hwnd)
                     return self._uia(hwnd, action, params)
                 if action.startswith("clipboard."):
                     return self._clipboard(hwnd, action, params)

@@ -1,0 +1,290 @@
+"""Real owned Xvfb sessions: capture, input, source attribution and cancellation."""
+
+import base64
+import io
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+from PIL import Image
+from reach_linux.backend import LinuxBackend
+from reach_linux.desktop import DesktopManager
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux"
+    or not all(
+        shutil.which(p)
+        for p in ("Xvfb", "xauth", "openbox", "xterm", "xdotool", "xwininfo", "scrot", "xprintidle", "xinput")
+    ),
+    reason="Requires the optional Linux private desktop prerequisites",
+)
+
+
+def wait_for(test, timeout=12):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        result = test()
+        if result:
+            return result
+        time.sleep(0.03)
+    raise AssertionError("Timed out waiting for the owned X11 session")
+
+
+@pytest.fixture
+def desktop(tmp_path):
+    manager = DesktopManager(tmp_path)
+    target = manager.create("linux-test", 1024, 768, retained=False)
+    backend = LinuxBackend(tmp_path)
+    yield backend, manager, target
+    backend.close()
+    manager.close("linux-test")
+
+
+def terminal(backend, desktop):
+    opened = backend.action(
+        desktop,
+        "open",
+        {
+            "argv": [
+                "xterm",
+                "-bg",
+                "#123456",
+                "-fg",
+                "white",
+                "-geometry",
+                "60x12+150+100",
+                "-title",
+                "Reach synthetic terminal",
+                "-e",
+                "/bin/sh",
+            ]
+        },
+    )
+    return wait_for(
+        lambda: next(
+            (t for t in backend.targets() if t.get("window_id") and t.get("pid") == opened["pid"]), None
+        )
+    )
+
+
+def inject_device_key(backend, target, event="both"):
+    """Xvfb's non-XTEST source exercises real XI2 delivery, not physical hardware."""
+    script = r"""
+import ctypes, ctypes.util, subprocess, re, sys
+x=ctypes.CDLL(ctypes.util.find_library('X11'))
+i=ctypes.CDLL(ctypes.util.find_library('Xi'))
+t=ctypes.CDLL(ctypes.util.find_library('Xtst'))
+x.XOpenDisplay.argtypes=[ctypes.c_char_p];x.XOpenDisplay.restype=ctypes.c_void_p
+x.XSync.argtypes=[ctypes.c_void_p,ctypes.c_int]
+i.XOpenDevice.argtypes=[ctypes.c_void_p,ctypes.c_ulong];i.XOpenDevice.restype=ctypes.c_void_p
+t.XTestFakeDeviceKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_void_p,ctypes.c_int,ctypes.c_ulong]
+line=next(l for l in subprocess.check_output(['xinput','list','--short'],text=True).splitlines() if 'Xvfb keyboard' in l)
+source=int(re.search(r'id=(\d+)',line)[1])
+d=x.XOpenDisplay(None);v=i.XOpenDevice(d,source)
+# Shift press/release has no printable side effect in the target.
+if sys.argv[1] != 'release': t.XTestFakeDeviceKeyEvent(d,v,50,1,None,0,0)
+if sys.argv[1] != 'press': t.XTestFakeDeviceKeyEvent(d,v,50,0,None,0,0)
+x.XSync(d,0)
+"""
+    subprocess.run([sys.executable, "-c", script, event], env=backend._env(target), check=True)
+
+
+def test_capture_absolute_geometry_and_real_typed_effect(desktop, tmp_path):
+    backend, _, root = desktop
+    target = terminal(backend, root)
+    observation = backend.observe(target)
+    g = observation["geometry"]
+    assert g["x"] >= 100 and g["y"] >= 75  # Decorated/reparented window away from origin.
+    image = Image.open(io.BytesIO(base64.b64decode(observation["screenshot"]["base64"]))).convert("RGB")
+    assert image.size == (g["width"], g["height"])
+    assert (
+        sum(n for n, color in image.getcolors(image.width * image.height) if color == (18, 52, 86))
+        / (image.width * image.height)
+        > 0.8
+    )
+    proof = tmp_path / "typed-proof.txt"
+    backend.action(target, "type", {"text": f"printf 'Reach typed this' > {proof}"})
+    backend.action(target, "keys", {"keys": "Return"})
+    assert wait_for(lambda: proof.read_text() if proof.exists() else None) == "Reach typed this"
+
+
+def test_own_xtest_is_ignored_but_non_xtest_xi2_event_is_seen(desktop):
+    backend, _, root = desktop
+    target = terminal(backend, root)
+    monitor = backend._monitor(target)
+    before = monitor.last_activity
+    time.sleep(0.1)
+    backend.action(target, "keys", {"keys": "Shift_L"})
+    time.sleep(0.1)
+    assert monitor.last_activity == before
+    inject_device_key(backend, target)
+    wait_for(lambda: monitor.last_activity > before)
+    activity = backend.activity(target)
+    assert activity["physical_input_attribution"] == "xi2_raw_excluding_xtest"
+    assert activity["idle_seconds"] < 0.5
+
+
+def test_typing_cancels_on_real_xi2_event_and_can_retry(desktop):
+    backend, _, root = desktop
+    target = terminal(backend, root)
+    errors = []
+
+    def typing():
+        try:
+            backend.action(target, "type", {"text": "x" * 10000})
+        except RuntimeError as error:
+            errors.append(str(error))
+
+    worker = threading.Thread(target=typing)
+    worker.start()
+    time.sleep(0.15)
+    started = time.monotonic()
+    inject_device_key(backend, target)
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert errors and "yielded" in errors[0]
+    assert time.monotonic() - started < 1
+    backend.cancel.clear()  # Engine clears temporary cancellation after its idle gate.
+    backend.action(target, "keys", {"keys": "ctrl+u"})
+
+
+def test_held_physical_modifier_does_not_become_idle(desktop):
+    backend, _, root = desktop
+    monitor = backend._monitor(root)
+    try:
+        inject_device_key(backend, root, "press")
+        wait_for(lambda: bool(monitor.held))
+        monitor.last_activity -= 60  # Quiet time does not make a still-held key safe.
+        assert backend.activity(root)["idle_seconds"] == 0
+    finally:
+        inject_device_key(backend, root, "release")
+    wait_for(lambda: not monitor.held)
+    assert not backend.activity(root)["physical_input_held"]
+
+
+def test_stop_release_does_not_touch_other_desktops(desktop, monkeypatch):
+    backend, _, target = desktop
+    calls = []
+    monkeypatch.setattr(backend, "_run", lambda t, args, **kw: calls.append((t, args)))
+    # Active targets can be a shared physical display too; do not enumerate desktops.
+    backend._active_target = {"display": ":901", "private": False}
+    backend._held_buttons = {1}
+    backend.release_inputs()
+    assert calls == [({"display": ":901", "private": False}, ["xdotool", "mouseup", "1"])]
+    assert backend.cancel.is_set()
+    assert not backend._held_buttons
+    backend._active_target = None
+
+
+def test_private_session_survives_backend_reconnect(desktop, tmp_path):
+    backend, manager, root = desktop
+    target = terminal(backend, root)
+    backend.close()
+    replacement = LinuxBackend(tmp_path)
+    try:
+        assert manager.create("linux-test")["pid"] == root["pid"]
+        assert any(t.get("window_id") == target["window_id"] for t in replacement.targets())
+        assert replacement.observe(target)["screenshot"]["width"] > 0
+    finally:
+        replacement.close()
+
+
+def test_other_private_display_activity_does_not_cancel_active_target(desktop):
+    backend, manager, first = desktop
+    second = manager.create("other-test", retained=False)
+    try:
+        monitor = backend._monitor(second)
+        before = monitor.last_activity
+        backend._active_target = first
+        inject_device_key(backend, second)
+        wait_for(lambda: monitor.last_activity > before)
+        assert not backend.cancel.is_set()
+    finally:
+        backend._active_target = None
+        manager.close("other-test")
+
+
+def test_stale_private_session_does_not_control_replacement(desktop):
+    backend, manager, old = desktop
+    manager.close("linux-test")
+    replacement = manager.create("linux-test", retained=False)
+    assert replacement["session_id"] != old["session_id"]
+    with pytest.raises(RuntimeError, match="replaced"):
+        backend.observe(old)
+
+
+def test_interrupted_drag_releases_its_button(desktop, monkeypatch):
+    backend, _, root = desktop
+    target = terminal(backend, root)
+    run = backend._run
+
+    def slow_motion(t, argv, **kw):
+        result = run(t, argv, **kw)
+        if "mousemove" in argv:
+            time.sleep(0.03)
+        return result
+
+    monkeypatch.setattr(backend, "_run", slow_motion)
+    errors = []
+
+    def drag():
+        try:
+            backend.action(target, "drag", {"x": 10, "y": 10, "to_x": 100, "to_y": 100})
+        except RuntimeError as error:
+            errors.append(str(error))
+
+    thread = threading.Thread(target=drag)
+    thread.start()
+    wait_for(lambda: bool(backend._held_buttons))
+    inject_device_key(backend, target)
+    thread.join(timeout=2)
+    assert not thread.is_alive() and errors
+    assert not backend._held_buttons
+    state = run(target, ["xinput", "query-state", "Virtual core XTEST pointer"])
+    assert "button[1]=up" in state
+
+
+async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_path):
+    import asyncio
+
+    from reach.browser import BrowserManager
+
+    backend, _, root = desktop
+    browser = BrowserManager(tmp_path)
+    try:
+        try:
+            opened = await browser.open(
+                "data:text/html,<title>Reach native zoom proof</title><h1>Reach 200 percent</h1>",
+                headless=False,
+                display=root["display"],
+                xauthority=root["xauthority"],
+                viewport={"width": 800, "height": 500},
+            )
+        except Exception as error:
+            if "Executable doesn't exist" in str(error):
+                pytest.skip("Requires reach setup browser")
+            raise
+        page = opened["target"]
+        native = await asyncio.to_thread(
+            wait_for,
+            lambda: next(
+                (
+                    t
+                    for t in backend.targets()
+                    if t.get("kind") == "window" and "Reach native zoom proof" in t.get("title", "")
+                ),
+                None,
+            ),
+        )
+        await asyncio.to_thread(backend.action, native, "keys", {"keys": ["ctrl+0"] + ["ctrl+plus"] * 5})
+        await asyncio.sleep(0.2)
+        observed = await browser.action(
+            page, "eval", {"expression": "({ratio:devicePixelRatio,width:innerWidth})"}
+        )
+        assert observed["result"]["ratio"] == 2
+        assert backend.observe(native)["screenshot"]["width"] > 0
+    finally:
+        await browser.close()

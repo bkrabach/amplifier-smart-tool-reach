@@ -1,34 +1,51 @@
-import asyncio
-
 import pytest
-
 from reach import intelligence as intel
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("question,value", [
-    ({"kind": "predicate", "question": "Is it ready?", "input": "ready"}, True),
-    ({"kind": "choice", "question": "Which?", "choices": {"a": "first", "b": "second"}}, "b"),
-    ({"kind": "score", "question": "How much?", "minimum": 1, "maximum": 5}, 3.5),
-])
+@pytest.mark.parametrize(
+    "question,value",
+    [
+        ({"kind": "predicate", "question": "Is it ready?", "input": "ready"}, True),
+        ({"kind": "choice", "question": "Which?", "choices": {"a": "first", "b": "second"}}, "b"),
+        ({"kind": "score", "question": "How much?", "minimum": 1, "maximum": 5}, 3.5),
+    ],
+)
 async def test_typed_decision_submits_validated_value_and_selected_role(monkeypatch, question, value):
     async def run(selection, tools, *_args):
         assert selection["model"] == "decision-model"
         await tools[0].handler({"status": "answered", "value": value, "reason": "supplied evidence"}, None)
         return {"state": "success", "selection": {"model": "decision-model"}, "usage": None}
+
     monkeypatch.setattr(intel, "_run_agent", run)
-    result = await intel.decide(question, purpose="routing", config={"model": "task-model", "decisions": {"routing": {"model": "decision-model"}}})
+    result = await intel.decide(
+        question,
+        purpose="routing",
+        config={"model": "task-model", "decisions": {"routing": {"model": "decision-model"}}},
+    )
     assert result["status"] == "answered"
     assert result["answer"]["value"] == value
     assert result["usage"] is None
 
 
-@pytest.mark.parametrize("question,answer", [
-    ({"kind": "predicate", "question": "Ready?"}, {"status": "answered", "value": "true"}),
-    ({"kind": "choice", "question": "Which?", "choices": {"one": "first"}}, {"status": "answered", "value": "invented"}),
-    ({"kind": "score", "question": "Score?", "minimum": 0, "maximum": 10}, {"status": "answered", "value": 11}),
-    ({"kind": "score", "question": "Score?", "minimum": 0, "maximum": 10}, {"status": "answered", "value": True}),
-])
+@pytest.mark.parametrize(
+    "question,answer",
+    [
+        ({"kind": "predicate", "question": "Ready?"}, {"status": "answered", "value": "true"}),
+        (
+            {"kind": "choice", "question": "Which?", "choices": {"one": "first"}},
+            {"status": "answered", "value": "invented"},
+        ),
+        (
+            {"kind": "score", "question": "Score?", "minimum": 0, "maximum": 10},
+            {"status": "answered", "value": 11},
+        ),
+        (
+            {"kind": "score", "question": "Score?", "minimum": 0, "maximum": 10},
+            {"status": "answered", "value": True},
+        ),
+    ],
+)
 def test_invalid_decision_is_never_coerced_to_valid(question, answer):
     with pytest.raises(intel.IntelligenceError) as error:
         intel._validate_decision(question, answer)
@@ -47,7 +64,9 @@ async def test_agent_uses_selected_target_and_requires_readback(monkeypatch):
         indexed = {t.name: t for t in tools}
         await indexed["reach_action"].handler({"action": "click", "params": {"selector": "#go"}}, None)
         await indexed["reach_observe"].handler({}, None)
-        await indexed["submit_result"].handler({"status": "completed", "summary": "clicked", "evidence": "done text"}, None)
+        await indexed["submit_result"].handler(
+            {"status": "completed", "summary": "clicked", "evidence": "done text"}, None
+        )
         return {"state": "success", "selection": {"provider": "configured", "model": "model"}, "usage": None}
 
     monkeypatch.setattr(intel, "_run_agent", run)
@@ -65,6 +84,7 @@ async def test_model_claim_without_readback_is_partial(monkeypatch):
         submit = next(t for t in tools if t.name == "submit_result")
         await submit.handler({"status": "completed", "summary": "I did it", "evidence": "none"}, None)
         return {"state": "success", "usage": None}
+
     monkeypatch.setattr(intel, "_run_agent", run)
     result = await intel.perform("do it", {"id": "window"}, lambda *_: None)
     assert result["status"] == "partial"
@@ -85,12 +105,18 @@ async def test_explicit_stop_failure_does_not_auto_resume_or_fallback(monkeypatc
     async def run(selection, tools, *_args):
         attempts.append(selection["model"])
         with pytest.raises(Exception, match="target_stopped"):
-            await next(t for t in tools if t.name == "reach_action").handler({"action": "click", "params": {}}, None)
+            await next(t for t in tools if t.name == "reach_action").handler(
+                {"action": "click", "params": {}}, None
+            )
         return {"state": "failure", "usage": None}
 
     monkeypatch.setattr(intel, "_run_agent", run)
-    result = await intel.perform("click", {"id": "window"}, executor,
-                                 config={"roles": {"planning": {"model": "first", "fallbacks": [{"model": "second"}]}}})
+    result = await intel.perform(
+        "click",
+        {"id": "window"},
+        executor,
+        config={"roles": {"planning": {"model": "first", "fallbacks": [{"model": "second"}]}}},
+    )
     assert attempts == ["first"]
     assert calls == ["desktop.action"]
     assert result["status"] == "partial"

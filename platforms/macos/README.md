@@ -22,7 +22,9 @@ input when cancelled. `set_cancel_event()` and `release_inputs()` connect a host
 Stop to an in-flight action. The common Reach controller owns durable Stop and
 automatic idle continuation. `activity()` reports app idle plus desktop idle;
 native foreground operations need the latter. The helper independently yields
-when the desktop was active within the last second. If input monitoring is
+when the desktop was active within the last second or physical input is still
+held. Its event tap tracks key and button release separately from its own input,
+so a quiet held modifier/button cannot look idle. If input monitoring is
 unavailable it reports a foreground idle fallback instead of claiming exact
 human/synthetic attribution.
 
@@ -30,6 +32,12 @@ Accessibility and Screen Recording permission are required for their respective
 features. Input Monitoring enables direct activity attribution. `capabilities()`
 reports the actual grants. A new signed app identity can require native setup even
 when another application already has access.
+The dashboard's **Set up Mac access** button and Reach's menu-bar item open the
+next missing native permission panel. `request_permissions(kind="all")` exposes
+the same model-free setup operation; it never changes macOS privacy databases.
+Grant Reach access in that panel, then refresh the dashboard. If macOS requests
+a restart, quit and reopen Reach. The stable app identity retains existing grants
+across signed updates.
 
 The package includes helper source. Development use compiles it locally with
 Apple command-line tools. Set `REACH_MACOS_HELPER` to an already built executable

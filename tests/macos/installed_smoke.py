@@ -128,6 +128,28 @@ def run(args):
         wait_idle(a)
         act(a,"keys",{"keys":"left"})
         record("activity_yield_clears_after_idle", {"resumed_without_permission":True})
+        # A held external button must remain a conflict even when its event
+        # timestamp would otherwise look idle. Always deliver the matching up.
+        act(a,"window_focus",{})
+        def external_button(down):
+            source = "import CoreGraphics;let e=CGEvent(mouseEventSource:nil,mouseType:."+("leftMouseDown" if down else "leftMouseUp")+",mouseCursorPosition:CGPoint(x:"+str(w["x"]+x)+",y:"+str(w["y"]+y)+"),mouseButton:.left)!;e.post(tap:.cghidEventTap)"
+            subprocess.run(["/usr/bin/swift","-e",source],check=True,capture_output=True)
+        try:
+            external_button(True)
+            time.sleep(1.7)
+            held=backend.activity(a)
+            assert held["held_input"] and held["held_button_count"]>=1 and held["desktop_idle_seconds"]==0,held
+            try:backend.action(a,"keys",{"keys":"left"})
+            except RuntimeError as error:
+                assert "Yielded" in str(error),str(error)
+                record("held_external_button_prevents_idle_admission",{"simulation":True,"activity":held,"error":str(error)})
+            else:raise AssertionError("Native input admitted while an external button was held")
+        finally:
+            external_button(False)
+        wait_idle(a)
+        assert not backend.activity(a)["held_input"]
+        act(a,"keys",{"keys":"left"})
+        record("released_external_button_resumes_after_idle",{"simulation":True,"resumed_without_permission":True})
         bad=dict(a,pid=-1)
         try:backend.action(bad,"keys",{"keys":"cmd+w"})
         except RuntimeError as error:record("mismatched_target_rejected",str(error))

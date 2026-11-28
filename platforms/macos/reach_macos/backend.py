@@ -20,6 +20,7 @@ class MacOSBackend:
     def __init__(self, state_dir: Path | None = None):
         self.state_dir = Path(state_dir or Path.home() / ".reach" / "macos")
         self._process = None
+        self._reader_closed = False
         self._pending: dict[str, tuple[queue.Queue, subprocess.Popen]] = {}
         self._lock = threading.RLock()
         self._write_lock = threading.Lock()
@@ -64,8 +65,21 @@ class MacOSBackend:
 
     def _start(self) -> None:
         with self._lock:
-            if self._process is not None and self._process.poll() is None:
+            if self._process is not None and self._process.poll() is None and not self._reader_closed:
                 return
+            # Pipe EOF can precede the OS publishing the process exit status,
+            # especially on Windows. Fence that transport immediately instead
+            # of sending a new request through its closed stdin pipe.
+            if self._process is not None and self._reader_closed and self._process.poll() is None:
+                try:
+                    self._process.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    self._process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    self._process.terminate()
+                    self._process.wait(timeout=3)
             if sys.platform != "darwin":
                 raise RuntimeError("The macOS backend must run on the target Mac, in its logged-in user session")
             self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -73,6 +87,7 @@ class MacOSBackend:
                 [str(self._helper_path())], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
             )
+            self._reader_closed = False
             process = self._process
             threading.Thread(target=self._read, args=(process,), daemon=True).start()
 
@@ -89,12 +104,22 @@ class MacOSBackend:
                     continue
         finally:
             with self._lock:
+                if self._process is process:
+                    self._reader_closed = True
                 waiters = [entry[0] for entry in self._pending.values() if entry[1] is process]
             for waiter in waiters:
                 waiter.put({"error": "Native helper disconnected; an in-flight mutation may have happened. Observe before retrying."})
 
     def _request(self, method: str, *, target=None, action=None, params=None, timeout=45.0):
-        self._start()
+        if method == "release_inputs":
+            with self._lock:
+                process = self._process
+                if process is None or self._reader_closed or process.poll() is not None:
+                    return {"released": False, "helper_disconnected": True}
+        else:
+            self._start()
+            with self._lock:
+                process = self._process
         request_id = uuid.uuid4().hex
         waiter: queue.Queue = queue.Queue()
         request = {"id": request_id, "method": method}
@@ -105,11 +130,11 @@ class MacOSBackend:
         if params is not None:
             request["params"] = params
         with self._lock:
-            self._pending[request_id] = (waiter, self._process)
+            self._pending[request_id] = (waiter, process)
         try:
             with self._write_lock:
-                self._process.stdin.write(json.dumps(request, allow_nan=False) + "\n")
-                self._process.stdin.flush()
+                process.stdin.write(json.dumps(request, allow_nan=False) + "\n")
+                process.stdin.flush()
             import time
             deadline = time.monotonic() + timeout
             cancellation_sent = False
@@ -143,6 +168,11 @@ class MacOSBackend:
 
     def capabilities(self) -> dict:
         return self._request("capabilities")
+
+    def request_permissions(self, kind: str = "all") -> dict:
+        if kind not in {"all", "accessibility", "screen_capture", "input_monitoring"}:
+            raise ValueError("Unknown macOS permission kind")
+        return self._request("request_permissions", params={"kind": kind})
 
     def targets(self) -> list[dict]:
         return self._request("targets")

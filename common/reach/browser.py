@@ -3,20 +3,39 @@
 Playwright is imported only when a browser is requested. All mutable state belongs
 to one asyncio loop (normally the companion engine's persistent loop).
 """
+
 from __future__ import annotations
 
 import asyncio
 import base64
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 import importlib.util
 import os
-from pathlib import Path
 import struct
+import sys
 import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
-import uuid
+
+
+def configure_browser_cache() -> str:
+    """Use the same per-user browser cache for source, installer and frozen app.
+
+    Playwright's frozen transport otherwise defaults to a bundle-local cache,
+    while its CLI installer uses the user's cache. Preserve an explicit override.
+    """
+    if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
+        if sys.platform == "darwin":
+            root = Path.home() / "Library" / "Caches"
+        elif sys.platform == "win32":
+            root = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        else:
+            root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(root.expanduser().resolve() / "ms-playwright")
+    return os.environ["PLAYWRIGHT_BROWSERS_PATH"]
 
 
 class BrowserError(RuntimeError):
@@ -74,11 +93,34 @@ class _Browser:
 
 class BrowserManager:
     ACTIONS = (
-        "navigate", "query", "eval", "click", "type", "keys", "scroll",
-        "hover", "drag", "select", "check", "wait", "screenshot", "tabs",
-        "new_tab", "close_tab", "frames", "cookies", "set_cookies",
-        "clear_cookies", "storage_state", "upload", "downloads", "save_download",
-        "console", "back", "forward", "reload",
+        "navigate",
+        "query",
+        "eval",
+        "click",
+        "type",
+        "keys",
+        "scroll",
+        "hover",
+        "drag",
+        "select",
+        "check",
+        "wait",
+        "screenshot",
+        "tabs",
+        "new_tab",
+        "close_tab",
+        "frames",
+        "cookies",
+        "set_cookies",
+        "clear_cookies",
+        "storage_state",
+        "upload",
+        "downloads",
+        "save_download",
+        "console",
+        "back",
+        "forward",
+        "reload",
     )
 
     def __init__(self, state_dir: Path):
@@ -100,15 +142,21 @@ class BrowserManager:
         if self._stop_checker is not None and target is not None:
             self._stop_checker(target)
         if self._cancel_event is not None and self._cancel_event.is_set():
-            raise BrowserError("cancelled", "Control was interrupted; check the task's Stop/activity state before continuing.")
+            raise BrowserError(
+                "cancelled",
+                "Control was interrupted; check the task's Stop/activity state before continuing.",
+            )
 
     def capabilities(self) -> dict:
         installed = importlib.util.find_spec("playwright") is not None
         return {
             "available": installed,
             "reason": None if installed else "Install Reach's browser extra (playwright).",
-            "backend": "playwright", "route": "browser_protocol",
-            "actions": list(self.ACTIONS), "headless": True, "cdp_attach": True,
+            "backend": "playwright",
+            "route": "browser_protocol",
+            "actions": list(self.ACTIONS),
+            "headless": True,
+            "cdp_attach": True,
             "native_keyboard": False,
             "physical_input_attribution": "best-effort trusted DOM events outside own input; native chrome/overlapping input needs OS sensor",
             "background": "page-bound protocol operations; native dialogs unsupported",
@@ -117,10 +165,13 @@ class BrowserManager:
     async def _start(self):
         async with self._start_lock:
             if self._playwright is None:
+                configure_browser_cache()
                 try:
                     from playwright.async_api import async_playwright
                 except ImportError as exc:
-                    raise BrowserError("browser_dependency_missing", "Install Reach with its browser dependencies.") from exc
+                    raise BrowserError(
+                        "browser_dependency_missing", "Install Reach with its browser dependencies."
+                    ) from exc
                 self._playwright = await async_playwright().start()
         return self._playwright
 
@@ -151,11 +202,16 @@ class BrowserManager:
     def _target(self, record: _Page) -> dict:
         browser = self._browsers[record.browser_id]
         return {
-            "kind": "browser", "id": record.page_id, "page_id": record.page_id,
-            "browser_id": record.browser_id, "url": record.page.url,
-            "owned": record.owned, "headless": browser.headless,
+            "kind": "browser",
+            "id": record.page_id,
+            "page_id": record.page_id,
+            "browser_id": record.browser_id,
+            "url": record.page.url,
+            "owned": record.owned,
+            "headless": browser.headless,
             "display": browser.display,
-            "route": "browser_protocol", "generation": record.epoch,
+            "route": "browser_protocol",
+            "generation": record.epoch,
         }
 
     def targets(self) -> list[dict]:
@@ -167,23 +223,36 @@ class BrowserManager:
         page_id = target.get("page_id") or target.get("id")
         record = self._pages.get(page_id)
         if record is None or record.page.is_closed():
-            raise BrowserError("target_unavailable", "The selected page is closed or unknown; select an existing page.")
+            raise BrowserError(
+                "target_unavailable", "The selected page is closed or unknown; select an existing page."
+            )
         if target.get("browser_id", record.browser_id) != record.browser_id:
             raise BrowserError("target_mismatch", "Page and browser identities do not match.")
         return record
 
-    async def open(self, url: str = "about:blank", headless: bool = True, *,
-                   channel: str | None = None, executable_path: str | None = None,
-                   viewport: dict | None = None, display: str | None = None,
-                   xauthority: str | None = None, **kwargs) -> dict:
+    async def open(
+        self,
+        url: str = "about:blank",
+        headless: bool = True,
+        *,
+        channel: str | None = None,
+        executable_path: str | None = None,
+        viewport: dict | None = None,
+        display: str | None = None,
+        xauthority: str | None = None,
+        **kwargs,
+    ) -> dict:
         if kwargs:
             raise BrowserError("invalid_arguments", f"Unknown browser options: {', '.join(kwargs)}")
         pw = await self._start()
         browser_id = _id("browser")
         profile = self.state_dir / "browsers" / browser_id / "profile"
         profile.mkdir(parents=True, exist_ok=True)
-        options = {"headless": headless, "accept_downloads": True,
-                   "viewport": viewport or {"width": 1280, "height": 800}}
+        options = {
+            "headless": headless,
+            "accept_downloads": True,
+            "viewport": viewport or {"width": 1280, "height": 800},
+        }
         if channel:
             options["channel"] = channel
         if executable_path:
@@ -198,7 +267,12 @@ class BrowserManager:
         try:
             context = await pw.chromium.launch_persistent_context(str(profile), **options)
         except Exception as exc:
-            raise BrowserError("browser_launch_failed", "Browser launch failed. Install its binary with `python -m playwright install chromium`, or select an installed executable.") from exc
+            detail = str(exc).split("Call log:", 1)[0].strip()[:2000]
+            raise BrowserError(
+                "browser_launch_failed",
+                "Browser launch failed. Run `reach setup browser`, or select an installed executable. "
+                + detail,
+            ) from exc
         self._browsers[browser_id] = _Browser(context, context.browser, browser_id, True, headless, display)
         await context.add_init_script(_ACTIVITY_SCRIPT)
         context.on("page", lambda p: self._register(p, browser_id, True))
@@ -210,7 +284,11 @@ class BrowserManager:
                 await page.goto(url, wait_until="domcontentloaded")
         except Exception as exc:
             # Retain the launched target so callers can inspect a failed navigation.
-            err = BrowserError("navigation_failed", f"Browser opened but navigation did not finish: {type(exc).__name__}. Inspect targets before retrying.", outcome="unknown")
+            err = BrowserError(
+                "navigation_failed",
+                f"Browser opened but navigation did not finish: {type(exc).__name__}. Inspect targets before retrying.",
+                outcome="unknown",
+            )
             err.target = self._target(record)
             raise err from exc
         return {"status": "completed", "target": self._target(record), "route": "browser_protocol"}
@@ -222,7 +300,10 @@ class BrowserManager:
         try:
             browser = await pw.chromium.connect_over_cdp(endpoint)
         except Exception as exc:
-            raise BrowserError("browser_connection_failed", "Cannot connect to that Chromium debugging endpoint; check the address and browser debugging configuration.") from exc
+            raise BrowserError(
+                "browser_connection_failed",
+                "Cannot connect to that Chromium debugging endpoint; check the address and browser debugging configuration.",
+            ) from exc
         selected = []
         for context in browser.contexts:
             browser_id = _id("browser")
@@ -232,8 +313,12 @@ class BrowserManager:
             for page in context.pages:
                 await page.evaluate(_ACTIVITY_SCRIPT)
                 selected.append(self._target(self._register(page, browser_id, False)))
-        return {"status": "completed", "targets": selected, "route": "browser_protocol",
-                "note": "Attached existing sessions; no profile copied or new page selected."}
+        return {
+            "status": "completed",
+            "targets": selected,
+            "route": "browser_protocol",
+            "note": "Attached existing sessions; no profile copied or new page selected.",
+        }
 
     async def activity(self, target: dict) -> dict:
         """Page-local activity signal. Native browser chrome needs the OS sensor."""
@@ -248,8 +333,12 @@ class BrowserManager:
             record.last_activity = latest
             record.epoch += 1
             record.refs.clear()
-        return {"scope": "page", "idle_seconds": max(0, time.time() - latest / 1000) if latest else None,
-                "generation": record.epoch, "attribution": "trusted DOM input outside Reach input; best effort"}
+        return {
+            "scope": "page",
+            "idle_seconds": max(0, time.time() - latest / 1000) if latest else None,
+            "generation": record.epoch,
+            "attribution": "trusted DOM input outside Reach input; best effort",
+        }
 
     async def _idle(self, record: _Page, wait_seconds: float):
         deadline = time.monotonic() + wait_seconds
@@ -258,10 +347,14 @@ class BrowserManager:
             activity = await self.activity(self._target(record))
             if activity["idle_seconds"] is None or activity["idle_seconds"] >= 1.0:
                 # Refresh page state rather than acting on a pre-yield screenshot.
-                await record.page.evaluate("() => ({url:location.href,focused:document.activeElement?.tagName})")
+                await record.page.evaluate(
+                    "() => ({url:location.href,focused:document.activeElement?.tagName})"
+                )
                 return
             if time.monotonic() >= deadline:
-                raise BrowserError("user_active", "Waiting while you use this page; retry automatically once it is idle.")
+                raise BrowserError(
+                    "user_active", "Waiting while you use this page; retry automatically once it is idle."
+                )
             await asyncio.sleep(min(0.1, max(0, deadline - time.monotonic())))
 
     async def target_idle_seconds(self, target: dict) -> float | None:
@@ -270,7 +363,9 @@ class BrowserManager:
     async def _mark_input(self, record: _Page, active: bool):
         for frame in record.page.frames:
             try:
-                await frame.evaluate("value => {if(globalThis.__reachActivity) globalThis.__reachActivity.agent=value}", active)
+                await frame.evaluate(
+                    "value => {if(globalThis.__reachActivity) globalThis.__reachActivity.agent=value}", active
+                )
             except Exception:
                 continue
 
@@ -287,10 +382,15 @@ class BrowserManager:
         if ref:
             stored = record.refs.get(ref)
             if stored is None or stored[0] != record.epoch:
-                raise BrowserError("stale_reference", "This element belongs to an earlier observation; observe the page again.")
+                raise BrowserError(
+                    "stale_reference",
+                    "This element belongs to an earlier observation; observe the page again.",
+                )
             element = stored[1]
             if not await element.evaluate("e => e.isConnected"):
-                raise BrowserError("stale_reference", "The selected element was removed; observe the page again.")
+                raise BrowserError(
+                    "stale_reference", "The selected element was removed; observe the page again."
+                )
             return element
         selector = params.get("selector")
         if not isinstance(selector, str) or not selector:
@@ -299,7 +399,10 @@ class BrowserManager:
         locator = frame.locator(selector)
         count = await locator.count()
         if count != 1:
-            raise BrowserError("ambiguous_element" if count else "element_not_found", f"Selector matched {count} elements; choose exactly one.")
+            raise BrowserError(
+                "ambiguous_element" if count else "element_not_found",
+                f"Selector matched {count} elements; choose exactly one.",
+            )
         return locator
 
     async def _query(self, record: _Page, params: dict) -> dict:
@@ -322,18 +425,28 @@ class BrowserManager:
             result.append(info)
         for element in handles[limit:]:
             await element.dispose()
-        return {"elements": result, "total": len(handles), "truncated": len(handles) > limit,
-                "generation": record.epoch}
+        return {
+            "elements": result,
+            "total": len(handles),
+            "truncated": len(handles) > limit,
+            "generation": record.epoch,
+        }
 
     async def _screenshot(self, record: _Page, *, full_page: bool = False) -> dict:
         data = await record.page.screenshot(type="png", full_page=full_page)
         width, height = struct.unpack(">II", data[16:24])
         geometry = await record.page.evaluate("""() => ({viewport_width:innerWidth,viewport_height:innerHeight,
             device_scale_factor:devicePixelRatio,scroll_x:scrollX,scroll_y:scrollY})""")
-        return {"media_type": "image/png", "base64": base64.b64encode(data).decode(),
-                "width": width, "height": height, "captured_at": _now(),
-                "coordinate_space": "CSS viewport pixels", "full_page": full_page,
-                "geometry": geometry}
+        return {
+            "media_type": "image/png",
+            "base64": base64.b64encode(data).decode(),
+            "width": width,
+            "height": height,
+            "captured_at": _now(),
+            "coordinate_space": "CSS viewport pixels",
+            "full_page": full_page,
+            "geometry": geometry,
+        }
 
     async def observe(self, target: dict, screenshot: bool = True, **params) -> dict:
         record = self._resolve(target)
@@ -342,9 +455,16 @@ class BrowserManager:
             query = await self._query(record, params)
             frame = self._frame(record, params.get("frame_id"))
             text = await frame.locator("body").inner_text() if await frame.locator("body").count() else ""
-            result = {"status": "completed", "target": self._target(record), "route": "browser_protocol",
-                      "observed_at": _now(), "title": await record.page.title(), "text": text[:30000],
-                      "text_truncated": len(text) > 30000, **query}
+            result = {
+                "status": "completed",
+                "target": self._target(record),
+                "route": "browser_protocol",
+                "observed_at": _now(),
+                "title": await record.page.title(),
+                "text": text[:30000],
+                "text_truncated": len(text) > 30000,
+                **query,
+            }
             try:
                 result["accessibility"] = await frame.locator("body").aria_snapshot(timeout=2000)
             except Exception:
@@ -359,16 +479,47 @@ class BrowserManager:
         if action not in self.ACTIONS:
             raise BrowserError("unsupported_action", f"Browser action {action!r} is unsupported.")
         if params.get("route") not in {None, "browser_protocol"}:
-            raise BrowserError("unsupported_route", "This backend delivers browser protocol input, not native keyboard or pointer input.")
+            raise BrowserError(
+                "unsupported_route",
+                "This backend delivers browser protocol input, not native keyboard or pointer input.",
+            )
         record = self._resolve(target)
-        required = {"navigate": ["url"], "eval": ["expression"], "type": ["text"], "keys": ["keys"],
-                    "drag": ["source", "destination"], "select": ["values"], "set_cookies": ["cookies"],
-                    "upload": ["paths"], "save_download": ["download_id", "path"]}
+        required = {
+            "navigate": ["url"],
+            "eval": ["expression"],
+            "type": ["text"],
+            "keys": ["keys"],
+            "drag": ["source", "destination"],
+            "select": ["values"],
+            "set_cookies": ["cookies"],
+            "upload": ["paths"],
+            "save_download": ["download_id", "path"],
+        }
         missing = [name for name in required.get(action, []) if name not in params]
         if missing:
             raise BrowserError("invalid_arguments", f"Missing parameters for {action}: {', '.join(missing)}")
-        read_only = action in {"query", "screenshot", "tabs", "frames", "cookies", "storage_state", "downloads", "console", "wait"}
-        own_input = action in {"click", "type", "keys", "scroll", "hover", "drag", "select", "check", "upload"}
+        read_only = action in {
+            "query",
+            "screenshot",
+            "tabs",
+            "frames",
+            "cookies",
+            "storage_state",
+            "downloads",
+            "console",
+            "wait",
+        }
+        own_input = action in {
+            "click",
+            "type",
+            "keys",
+            "scroll",
+            "hover",
+            "drag",
+            "select",
+            "check",
+            "upload",
+        }
         async with record.lock:
             if not read_only:
                 await self._idle(record, max(0, float(params.get("wait_seconds", 10))))
@@ -381,15 +532,34 @@ class BrowserManager:
             except BrowserError:
                 raise
             except Exception as exc:
-                raise BrowserError("browser_action_failed" if read_only else "action_outcome_unknown",
-                                   f"Browser {action} did not finish: {type(exc).__name__}. Inspect the selected page before retrying.",
-                                   outcome="failed" if read_only else "unknown") from exc
+                raise BrowserError(
+                    "browser_action_failed" if read_only else "action_outcome_unknown",
+                    f"Browser {action} did not finish: {type(exc).__name__}. Inspect the selected page before retrying.",
+                    outcome="failed" if read_only else "unknown",
+                ) from exc
             finally:
                 if own_input:
                     await self._mark_input(record, False)
-            return {"status": "completed", "target": self._target(record), "action": action,
-                    "route": "browser_protocol", "effect": "read" if action in {"query", "screenshot", "tabs", "frames", "cookies", "storage_state", "downloads", "console"} else "delivered",
-                    "result": value}
+            return {
+                "status": "completed",
+                "target": self._target(record),
+                "action": action,
+                "route": "browser_protocol",
+                "effect": "read"
+                if action
+                in {
+                    "query",
+                    "screenshot",
+                    "tabs",
+                    "frames",
+                    "cookies",
+                    "storage_state",
+                    "downloads",
+                    "console",
+                }
+                else "delivered",
+                "result": value,
+            }
 
     async def _action(self, record: _Page, action: str, p: dict):
         page = record.page
@@ -421,7 +591,7 @@ class BrowserManager:
                             if offset:
                                 exc.outcome = "unknown"
                             raise
-                        chunk = p["text"][offset:offset + 16]
+                        chunk = p["text"][offset : offset + 16]
                         if hasattr(element, "press_sequentially"):
                             await element.press_sequentially(chunk)
                         else:
@@ -455,7 +625,9 @@ class BrowserManager:
             return None
         if action == "drag":
             source = await self._element(record, {"selector": p["source"], "frame_id": p.get("frame_id")})
-            destination = await self._element(record, {"selector": p["destination"], "frame_id": p.get("frame_id")})
+            destination = await self._element(
+                record, {"selector": p["destination"], "frame_id": p.get("frame_id")}
+            )
             if not hasattr(source, "drag_to"):
                 raise BrowserError("unsupported_action", "Drag requires selectors for its two endpoints.")
             await source.drag_to(destination)
@@ -489,7 +661,9 @@ class BrowserManager:
                 if frame_id is None:
                     frame_id = _id("frame")
                     record.frames[frame_id] = child
-                result.append({"id": frame_id, "url": child.url, "name": child.name, "main": child is page.main_frame})
+                result.append(
+                    {"id": frame_id, "url": child.url, "name": child.name, "main": child is page.main_frame}
+                )
             return result
         if action == "cookies":
             return await page.context.cookies(p.get("urls"))
@@ -506,14 +680,21 @@ class BrowserManager:
             paths = p["paths"]
             if not isinstance(paths, list) or not paths:
                 raise BrowserError("invalid_files", "Supply a nonempty list of files on the target device.")
-            await element.set_input_files([str(Path(path).expanduser().resolve(strict=True)) for path in paths])
+            await element.set_input_files(
+                [str(Path(path).expanduser().resolve(strict=True)) for path in paths]
+            )
             return {"count": len(paths)}
         if action == "downloads":
-            return [{"id": d["id"], "filename": d["item"].suggested_filename, "url": d["item"].url} for d in record.downloads]
+            return [
+                {"id": d["id"], "filename": d["item"].suggested_filename, "url": d["item"].url}
+                for d in record.downloads
+            ]
         if action == "save_download":
             item = next((d["item"] for d in record.downloads if d["id"] == p["download_id"]), None)
             if item is None:
-                raise BrowserError("download_not_found", "List this page's downloads and select an existing download ID.")
+                raise BrowserError(
+                    "download_not_found", "List this page's downloads and select an existing download ID."
+                )
             path = Path(p["path"]).expanduser().resolve()
             path.parent.mkdir(parents=True, exist_ok=True)
             await item.save_as(str(path))

@@ -25,6 +25,11 @@ def package(args):
     if sys.platform!="darwin":raise RuntimeError("Package Reach.app on macOS")
     if not (args.runner/"reach").is_file():raise ValueError("--runner must be a PyInstaller onedir folder containing reach")
     if not (args.helper/"Contents/MacOS/reach-macos-helper").is_file():raise ValueError("--helper must be a built Reach Control.app")
+    helper_info=plistlib.loads((args.helper/"Contents/Info.plist").read_bytes())
+    helper_source=Path(__file__).parent/"reach_macos/native/ReachMacOS.swift"
+    helper_source_hash=hashlib.sha256(helper_source.read_bytes()).hexdigest()
+    if helper_info.get("ReachNativeSourceSHA256")!=helper_source_hash:
+        raise ValueError("The native helper was built from different or unrecorded source; rebuild it before packaging")
     expected_arches={"arm64","x86_64"} if args.arch=="universal" else {args.arch}
     actual_arches=set(subprocess.check_output(["/usr/bin/lipo","-archs",str(args.runner/"reach")],text=True).split())
     if not expected_arches.issubset(actual_arches):raise ValueError("Runner architecture does not match the requested archive label")
@@ -66,7 +71,10 @@ def package(args):
         for path in sorted(bundles,key=lambda p:len(p.parts),reverse=True)+[app]:
             command("/usr/bin/codesign","--force","--sign",args.identity,"--options","runtime","--timestamp","--entitlements",entitlements,path)
         command("/usr/bin/codesign","--verify","--deep","--strict",app)
-    manifest={"version":args.version,"source_revision":args.source_revision,"top_level_bundle":"com.bkrabach.reach","helper_bundle":"com.bkrabach.reach.control","signed":bool(args.identity),"notarized":False}
+    manifest={"version":args.version,"source_revision":args.source_revision,"top_level_bundle":"com.bkrabach.reach","helper_bundle":"com.bkrabach.reach.control","signed":bool(args.identity),"notarized":False,
+              "native_helper_source_sha256":helper_source_hash,
+              "native_helper_binary_sha256":hashlib.sha256((contents/"Helpers/Reach Control.app/Contents/MacOS/reach-macos-helper").read_bytes()).hexdigest(),
+              "launcher_source_sha256":hashlib.sha256(source.read_bytes()).hexdigest()}
     archive=args.output/f"reach-{args.version}-macos-{args.arch}.zip"
     command("/usr/bin/ditto","-c","-k","--keepParent",app,archive)
     if args.notary_profile:

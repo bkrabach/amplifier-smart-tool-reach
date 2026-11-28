@@ -2,10 +2,49 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
+using System.Runtime.InteropServices;
 using System.Windows.Automation;
 using System.Web.Script.Serialization;
 
 public static class ReachUIA {
+    // The legacy managed ValuePattern wrapper auto-focuses. A native UIA2
+    // instance can explicitly disable that behavior. Slots below are from the
+    // public Windows SDK UIAutomationClient.h COM interfaces (IUnknown based).
+    [DllImport("ole32.dll")]
+    static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, uint context, ref Guid iid, out IntPtr value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int SetBool(IntPtr self, int value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FromHandle(IntPtr self, IntPtr hwnd, out IntPtr value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int Condition(IntPtr self, int property, [MarshalAs(UnmanagedType.Struct)] object value, out IntPtr condition);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int Find(IntPtr self, int scope, IntPtr condition, out IntPtr value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int Pattern(IntPtr self, int pattern, out IntPtr value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int SetString(IntPtr self, [MarshalAs(UnmanagedType.LPWStr)] string value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int SimpleAction(IntPtr self);
+    static T Method<T>(IntPtr instance, int slot) where T:class {
+        return Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(instance),slot*IntPtr.Size),typeof(T)) as T;
+    }
+    static void NativeAction(IntPtr hwnd, int[] runtimeId, string action, string text) {
+        IntPtr automation=IntPtr.Zero, root=IntPtr.Zero, condition=IntPtr.Zero, element=IntPtr.Zero, pattern=IntPtr.Zero;
+        try {
+            var clsid=new Guid("e22ad333-b25f-460c-83d0-0581107395c9");
+            var iid=new Guid("34723aff-0c9d-49d0-9896-7ab52df8cd8a");
+            Marshal.ThrowExceptionForHR(CoCreateInstance(ref clsid,IntPtr.Zero,1,ref iid,out automation));
+            Marshal.ThrowExceptionForHR(Method<SetBool>(automation,59)(automation,0));
+            Marshal.ThrowExceptionForHR(Method<FromHandle>(automation,6)(automation,hwnd,out root));
+            Marshal.ThrowExceptionForHR(Method<Condition>(automation,23)(automation,30000,runtimeId,out condition));
+            Marshal.ThrowExceptionForHR(Method<Find>(root,5)(root,7,condition,out element));
+            if(element==IntPtr.Zero) throw new Exception("Selected accessibility element changed before its value could be set");
+            if(action=="ui.focus") Marshal.ThrowExceptionForHR(Method<SimpleAction>(element,3)(element));
+            else {
+                int kind=action=="ui.set_value" ? 10002 : action=="ui.invoke" ? 10000 : action=="ui.select" ? 10010 : action=="ui.toggle" ? 10015 : 10005;
+                Marshal.ThrowExceptionForHR(Method<Pattern>(element,16)(element,kind,out pattern));
+                if(pattern==IntPtr.Zero) throw new Exception("Selected control does not support "+action);
+                if(action=="ui.set_value") Marshal.ThrowExceptionForHR(Method<SetString>(pattern,3)(pattern,text));
+                else Marshal.ThrowExceptionForHR(Method<SimpleAction>(pattern,action=="ui.collapse" ? 4 : 3)(pattern));
+            }
+        } finally {
+            foreach(var pointer in new[]{pattern,element,condition,root,automation}) if(pointer!=IntPtr.Zero) Marshal.Release(pointer);
+        }
+    }
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
     static string Text(IDictionary<string,object> d, string key) { return d.ContainsKey(key) ? Convert.ToString(d[key]) : ""; }
     static Dictionary<string,object> Row(AutomationElement element, int depth) {
@@ -69,16 +108,9 @@ public static class ReachUIA {
                 if(count!=1) throw new Exception("UIA selector matched "+count+" elements; select a unique current element");
                 var element=elements[match];
                 if(!element.Current.IsEnabled) throw new Exception("Selected accessibility element is disabled");
-                switch(action) {
-                    case "ui.invoke": ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke(); break;
-                    case "ui.set_value": ((ValuePattern)element.GetCurrentPattern(ValuePattern.Pattern)).SetValue(Text(args,"value")); break;
-                    case "ui.select": ((SelectionItemPattern)element.GetCurrentPattern(SelectionItemPattern.Pattern)).Select(); break;
-                    case "ui.toggle": ((TogglePattern)element.GetCurrentPattern(TogglePattern.Pattern)).Toggle(); break;
-                    case "ui.expand": ((ExpandCollapsePattern)element.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand(); break;
-                    case "ui.collapse": ((ExpandCollapsePattern)element.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse(); break;
-                    case "ui.focus": element.SetFocus(); break;
-                    default: throw new Exception("Unsupported UIA action "+action);
-                }
+                if(Array.IndexOf(new[]{"ui.invoke","ui.set_value","ui.select","ui.toggle","ui.expand","ui.collapse","ui.focus"},action)<0)
+                    throw new Exception("Unsupported UIA action "+action);
+                NativeAction(new IntPtr(Convert.ToInt64(request["hwnd"])),element.GetRuntimeId(),action,Text(args,"value"));
                 result=new {status="delivered",effect_verified=false,action=action,element=nodes[match],route="windows.UIAutomation"};
             }
             Console.Write(Json.Serialize(new {ok=true,result=result})); return 0;

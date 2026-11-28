@@ -32,13 +32,18 @@ jobs:
         shell: bash
         run: git config --global core.longpaths true
       - run: uv sync --extra dev --frozen
+      - name: Private Linux desktop prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y xvfb xauth openbox xdotool xprintidle scrot xclip xterm xinput x11-utils
       - run: uv run reach setup browser
       - run: uv run pytest -q
       - run: uv run python scripts/build_binary.py
       - name: Installed binary check
         shell: bash
         run: |
-          if [ -f dist/reach/reach.exe ]; then dist/reach/reach.exe manifest; else dist/reach/reach manifest; fi
+          if [ -f dist/reach/reach.exe ]; then binary=dist/reach/reach.exe; else binary=dist/reach/reach; fi
+          "$binary" manifest
+          uv run python scripts/smoke_binary.py "$binary" --revision "${{ github.sha }}"
       - name: Preserve executable modes and framework links
         shell: bash
         run: tar -czf reach-${{ matrix.platform }}.tar.gz -C dist reach
