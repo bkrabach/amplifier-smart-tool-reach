@@ -34,14 +34,36 @@ Export-BuildVariable CMAKE_GENERATOR 'Ninja'
 Export-BuildVariable CMAKE_TOOLCHAIN_FILE (Join-Path $PSScriptRoot 'arm64-msvc.cmake')
 # Cargo's default nested sdist paths exceed CMake's Windows object-path budget.
 Export-BuildVariable CARGO_TARGET_DIR (Join-Path $env:RUNNER_TEMP 'reach-arm64-cargo')
-$clang = Join-Path $env:ProgramFiles 'LLVM\bin'
-if (Test-Path (Join-Path $clang 'libclang.dll')) { Export-BuildVariable LIBCLANG_PATH $clang }
-function Assert-Arm64Archive([string] $Path) {
+# primp pins bindgen 0.70.1, which cannot consume LLVM 22's changed forward
+# declarations. Use the official native ARM LLVM 21 build in our job directory.
+# https://github.com/rust-lang/rust-bindgen/pull/3278
+$llvmRoot = Join-Path $env:RUNNER_TEMP 'reach-llvm-21.1.8'
+$llvmInstaller = Join-Path $env:RUNNER_TEMP 'reach-LLVM-21.1.8-woa64.exe'
+Invoke-WebRequest -Uri 'https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-woa64.exe' -OutFile $llvmInstaller
+$llvmHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $llvmInstaller).Hash.ToLowerInvariant()
+if ($llvmHash -ne '1a770a49460b73667c1750b79f90e7027ead468f966c5d30e180cae19f61d91e') {
+    throw 'Native ARM LLVM installer checksum differs from the official release'
+}
+$llvmInstall = Start-Process -FilePath $llvmInstaller -ArgumentList @('/S', "/D=$llvmRoot") -Wait -PassThru
+if ($llvmInstall.ExitCode -ne 0) { throw "Native ARM LLVM setup failed: $($llvmInstall.ExitCode)" }
+$clang = Join-Path $llvmRoot 'bin'
+if (-not (Test-Path (Join-Path $clang 'libclang.dll'))) { throw 'Native ARM libclang is missing' }
+$clangVersion = & (Join-Path $clang 'clang.exe') --version
+if ($LASTEXITCODE -ne 0 -or "$clangVersion" -notmatch 'clang version 21\.1\.8') {
+    throw "Unexpected native ARM Clang version: $clangVersion"
+}
+Write-Output $clangVersion
+Export-BuildVariable LIBCLANG_PATH $clang
+Export-BuildVariable CLANG_PATH (Join-Path $clang 'clang.exe')
+Export-BuildVariable PATH "$clang;$env:PATH"
+function Assert-Arm64Code([string] $Path) {
     $headers = (& $dumpbin /headers $Path 2>&1) -join "`n"
     if ($LASTEXITCODE -ne 0 -or $headers -notmatch 'AA64 machine' -or $headers -match '(8664|14C) machine') {
-        throw "OpenSSL archive is not verified ARM64 code: $Path"
+        throw "Build input is not verified ARM64 code: $Path"
     }
 }
+Assert-Arm64Code (Join-Path $clang 'clang.exe')
+Assert-Arm64Code (Join-Path $clang 'libclang.dll')
 
 $rustHost = (& rustc -vV | Select-String '^host:').ToString()
 if ($LASTEXITCODE -ne 0) { throw 'Native Rust is required on the Windows ARM runner.' }
@@ -63,8 +85,8 @@ if (Test-Path (Join-Path $openssl 'include\openssl\ssl.h')) {
         Select-Object -First 1
 }
 if ($crypto) {
-    Assert-Arm64Archive $crypto.FullName
-    Assert-Arm64Archive (Join-Path $crypto.DirectoryName 'libssl_static.lib')
+    Assert-Arm64Code $crypto.FullName
+    Assert-Arm64Code (Join-Path $crypto.DirectoryName 'libssl_static.lib')
     Export-BuildVariable OPENSSL_DIR $openssl
     Export-BuildVariable OPENSSL_INCLUDE_DIR (Join-Path $openssl 'include')
     Export-BuildVariable OPENSSL_LIB_DIR $crypto.DirectoryName
@@ -81,8 +103,8 @@ if ($crypto) {
     foreach ($required in @('include\openssl\ssl.h', 'lib\libssl.lib', 'lib\libcrypto.lib')) {
         if (-not (Test-Path (Join-Path $openssl $required))) { throw "Missing ARM OpenSSL file: $required" }
     }
-    Assert-Arm64Archive (Join-Path $openssl 'lib\libcrypto.lib')
-    Assert-Arm64Archive (Join-Path $openssl 'lib\libssl.lib')
+    Assert-Arm64Code (Join-Path $openssl 'lib\libcrypto.lib')
+    Assert-Arm64Code (Join-Path $openssl 'lib\libssl.lib')
     Export-BuildVariable OPENSSL_DIR $openssl
     Export-BuildVariable OPENSSL_INCLUDE_DIR (Join-Path $openssl 'include')
     Export-BuildVariable OPENSSL_LIB_DIR (Join-Path $openssl 'lib')

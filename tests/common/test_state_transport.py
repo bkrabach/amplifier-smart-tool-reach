@@ -14,9 +14,9 @@ def test_stop_persists_and_stale_resume_does_not_clear_newer_stop(tmp_path):
     current = Store(tmp_path).stop("window-a")
     with pytest.raises(ReachError, match="newer Stop"):
         store.resume("window-a", old["generation"])
-    assert store.status("window-a")["stopped"]
+    assert Store(tmp_path).status("window-a")["stopped"] is True
     store.resume("window-a", current["generation"])
-    assert not Store(tmp_path).status("window-a")["stopped"]
+    assert Store(tmp_path).status("window-a")["stopped"] is False
 
 
 def test_pairing_single_use_bruteforce_limit_and_revocation(tmp_path):
@@ -63,6 +63,22 @@ def test_tls_pair_call_revoke_existing_connection(tmp_path):
         token = linked["token"]
         result = request(url, "/call", {"method": "system.info"}, token=token, fingerprint=server.fingerprint)
         assert result["device_id"] == linked["device_id"]
+
+        def control(method, **params):
+            return request(
+                url,
+                "/call",
+                {"method": method, "params": params},
+                token=token,
+                fingerprint=server.fingerprint,
+            )
+
+        assert control("control.status", scope="window-a")["stopped"] is False
+        stopped = control("control.stop", scope="window-a")
+        assert stopped["stopped"] is True
+        assert control("control.status", scope="window-a")["stopped"] is True
+        resumed = control("control.resume", scope="window-a", generation=stopped["generation"])
+        assert resumed["stopped"] is False
         engine.store.revoke(linked["link_id"])
         with pytest.raises(ReachError, match="revoked"):
             request(url, "/call", {"method": "system.info"}, token=token, fingerprint=server.fingerprint)

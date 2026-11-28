@@ -63,7 +63,11 @@ class Store:
     def status(self, scope="device"):
         with self.connect() as db:
             row = db.execute("SELECT * FROM stops WHERE scope=?", (scope,)).fetchone()
-        return dict(row) if row else {"scope": scope, "generation": 0, "stopped": False}
+        return (
+            {**dict(row), "stopped": bool(row["stopped"])}
+            if row
+            else {"scope": scope, "generation": 0, "stopped": False}
+        )
 
     def stop(self, scope="device"):
         with self.connect() as db:
@@ -83,7 +87,7 @@ class Store:
                     raise ReachError(
                         "stale_resume",
                         "A newer Stop is in place. Read control.status and deliberately resume that generation.",
-                        details=dict(row),
+                        details={**dict(row), "stopped": True},
                     )
                 db.execute("UPDATE stops SET stopped=0 WHERE scope=?", (scope,))
         return self.status(scope)

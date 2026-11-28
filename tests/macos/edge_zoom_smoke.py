@@ -115,6 +115,7 @@ def main():
         state = directory / "state"
         engine = None
         target = None
+        baseline = None
 
         def read_ratio(view):
             match = re.search(r"Reach CI Native Zoom ratio=([0-9.]+)", view["accessibility"].get("title", ""))
@@ -126,6 +127,7 @@ def main():
             return read_ratio(engine.call("desktop.observe", {"target": target, "screenshot": False}))
 
         def key(value):
+            before = ratio()
             receipt = engine.call(
                 "desktop.action",
                 {"target": target, "action": "keys", "params": {"keys": value}, "wait_seconds": 30},
@@ -138,7 +140,18 @@ def main():
                 assert result["effect"] == "none"
                 return False
             assert result["delivery"] == "native-hid"
-            time.sleep(0.2)
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                observed = ratio()
+                if value == "cmd+=" and observed > before:
+                    break
+                if value == "cmd+0" and (baseline is None or abs(observed - baseline) < 0.01):
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError(
+                    "Native key was dispatched but its zoom effect was not observed; no key was retried"
+                )
             return True
 
         try:
@@ -162,11 +175,20 @@ def main():
             else:
                 raise RuntimeError("The desktop stayed active; initial keyboard reset did not run")
             baseline = ratio()
+            device_id = engine.call("system.info")["device_id"]
             stop = engine.call("control.stop", {"scope": target["id"]})
             if engine is not None:
                 engine.close()
             engine = PackagedEngine(args.binary.resolve(), state, args.revision)
-            assert engine.call("control.status", {"scope": target["id"]})["stopped"] is True
+            status = engine.call("control.status", {"scope": target["id"]})
+            assert status["stopped"] is True and status["scope"] == target["id"]
+            assert status["generation"] == stop["generation"]
+            assert engine.call("system.info")["device_id"] == device_id
+            report["stop_persistence"] = {
+                "before_restart": stop,
+                "after_restart": status,
+                "device_identity_preserved": True,
+            }
             try:
                 key("cmd+=")
             except ReachError as error:
@@ -176,6 +198,7 @@ def main():
             assert ratio() == baseline
             checks.append("explicit_stop_survives_engine_restart_and_blocks_native_input")
             engine.call("control.resume", {"scope": target["id"], "generation": stop["generation"]})
+            assert engine.call("control.status", {"scope": target["id"]})["stopped"] is False
             checks.append("scoped_resume_clears_only_requested_stop")
             engine.call("control.activity", {"scope": target["id"]})
             assert key("cmd+=") is False

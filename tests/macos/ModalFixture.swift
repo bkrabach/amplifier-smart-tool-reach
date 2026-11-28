@@ -31,7 +31,9 @@ final class ModalFixture: NSObject, NSApplicationDelegate {
     }
 }
 let application = NSApplication.shared
-application.setActivationPolicy(.accessory)
+// Match an ordinary app that owns a modal dialog. Accessory-only applications
+// do not necessarily become NSWorkspace's frontmost application on activation.
+application.setActivationPolicy(.regular)
 let fixture = ModalFixture()
 application.delegate = fixture
 application.run()
