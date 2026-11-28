@@ -3,7 +3,10 @@
 Research dated November 28, 2026. These are findings and proposals for the Reach
 vision/contracts discussion. They are not accepted contracts or implemented
 capabilities. The name and public repository are selected; implementation follows
-review and agreement on the vision and contracts.
+review and agreement on the vision and contracts. Brian subsequently approved
+Reach creating its own private Linux desktop when needed and requested the
+[draft vision](../VISION.md) and [contracts](../../contracts/README.md). That scope
+decision is reflected below; the detailed implementation remains unqualified.
 
 **Design direction: continue useful background work whenever it does not conflict
 with the person.** A device-wide pause on every human input would unnecessarily
@@ -109,8 +112,8 @@ session. A headless-browser viewport stream is not a native browser window, and
 we should not promise seamless conversion to a visible browser with all live
 state preserved.
 
-**Proposed scope, awaiting alignment:** let Reach optionally prepare its own
-private Linux desktop so it works on a standalone headless machine. DTU and
+**Scope approved by Brian on November 28, 2026:** Reach can prepare its own
+private Linux desktop when needed, including on a standalone headless machine. DTU and
 Reality Check remain optional providers of larger test environments and can pass
 Reach an existing target. Reach need not become a general VM/container manager.
 Headless browser-only use should not install a desktop stack.
