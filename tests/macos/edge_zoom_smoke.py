@@ -236,6 +236,22 @@ def main():
                     break
             assert abs(ratio() - baseline) < 0.01
             checks.append("native_cmd_zero_restores_100_percent")
+            for _ in range(4):
+                receipt = engine.call(
+                    "desktop.action",
+                    {"target": target, "action": "keys", "params": {"keys": "cmd+w"}, "wait_seconds": 30},
+                )["result"]
+                if receipt.get("code") != "reobserve_required":
+                    break
+                assert receipt["effect"] == "none"
+                read_ratio(receipt["observation"])
+            assert receipt.get("delivery") == "native-hid", receipt
+            deadline = time.monotonic() + 5
+            while any(row["id"] == target["id"] for row in engine.call("desktop.targets")):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("The delivered close chord did not close its selected fixture window")
+                time.sleep(0.1)
+            checks.append("native_cmd_w_dispatches_then_selected_window_closure_is_observed")
             report["passed"] = True
         except BaseException as error:
             report.update(passed=False, error=str(error))
