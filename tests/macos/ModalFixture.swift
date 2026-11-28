@@ -2,6 +2,7 @@ import Cocoa
 
 // Synthetic native modal windows only; never uses a person's documents.
 final class ModalFixture: NSObject, NSApplicationDelegate {
+    var owner: NSWindow!
     var panel: NSPanel!
     var sheet: NSPanel!
     @objc func openSheet() {
@@ -15,6 +16,14 @@ final class ModalFixture: NSObject, NSApplicationDelegate {
         sheet.makeFirstResponder(field)
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // NSPanel cannot be the application's main window by default. Model a
+        // normal app's dialog instead of leaving the fixture without any
+        // eligible main window (unlike the real System Settings Open dialog).
+        owner = NSWindow(contentRect:NSRect(x:100,y:140,width:600,height:400),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+        owner.title = "Reach Modal Owner"
+        owner.makeKeyAndOrderFront(nil)
+        owner.makeMain()
+        NSApplication.shared.activate(ignoringOtherApps:true)
         panel = NSPanel(contentRect:NSRect(x:180,y:230,width:420,height:230),styleMask:[.titled,.closable],backing:.buffered,defer:false)
         panel.title = "Reach Modal Fixture"
         panel.level = .modalPanel
@@ -28,6 +37,14 @@ final class ModalFixture: NSObject, NSApplicationDelegate {
         panel.contentView!.addSubview(button)
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
+        DispatchQueue.main.asyncAfter(deadline:.now()+1) {
+            let state: [String:Any] = ["fixture_active":NSApp.isActive,
+                "main_window":NSApp.mainWindow?.title ?? "none", "key_window":NSApp.keyWindow?.title ?? "none",
+                "panel_can_become_key":self.panel.canBecomeKey, "panel_can_become_main":self.panel.canBecomeMain]
+            if let data=try? JSONSerialization.data(withJSONObject:state,options:[.sortedKeys]) {
+                FileHandle.standardError.write(data);FileHandle.standardError.write(Data([10]))
+            }
+        }
     }
 }
 let application = NSApplication.shared

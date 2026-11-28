@@ -224,9 +224,13 @@ func check(_ initial: UInt64, _ human: Double, target: [String: Any], foreground
         if foreground {
             let pid = pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0)
             let app = AXUIElementCreateApplication(pid)
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                  let focused = attr(app, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID(),
-                  sameWindow(focused as! AXUIElement, row) else {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                throw Failure("Selected app does not own foreground focus; input was stopped")
+            }
+            guard let focused = attr(app, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+                throw Failure("Selected app exposes no focused Accessibility window; input was stopped")
+            }
+            guard sameWindow(focused as! AXUIElement, row) else {
                 throw Failure("Selected window lost keyboard focus; input was stopped")
             }
         }
@@ -260,12 +264,17 @@ func native<T>(_ target: [String: Any], admitted: UInt64, restoreFocus: Bool = t
         }
     }
     var ready = false
+    var focusFailure: Error?
     for _ in 0..<30 {
         if locked({ generation != initial || lastHuman > human }) { break }
-        if (try? check(initial, human, target:target)) != nil { ready = true; break }
+        do { try check(initial,human,target:target);ready = true;break }
+        catch { focusFailure = error }
         Thread.sleep(forTimeInterval:0.01)
     }
-    guard ready else { throw Failure("Selected window did not acquire focus, or the person intervened; input was not sent") }
+    guard ready else {
+        let reason = focusFailure.map { String(describing:$0) } ?? "The person intervened or the action was cancelled"
+        throw Failure("Selected window did not acquire focus; input was not sent. \(reason)")
+    }
     return try body(initial, human)
 }
 func keyEvent(_ key: CGKeyCode, down: Bool, flags: CGEventFlags = []) throws {

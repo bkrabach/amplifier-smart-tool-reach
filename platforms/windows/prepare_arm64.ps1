@@ -13,6 +13,11 @@ $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer
 $dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\**\bin\Hostarm64\arm64\dumpbin.exe' |
     Select-Object -First 1
 if (-not $dumpbin) { throw 'The native ARM64 MSVC toolchain is required.' }
+$nativeCompiler = Join-Path (Split-Path $dumpbin -Parent) 'cl.exe'
+if (-not (Test-Path $nativeCompiler)) { throw 'The native ARM64 C/C++ compiler is missing.' }
+Export-BuildVariable REACH_ARM64_MSVC_COMPILER $nativeCompiler
+Export-BuildVariable CC $nativeCompiler
+Export-BuildVariable CXX $nativeCompiler
 $visualStudio = (& $vswhere -latest -products '*' -property installationPath | Select-Object -First 1)
 $devcmd = Join-Path $visualStudio 'Common7\Tools\VsDevCmd.bat'
 $nativeEnvironment = & cmd.exe /d /s /c "`"$devcmd`" -no_logo -arch=arm64 -host_arch=arm64 >nul && set"
@@ -55,7 +60,8 @@ if ($LASTEXITCODE -ne 0 -or "$clangVersion" -notmatch 'clang version 21\.1\.8') 
 Write-Output $clangVersion
 Export-BuildVariable LIBCLANG_PATH $clang
 Export-BuildVariable CLANG_PATH (Join-Path $clang 'clang.exe')
-Export-BuildVariable PATH "$clang;$env:PATH"
+# Keep MSVC first in PATH. LLVM here generates bindings; it must not replace
+# cl.exe when cmake-rs supplies MSVC-specific compiler flags.
 function Assert-Arm64Code([string] $Path) {
     $headers = (& $dumpbin /headers $Path 2>&1) -join "`n"
     if ($LASTEXITCODE -ne 0 -or $headers -notmatch 'AA64 machine' -or $headers -match '(8664|14C) machine') {
