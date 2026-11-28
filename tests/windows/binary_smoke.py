@@ -106,7 +106,10 @@ def main():
     def launch(number):
         nonlocal process, log, local
         log = (root / f"server-{number}.log").open("w", encoding="utf-8")
-        process = subprocess.Popen([str(args.binary)], env=env, stdout=log, stderr=log)
+        # Keep native dependency diagnostics visible without mixing them into
+        # the helper's JSON startup protocol.
+        with (root / f"server-{number}.stderr.log").open("w", encoding="utf-8") as diagnostics:
+            process = subprocess.Popen([str(args.binary)], env=env, stdout=log, stderr=diagnostics)
         wait_for(lambda: (state_dir / "local-connection.json").exists(), "local connection")
         local = json.loads((state_dir / "local-connection.json").read_text())
         wait_for(lambda: request(local["url"], "/health"), "binary health")

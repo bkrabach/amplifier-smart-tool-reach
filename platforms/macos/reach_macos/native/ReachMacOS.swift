@@ -161,6 +161,9 @@ func monitor(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
                 physicalButtons.remove(Int(event.getIntegerValueField(.mouseEventButtonNumber)))
             default: break
             }
+            // Release our own held input immediately, even if an action's AX
+            // query is still waiting on another application's event loop.
+            if !heldKeys.isEmpty || !heldButtons.isEmpty { releaseInputs(cancel:false) }
         }
     }
     return Unmanaged.passUnretained(event)
@@ -216,25 +219,37 @@ func releaseInputs(cancel: Bool = true) {
         heldButtons.removeAll()
     }
 }
-func check(_ initial: UInt64, _ human: Double, target: [String: Any], foreground: Bool = true) throws {
+func checkInterruption(_ initial: UInt64, _ human: Double) throws {
     try locked {
         if generation != initial { throw Failure("Native action cancelled; any already-delivered input may have taken effect") }
         if lastHuman > human || !physicalKeys.isEmpty || !physicalButtons.isEmpty { throw Failure("Yielded to physical user input; re-observe after idle before continuing") }
-        let row = try selected(target)
-        if foreground {
-            let pid = pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0)
-            let app = AXUIElementCreateApplication(pid)
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
-                throw Failure("Selected app does not own foreground focus; input was stopped")
-            }
-            guard let focused = attr(app, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() else {
-                throw Failure("Selected app exposes no focused Accessibility window; input was stopped")
-            }
-            guard sameWindow(focused as! AXUIElement, row) else {
-                throw Failure("Selected window lost keyboard focus; input was stopped")
-            }
+    }
+}
+func check(_ initial: UInt64, _ human: Double, target: [String: Any], foreground: Bool = true) throws {
+    try checkInterruption(initial,human)
+    // AX messaging can wait on the target application. Do not hold the input
+    // state lock: a person or Stop must still be able to release held input.
+    let row = try selected(target)
+    if foreground {
+        let pid = pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0)
+        let app = AXUIElementCreateApplication(pid)
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            throw Failure("Selected app does not own foreground focus; input was stopped")
+        }
+        var focusedValue: CFTypeRef?
+        let focusStarted = now()
+        let focusStatus = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focusedValue)
+        try checkInterruption(initial,human)
+        guard focusStatus == .success, let focused = focusedValue, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+            let elapsedMS = Int((now()-focusStarted)*1000)
+            let keys = locked { heldKeys.sorted() }
+            throw Failure("Selected app exposes no focused Accessibility window (AX status \(focusStatus.rawValue), \(elapsedMS)ms, held keys \(keys)); input was stopped")
+        }
+        guard sameWindow(focused as! AXUIElement, row) else {
+            throw Failure("Selected window lost keyboard focus; input was stopped")
         }
     }
+    try checkInterruption(initial,human)
 }
 func native<T>(_ target: [String: Any], admitted: UInt64, restoreFocus: Bool = true, _ body: (UInt64, Double) throws -> T) throws -> T {
     inputLock.lock(); defer { inputLock.unlock() }
@@ -301,7 +316,10 @@ func native<T>(_ target: [String: Any], admitted: UInt64, restoreFocus: Bool = t
 func keyEvent(_ key: CGKeyCode, down: Bool, flags: CGEventFlags = []) throws {
     guard let event = CGEvent(keyboardEventSource: nil, virtualKey:key, keyDown:down) else { throw Failure("Cannot create native keyboard event") }
     event.flags = flags
-    locked { if down { heldKeys.insert(key) } else { heldKeys.remove(key) }; emit(event) }
+    locked {
+        if down { heldKeys.insert(key); emit(event) }
+        else if heldKeys.remove(key) != nil { emit(event) }
+    }
 }
 let keyCodes: [String: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,"c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,"4":21,"6":22,"5":23,"=":24,"9":25,"7":26,"-":27,"8":28,"0":29,"]":30,"o":31,"u":32,"[":33,"i":34,"p":35,"enter":36,"return":36,"l":37,"j":38,"'":39,"k":40,";":41,"\\":42,",":43,"/":44,"n":45,"m":46,".":47,"tab":48,"space":49,"`":50,"backspace":51,"escape":53,"esc":53,"delete":117,"home":115,"end":119,"pageup":116,"pagedown":121,"left":123,"right":124,"down":125,"up":126,"f1":122,"f2":120,"f3":99,"f4":118,"f5":96,"f6":97,"f7":98,"f8":100,"f9":101,"f10":109,"f11":103,"f12":111]
 func parseKeys(_ value: String) throws -> (CGKeyCode, CGEventFlags, [CGKeyCode]) {
@@ -417,18 +435,22 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
         return ["status":"dispatched","delivery":"accessibility","target":target]
     }
     return try native(target, admitted: admitted, restoreFocus: name != "window_focus") { initial,human in
-        func guardInput() throws {
-            try check(initial,human,target:target)
+        func guardInput(_ phase: String = "native input") throws {
+            do { try check(initial,human,target:target) }
+            catch { throw Failure("\(phase): \(error)") }
             guard bounds(try selected(target)) == bounds(row) else { throw Failure("Selected window moved; re-observe before continuing") }
         }
         if name == "keys" || name == "key" {
             let chord = params["keys"] as? String ?? params["key"] as? String ?? ""
             let (code,flags,modifiers) = try parseKeys(chord)
-            try guardInput()
-            for modifier in modifiers { try guardInput(); try keyEvent(modifier,down:true,flags:flags) }
-            try guardInput(); try keyEvent(code,down:true,flags:flags)
+            try guardInput("before key chord")
+            for modifier in modifiers { try guardInput("before modifier down"); try keyEvent(modifier,down:true,flags:flags) }
+            try guardInput("before key down"); try keyEvent(code,down:true,flags:flags)
             Thread.sleep(forTimeInterval:0.02)
-            try guardInput(); try keyEvent(code,down:false,flags:flags)
+            // Release is mandatory cleanup. Some apps cannot answer AX focus
+            // queries while processing the held chord; waiting here strands
+            // the key until that query times out. Stop may already release it.
+            try keyEvent(code,down:false,flags:flags)
             for modifier in modifiers.reversed() { try keyEvent(modifier,down:false) }
         } else if name == "type" || name == "type_text" {
             guard let text = params["text"] as? String, text.utf16.count <= 100000 else { throw Failure("type requires text of at most 100000 UTF-16 units") }
@@ -440,8 +462,7 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
                 down.keyboardSetUnicodeString(stringLength:units.count,unicodeString:&units)
                 up.keyboardSetUnicodeString(stringLength:units.count,unicodeString:&units)
                 locked { heldKeys.insert(0); emit(down) }
-                try guardInput()
-                locked { emit(up); heldKeys.remove(0) }
+                locked { if heldKeys.remove(0) != nil { emit(up) } }
             }
         } else if name == "click" || name == "drag" || name == "scroll" {
             let p = try point(params,row)
@@ -479,9 +500,9 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
                             Thread.sleep(forTimeInterval:duration/Double(steps))
                         }
                     }
-                    try guardInput()
                     if let up=CGEvent(mouseEventSource:nil,mouseType:upType,mouseCursorPosition:destination,mouseButton:button) {
-                        up.setIntegerValueField(.mouseEventClickState,value:Int64(n)); locked { emit(up); heldButtons.remove(number) }
+                        up.setIntegerValueField(.mouseEventClickState,value:Int64(n))
+                        locked { if heldButtons.remove(number) != nil { emit(up) } }
                     }
                 }
             }
@@ -489,7 +510,10 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
         else { throw Failure("Unsupported native macOS action: \(name)") }
         // Let the target consume its queued native input before handing foreground back.
         Thread.sleep(forTimeInterval:0.08)
-        try guardInput()
+        // Focus or window lifetime can legitimately change because of the
+        // delivered action (for example Cmd+W). There is no new input to
+        // admit here; callers observe effects separately from dispatch.
+        try checkInterruption(initial,human)
         return ["status":"dispatched","delivery":"native-hid","target":target,"input_scope":"desktop"]
     }
 }

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import threading
@@ -158,6 +159,28 @@ def run(args):
         assert not thread.is_alive() and errors
         record("cancel_mid_drag_releases_inputs", errors)
         cancel.clear()
+        errors.clear()
+        wait_idle(a)
+        thread = threading.Thread(target=dragging)
+        thread.start()
+        time.sleep(0.3)
+        # Freeze only this synthetic target to make AX IPC wait. Stop must
+        # still release input promptly while the target cannot answer it.
+        try:
+            os.kill(fixture_process.pid, signal.SIGSTOP)
+            time.sleep(0.1)
+            started = time.monotonic()
+            backend.release_inputs()
+            release_seconds = time.monotonic() - started
+        finally:
+            os.kill(fixture_process.pid, signal.SIGCONT)
+        thread.join(timeout=5)
+        assert not thread.is_alive() and errors
+        assert release_seconds < 0.75, release_seconds
+        record(
+            "stop_release_does_not_wait_for_unresponsive_target",
+            {"release_seconds": release_seconds, "synthetic_target_suspended": True, "errors": errors},
+        )
         errors.clear()
         wait_idle(a)
         thread = threading.Thread(target=dragging)
