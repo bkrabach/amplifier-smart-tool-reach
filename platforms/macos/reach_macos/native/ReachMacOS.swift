@@ -3,6 +3,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import ImageIO
+import ScreenCaptureKit
 
 // A small, model-free JSON-lines helper. Native events are tagged so its own
 // input never masquerades as a person. No browser automation dependency.
@@ -449,7 +450,14 @@ let permissionSettings = [
     "screen_capture":"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
     "input_monitoring":"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
 ]
+func refreshMonitorAfterGrant() {
+    guard eventTap == nil && (AXIsProcessTrusted() || CGPreflightListenEventAccess()) else { return }
+    let refresh = { if eventTap == nil { startMonitor() } }
+    if Thread.isMainThread { refresh() }
+    else { DispatchQueue.main.sync(execute:refresh) }
+}
 func permissionSetup() -> [String: Any] {
+    refreshMonitorAfterGrant()
     var missing: [String] = []
     if !AXIsProcessTrusted() { missing.append("accessibility") }
     if !CGPreflightScreenCaptureAccess() { missing.append("screen_capture") }
@@ -464,9 +472,20 @@ func requestPermissions(_ kind: String) throws -> [String: Any] {
     let requested = kind == "all" ? missing.first : kind
     if let requested {
         DispatchQueue.main.async {
+            refreshMonitorAfterGrant()
             switch requested {
             case "accessibility": _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
-            case "screen_capture": _ = CGRequestScreenCaptureAccess()
+            case "screen_capture":
+                // Registration/authorization only. Enumerating shareable
+                // content here does not capture any screen pixels.
+                SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:true) { _, error in
+                    if error != nil {
+                        DispatchQueue.main.async {
+                            if let url = permissionSettings[requested].flatMap(URL.init(string:)) { NSWorkspace.shared.open(url) }
+                        }
+                    }
+                }
+                return
             case "input_monitoring": _ = CGRequestListenEventAccess()
             default: break
             }
@@ -481,6 +500,7 @@ func handle(_ request: [String: Any], admitted: UInt64) throws -> Any {
     let params=request["params"] as? [String:Any] ?? [:]
     switch request["method"] as? String {
     case "capabilities":
+        refreshMonitorAfterGrant()
         return ["platform":"macos","native":true,"model_required":false,"accessibility":AXIsProcessTrusted(),
                 "screen_capture":CGPreflightScreenCaptureAccess(),"input_monitoring":eventTap != nil,
                 "actions":["keys","type","click","scroll","drag","accessibility","set_value","app_open","window_focus","window_close","window_minimize","clipboard_read","clipboard_write"],

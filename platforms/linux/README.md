@@ -8,8 +8,12 @@ implemented; the capability response says so.
 Run `reach setup linux-desktop` for the optional Ubuntu packages: Xvfb, Xauth,
 Openbox, xdotool, xprintidle, scrot, xclip, xterm, xinput and x11-utils. This runs
 the system package manager. A downloaded Reach executable already contains its
-Python dependencies. `reach setup browser` separately installs Chromium into the
-same user cache used by the packaged browser runtime.
+Python dependencies. Microsoft Edge is the preferred browser. Install it from
+[Microsoft](https://www.microsoft.com/edge/download) on Linux x86_64, then run
+`reach setup browser` to detect it. Reach uses a separate profile. When Edge is
+unavailable, setup installs Playwright Chromium into the runtime's user cache
+and reports that fallback. Microsoft currently provides no Linux ARM64 Edge
+download, so ARM64 devices use this fallback or an explicitly supplied browser.
 
 Each private desktop has its own display, Xauthority cookie and session identity.
 Desktop and application lifetime is independent of the connected caller. Closing
@@ -44,7 +48,7 @@ From an editable checkout:
 uv run pytest -q tests/linux
 ```
 
-For a downloaded executable, with graphical prerequisites and Chromium installed:
+For a downloaded executable, after graphical and browser setup:
 
 ```sh
 python3 tests/linux/package_smoke.py /absolute/path/to/reach /owned/test-output

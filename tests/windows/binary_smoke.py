@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import time
@@ -18,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.request import urlopen
 
+from reach.browser import installed_edge
 from reach.errors import ReachError
 from reach.transport import request
 from reach_windows.build_helpers import compile_helper
@@ -40,6 +42,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--evidence-dir", required=True, type=Path)
+    parser.add_argument("--expected-architecture", choices=["arm64", "x86_64"])
     parser.add_argument("--wsl-host", help="Also call the native helper over this address from installed WSL")
     parser.add_argument(
         "--remote-hold-seconds", type=float, default=0, help="Bounded window for a second caller's acceptance"
@@ -50,7 +53,9 @@ def main():
     state_dir = root / "state"
     edge_pid_path = root / "edge-pids.jsonl"
     profile = root / "dashboard-edge-profile"
-    edge_path = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft/Edge/Application/msedge.exe"
+    edge = installed_edge()
+    assert edge, "This Windows acceptance requires installed Microsoft Edge"
+    edge_path = Path(edge)
     launcher = root / "open_browser.py"
     launcher.write_text(
         "import json,subprocess,sys\n"
@@ -123,6 +128,14 @@ def main():
     try:
         receipt = launch(1)
         report["system"] = call("system.info")
+        image = args.binary.read_bytes()
+        pe_offset = struct.unpack_from("<I", image, 0x3C)[0]
+        assert image[:2] == b"MZ" and image[pe_offset : pe_offset + 4] == b"PE\0\0"
+        machine = struct.unpack_from("<H", image, pe_offset + 4)[0]
+        report["pe_architecture"] = {0xAA64: "arm64", 0x8664: "x86_64"}[machine]
+        if args.expected_architecture:
+            assert report["pe_architecture"] == args.expected_architecture
+            assert report["system"]["build"]["architecture"] == args.expected_architecture
         with urlopen(local["url"] + "/", timeout=5) as response:
             assert b"Reach" in response.read()
         wait_for(lambda: edge_pid_path.exists(), "no-argument browser launch")
@@ -157,10 +170,12 @@ def main():
             {
                 "url": "data:text/html,<title>Reach packaged browser fixture</title><h1>Packaged browser works</h1>",
                 "headless": True,
-                "channel": "msedge",
             },
         )["result"]["target"]
         try:
+            assert opened["browser_selection"]["name"] == "Microsoft Edge"
+            assert not opened["browser_selection"]["fallback"]
+            report["browser_selection"] = opened["browser_selection"]
             browser_observation = call("browser.observe", {"target": opened})
             assert browser_observation["screenshot"]["base64"]
             assert "Packaged browser works" in json.dumps(browser_observation)
@@ -255,7 +270,9 @@ def main():
             },
         )
         wait_for(lambda: text() == "chosen from fresh view", "new action from fresh observation")
-        passed("activity waits for idle without input; fresh observation supports a new action without approval")
+        passed(
+            "activity waits for idle without input; fresh observation supports a new action without approval"
+        )
         stopped = call("control.stop", {"scope": target["id"]})
         time.sleep(2.1)
         try:
@@ -278,6 +295,83 @@ def main():
         set_value("explicit scoped resume")
         wait_for(lambda: text() == "explicit scoped resume", "scoped resume value readback")
         passed("Stop survives idle and process restart; scoped Resume restores control")
+        # Verify real OS keyboard zoom through the installed helper, independently
+        # of Playwright's page keyboard API or a screenshot scale change.
+        zoom_html = root / "binary-zoom.html"
+        zoom_html.write_text(
+            "<!doctype html><h1>Reach binary native keyboard zoom</h1><p id='r'></p>"
+            "<script>function show(){document.title='ReachBinaryZoom dpr='+devicePixelRatio.toFixed(3)"
+            "+' width='+innerWidth;document.getElementById('r').textContent=document.title;}"
+            "setInterval(show,100);show();</script>",
+            encoding="utf-8",
+        )
+        fixture.terminate()
+        fixture.wait(timeout=5)
+        zoom_edge = subprocess.Popen(
+            [
+                str(edge_path),
+                "--guest",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-mode",
+                "--user-data-dir=" + str(root / "zoom-edge-profile"),
+                "--window-size=1000,700",
+                "--new-window",
+                zoom_html.as_uri(),
+            ]
+        )
+        with edge_pid_path.open("a") as stream:
+            stream.write(json.dumps({"pid": zoom_edge.pid}) + "\n")
+        zoom_target = wait_for(
+            lambda: next(
+                (t for t in call("desktop.targets") if t["title"].startswith("ReachBinaryZoom")), None
+            ),
+            "separate Edge zoom window",
+        )
+
+        def key(keys):
+            result = call(
+                "desktop.action", {"target": zoom_target, "action": "key", "params": {"keys": keys}}
+            )
+            if result["result"].get("code") == "reobserve_required":
+                # A fresh observation invalidates the queued gesture; explicitly
+                # choose this fixture shortcut again after inspecting the target.
+                assert result["result"]["observation"]["target"]["id"] == zoom_target["id"]
+                return call(
+                    "desktop.action", {"target": zoom_target, "action": "key", "params": {"keys": keys}}
+                )
+            return result
+
+        def zoom_title():
+            return next(t["title"] for t in call("desktop.targets") if t["id"] == zoom_target["id"])
+
+        key("Ctrl+0")
+        time.sleep(0.3)
+        before = zoom_title()
+        dpr = float(before.split("dpr=")[1].split()[0])
+        samples = [before]
+        for _ in range(5):
+            key("Ctrl+Shift+equal")
+            time.sleep(0.3)
+            samples.append(zoom_title())
+        after = wait_for(
+            lambda: (
+                zoom_title()
+                if abs(float(zoom_title().split("dpr=")[1].split()[0]) / dpr - 2) < 0.01
+                else None
+            ),
+            "real binary 200% zoom",
+        )
+        zoom = call("desktop.observe", {"target": zoom_target})
+        png = base64.b64decode(zoom["screenshot"]["base64"])
+        (root / "binary-edge-200.png").write_bytes(png)
+        passed(
+            "installed binary drives real Edge keyboard zoom to 200%",
+            before=before,
+            after=after,
+            samples=samples,
+        )
+        key("Ctrl+0")
         report["passed"] = True
     except Exception as error:
         report["passed"] = False

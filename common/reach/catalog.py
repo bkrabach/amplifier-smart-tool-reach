@@ -29,8 +29,13 @@ METHODS = {
     ),
     "browser.targets": ("List connected browser pages", {}),
     "browser.open": (
-        "Open a separate browser and page",
-        {"url": "URL, default about:blank", "headless": "boolean, default true"},
+        "Open a separate browser and page; prefer installed Microsoft Edge, otherwise Playwright Chromium",
+        {
+            "url": "URL, default about:blank",
+            "headless": "boolean, default true",
+            "channel": "optional explicit Playwright Chromium-family channel, e.g. msedge or chromium",
+            "executable_path": "optional explicit browser executable on the target device",
+        },
     ),
     "browser.connect": (
         "Attach to an existing browser's enabled CDP endpoint",
@@ -133,6 +138,6 @@ CAPABILITIES = {
     "resume": "Deliberately resume --scope (default device) using its current Stop generation. Example: reach resume --scope TARGET_ID. Only use for an explicit Resume; ordinary activity clears automatically.",
     "perform": 'Use Amplifier Agent to perform an instruction. Positional INSTRUCTION; --target required JSON target; --context optional JSON data; --config optional JSON provider/model configuration. Example: reach perform \'Read this page title\' --target \'{...}\' --config \'{"provider":"openai","model":"YOUR_MODEL"}\'. Returns task outcome, calls and available usage. Missing model configuration fails clearly.',
     "decide": 'Ask a typed model decision. Positional REQUEST is JSON with kind, question and optional input. A choice requires choices, a name-to-description object; a score requires finite minimum and maximum; a predicate returns a boolean. --config is optional provider/model JSON. Example: reach decide \'{"kind":"choice","question":"Which action saves?","choices":{"save":"Save changes","cancel":"Discard changes"}}\'. Returns status and answer with value/reason, or explicit failure/inconclusive result. Provider credentials are required for the selected model.',
-    "setup": "Install optional runtime prerequisites. Positional COMPONENT is browser or linux-desktop. Example: reach setup browser. Browser uses its bundled Playwright driver to download Chromium. Linux desktop invokes the supported system package manager; it installs only documented graphical prerequisites. Returns process status.",
+    "setup": "Set up optional runtime prerequisites. Positional COMPONENT is browser or linux-desktop. Example: reach setup browser. Browser reuses installed Microsoft Edge without a download; when Edge is unavailable, it reports and installs the Playwright Chromium fallback. It does not install Edge or change the system default browser. Linux desktop invokes the supported system package manager; it installs only documented graphical prerequisites. Returns process status.",
     "mcp": 'Expose ordinary tools and scoped Stop/Resume over MCP stdio. No arguments. Example agent configuration: {"command":"reach","args":["mcp"]}. Reads the saved default connection; stdout is reserved for protocol messages.',
 }

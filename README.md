@@ -14,10 +14,18 @@ share one library. Linux can create a private desktop without a physical monitor
 ## Install
 
 Download the package for your platform from this repository's **GitHub Releases**.
-The helper includes its Python dependencies. Open the application or run the
-extracted `reach` executable to open its dashboard. Follow native capture/input
-permission prompts. Pair another caller with the temporary code and device
-fingerprint shown by the helper.
+The helper includes its Python dependencies.
+
+| Platform | Build targets | Open Reach |
+| --- | --- | --- |
+| macOS | Apple silicon: `reach-macos-arm64.dmg`; Intel: `reach-macos-x86_64.dmg` | Open the DMG, drag **Reach** to **Applications**, eject the disk image, then open Reach. |
+| Windows | x64: `reach-windows-x86_64.zip`; ARM64: `reach-windows-arm64.zip` | Extract the whole folder, then open `reach.exe`. WSL is optional. |
+| Linux | x64: `reach-linux-x86_64.tar.gz`; ARM64: `reach-linux-aarch64.tar.gz` | Extract the whole folder, then run `reach`. |
+
+Download an asset listed for your selected release. Its notes identify which
+builds are available and what was tested on each architecture. Follow Reach's
+native capture/input setup, then pair another caller with the temporary code
+and device fingerprint shown in its dashboard.
 
 From source:
 
@@ -36,10 +44,18 @@ does not apply this lock and its dependency overrides, so those are not supporte
 installation paths for this release. Update the checkout with `git pull
 --ff-only`, then run `uv sync --frozen` again.
 
-Optional components:
+Microsoft Edge is the preferred browser on Windows, macOS and Linux x64. Install it
+on the **target device** from [Microsoft's download page](https://www.microsoft.com/edge/download).
+Reach detects an existing Edge installation and opens a separate profile for its
+work. If Edge is unavailable, Reach reports its use of Playwright Chromium.
+Linux ARM64 targets use this Chromium fallback; it is a different browser
+build, not Edge. See [browser selection](docs/USAGE.md#browser-selection) to require
+Edge explicitly or select a custom installation.
+
+Optional setup:
 
 ```sh
-reach setup browser        # separate Chromium browser
+reach setup browser        # reuse installed Edge; otherwise install Chromium fallback
 reach setup linux-desktop  # X11 private desktop prerequisites on Ubuntu
 ```
 
@@ -55,7 +71,9 @@ can run headlessly. Unattended unlock is outside the initial release.
 from reach import Reach
 
 r = Reach()  # local helper or saved default connection
-opened = r.call("browser.open", {"url": "https://example.com", "headless": True})
+opened = r.call("browser.open", {
+    "url": "https://example.com", "headless": True,
+})
 target = opened["result"]["target"]
 page = r.call("browser.observe", {"target": target})
 r.call("browser.close", {"target": target})
@@ -74,7 +92,9 @@ full task. Models can differ by purpose. Explicit model selection is honored;
 unsupported combinations and unknown costs are reported.
 
 ```python
-target = r.call("browser.open", {"url": "https://example.com"})["result"]["target"]
+target = r.call("browser.open", {
+    "url": "https://example.com",
+})["result"]["target"]
 result = await r.perform(
     "Read the page and report its title", target,
     config={"provider": "openai", "model": "YOUR_MODEL"},

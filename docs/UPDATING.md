@@ -1,6 +1,6 @@
 # Update or roll back Reach
 
-Downloaded apps are updated manually. Get the new archive for your platform from
+Downloaded apps are updated manually. Get the new package for your platform from
 [GitHub Releases](https://github.com/bkrabach/amplifier-smart-tool-reach/releases).
 Keep your current installation until the replacement works.
 
@@ -21,9 +21,10 @@ move it into the downloaded app, or pair again just because you updated.
 
 ## Replace the app
 
-1. Download and fully extract the new archive into a **separate folder**. An
-   interrupted download or extraction leaves your existing app usable. Keep all
-   extracted files together; the executable needs its accompanying files.
+1. Download the new package. Open a macOS DMG, or fully extract a Windows/Linux
+   archive into a **separate folder**. An interrupted download or extraction
+   leaves your existing app usable. Keep all extracted files together; the
+   executable needs its accompanying files.
 2. Finish or pause current work, then quit the helper. Closing its dashboard tab
    does not quit it. On Mac, use **Reach → Quit Reach** in the menu bar. In a
    terminal, use **Ctrl+C**; if you configured a service, stop that Reach service.
@@ -38,13 +39,17 @@ move it into the downloaded app, or pair again just because you updated.
    the previous app folder until you have checked the new one, then remove the
    obsolete app files. Keep the state folder.
 
-- **Windows:** extract `reach-windows-x86_64.zip` to a new folder. After quitting
-  the old helper, run the new `reach.exe` and point your shortcut at it. Do not
-  overwrite the executable or its supporting files while it is running.
-- **macOS:** extract `reach-macos-arm64.zip`. After quitting Reach, move the old
-  `Reach.app` into a backup folder and put the new one in the **same Applications
-  location**. Open it normally. A command wrapper pointing to that location keeps
-  working. macOS may ask for native access again; complete that setup if prompted.
+- **Windows:** extract `reach-windows-x86_64.zip` for x64 or
+  `reach-windows-arm64.zip` for ARM64 to a new folder. After quitting the old
+  helper, run the new `reach.exe` and point your shortcut at it. Do not overwrite
+  the executable or its supporting files while it is running.
+- **macOS:** open `reach-macos-arm64.dmg` for Apple silicon or
+  `reach-macos-x86_64.dmg` for Intel. After quitting Reach, move the old `Reach.app`
+  into a backup folder and copy the new one into the **same Applications
+  location**. Eject the disk image and open the installed app. A command wrapper
+  pointing to that location keeps working. macOS may ask for native access again;
+  complete that setup if prompted. If updating from an earlier ZIP distribution,
+  keep using your existing application and state locations.
 - **Linux:** extract the matching `reach-linux-aarch64.tar.gz` or
   `reach-linux-x86_64.tar.gz` into a new folder. After quitting the old helper,
   run the extracted `reach` executable and update your wrapper or service path.

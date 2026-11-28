@@ -99,7 +99,7 @@ reach serve --open --remote
 reach call system.capabilities
 reach call browser.targets
 
-# Create an independent browser
+# Open a separate browser; installed Edge is preferred
 reach call browser.open --params \
   '{"headless":true,"url":"https://example.com"}'
 
@@ -135,11 +135,11 @@ asyncio.run(main())</code></pre>
       <div class="wrap">
         <div class="section-heading"><p class="eyebrow">Start close. Go further.</p><h2 id="download-title">Put Reach on your device.</h2><p>Download a companion, open its setup screen, and connect your caller. Packaged builds include their Python runtime and dependencies.</p></div>
         <div class="download-grid">
-          <article><h3>macOS</h3><p>Open the companion and follow the Screen Recording and Accessibility setup.</p><a class="button outline" href="https://github.com/bkrabach/amplifier-smart-tool-reach/releases/latest">macOS builds <span aria-hidden="true">↗</span></a><small>Architecture and signing status are listed per release.</small></article>
-          <article><h3>Windows</h3><p>A native companion for your desktop. WSL is optional, not a requirement.</p><a class="button outline" href="https://github.com/bkrabach/amplifier-smart-tool-reach/releases/latest">Windows builds <span aria-hidden="true">↗</span></a><small>Device policy may affect running a downloaded app.</small></article>
-          <article><h3>Linux</h3><p>Use an existing desktop, a headless browser, or a private desktop prepared by Reach.</p><a class="button outline" href="https://github.com/bkrabach/amplifier-smart-tool-reach/releases/latest">Linux builds <span aria-hidden="true">↗</span></a><small>Ubuntu is the initial native desktop target.</small></article>
+          <article><h3>macOS</h3><p>Choose a build from the release page. For the DMG, drag Reach to Applications and open it to finish setup.</p><a class="button outline" href="https://github.com/bkrabach/amplifier-smart-tool-reach/releases/latest">macOS downloads <span aria-hidden="true">↗</span></a><small>Apple silicon and Intel build availability, signing and tests are listed per release.</small></article>
+          <article><h3>Windows</h3><p>Extract the companion and open Reach. WSL is optional, not a requirement.</p><a class="button outline" href="https://github.com/bkrabach/amplifier-smart-tool-reach/releases/latest">Windows downloads <span aria-hidden="true">↗</span></a><small>Choose x64 or ARM64. Release notes identify available builds and tests.</small></article>
+          <article><h3>Linux</h3><p>Use an existing desktop, a headless browser, or a private desktop prepared by Reach.</p><a class="button outline" href="https://github.com/bkrabach/amplifier-smart-tool-reach/releases/latest">Linux downloads <span aria-hidden="true">↗</span></a><small>x64 and ARM64 builds. Ubuntu is the initial native desktop target.</small></article>
         </div>
-        <div class="setup-note"><strong>Add only what you need.</strong><p>For a managed Chromium browser: <code>reach setup browser</code>. For a private Linux desktop: <code>reach setup linux-desktop</code>. Existing system browsers and desktops have their own connection requirements.</p></div>
+        <div class="setup-note"><strong>Prefer Microsoft Edge.</strong><p>On Windows, macOS or Linux x64, <a href="https://www.microsoft.com/edge/download">install Edge</a> on the device Reach will control. <code>reach setup browser</code> reuses installed Edge; if unavailable, it explains and installs a Chromium fallback. Linux ARM64 targets use Chromium. For a private Linux desktop: <code>reach setup linux-desktop</code>.</p></div>
         <details class="source-install"><summary>Prefer to run from source?</summary><pre><code>git clone https://github.com/bkrabach/amplifier-smart-tool-reach
 cd amplifier-smart-tool-reach
 uv sync --frozen

@@ -1,5 +1,6 @@
 import Cocoa
 import ApplicationServices
+import ScreenCaptureKit
 
 // Finder launches this small native app. The bundled runner owns the server;
 // the launcher only starts/stops its own child and opens its local interface.
@@ -9,6 +10,8 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
     var closing = false
     var accessTimer: Timer?
     var requestedPermission: String?
+    var setupLog: FileHandle?
+    var lastPermissionState = ""
     let port = 7331
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -32,6 +35,7 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
             let log = logs.appendingPathComponent("companion.log")
             if !FileManager.default.fileExists(atPath:log.path) { FileManager.default.createFile(atPath:log.path,contents:nil,attributes:[.posixPermissions:0o600]) }
             let handle = try FileHandle(forWritingTo:log);handle.seekToEndOfFile()
+            setupLog = handle
             let process = Process()
             process.executableURL = runner
             var arguments: [String] = []
@@ -64,10 +68,31 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool)->Bool { openReach();return true }
     @objc func openReach() { NSWorkspace.shared.open(URL(string:"http://127.0.0.1:\(port)")!) }
     func nextMissingPermission() -> String? {
-        if !AXIsProcessTrusted() { return "Privacy_Accessibility" }
-        if !CGPreflightScreenCaptureAccess() { return "Privacy_ScreenCapture" }
-        if !CGPreflightListenEventAccess() { return "Privacy_ListenEvent" }
+        let accessibility = AXIsProcessTrusted()
+        let screen = CGPreflightScreenCaptureAccess()
+        let input = inputMonitorAvailable()
+        let state = "accessibility=\(accessibility) screen_capture=\(screen) input_monitoring=\(input)"
+        if state != lastPermissionState { logSetup(state);lastPermissionState = state }
+        if !accessibility { return "Privacy_Accessibility" }
+        if !screen { return "Privacy_ScreenCapture" }
+        if !input { return "Privacy_ListenEvent" }
         return nil
+    }
+    func logSetup(_ message: String) {
+        if let bytes = ("Reach permission setup: " + message + "\n").data(using:.utf8) {
+            try? setupLog?.write(contentsOf:bytes)
+        }
+    }
+    func inputMonitorAvailable() -> Bool {
+        if CGPreflightListenEventAccess() { return true }
+        guard AXIsProcessTrusted() else { return false }
+        // Accessibility can already enable the helper's listen-only tap.
+        // Probe that capability instead of requesting a redundant OS grant.
+        let mask = CGEventMask(1) << CGEventType.keyDown.rawValue
+        guard let tap = CGEvent.tapCreate(tap:.cgSessionEventTap,place:.headInsertEventTap,options:.listenOnly,
+            eventsOfInterest:mask,callback:{ _,_,event,_ in Unmanaged.passUnretained(event) },userInfo:nil) else { return false }
+        CFMachPortInvalidate(tap)
+        return true
     }
     func advanceAccessSetup() {
         guard !closing else { return }
@@ -80,11 +105,24 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
     }
     func requestAccess(_ pane: String) {
         requestedPermission = pane
+        logSetup("request=\(pane)")
+        NSApplication.shared.activate(ignoringOtherApps:true)
         switch pane {
         case "Privacy_Accessibility":
             _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
         case "Privacy_ScreenCapture":
-            _ = CGRequestScreenCaptureAccess()
+            // Ask the capture framework to register this app and present the
+            // system's authorization. No screen pixels are captured here.
+            SCShareableContent.getExcludingDesktopWindows(true,onScreenWindowsOnly:true) { [weak self] _, error in
+                DispatchQueue.main.async {
+                    let nativeError = error as NSError?
+                    self?.logSetup("screen_request_complete granted=\(CGPreflightScreenCaptureAccess()) error_domain=\(nativeError?.domain ?? "none") error_code=\(nativeError?.code ?? 0)")
+                    if error != nil {
+                        NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                    } else { self?.advanceAccessSetup() }
+                }
+            }
+            return
         case "Privacy_ListenEvent":
             _ = CGRequestListenEventAccess()
         default: return

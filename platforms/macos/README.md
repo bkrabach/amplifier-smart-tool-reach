@@ -1,5 +1,11 @@
 # Native macOS backend
 
+Download the disk image for **Apple silicon** or **Intel**, open it, and drag
+**Reach** to **Applications**. Open Reach from Applications. The app and disk
+image are signed and notarized; a ZIP is also provided for managed installs.
+Both distributions use the same app identity and external settings directory.
+Keep the previous app until the replacement opens successfully.
+
 `reach_macos.MacOSBackend` uses a small Swift helper and Apple frameworks. It needs
 no model or PyObjC runtime.
 The helper runs in the logged-in Mac session, even when its caller connects by SSH.
@@ -41,6 +47,12 @@ the same model-free, one-panel-at-a-time operation. Reach never changes macOS
 privacy databases or confirms an OS authorization for the person. If macOS
 requests a restart, quit and reopen Reach. The stable app identity retains
 existing grants across signed updates.
+Screen capture setup uses Apple's ScreenCaptureKit permission request with a
+declared purpose in both app bundles, without taking a screenshot. If macOS
+declines the request, Reach opens the Screen Recording settings pane; only the
+person authorizes access. Reach retries its activity monitor after a grant and
+does not request another Input Monitoring grant when Accessibility already lets
+that monitor work.
 
 The package includes helper source. Development use compiles it locally with
 Apple command-line tools. Set `REACH_MACOS_HELPER` to an already built executable

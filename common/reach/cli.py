@@ -83,17 +83,22 @@ def main(argv=None):
             result = client.call("system.info")
         elif args.command == "setup":
             if args.component == "browser":
-                from playwright._impl._driver import compute_driver_executable, get_driver_env
+                from reach.browser import browser_selection, configure_browser_cache
 
-                from reach.browser import configure_browser_cache
+                selection = browser_selection()
+                if not selection["fallback"]:
+                    print(
+                        json.dumps({"status": "ready", "browser_selection": selection, "downloaded": False})
+                    )
+                    return 0
+                print(selection["reason"] + " Installing the optional Chromium fallback.", file=sys.stderr)
+                from playwright._impl._driver import compute_driver_executable, get_driver_env
 
                 configure_browser_cache()
                 executable, driver = compute_driver_executable()
                 env = get_driver_env()
                 env.setdefault("PLAYWRIGHT_SKIP_BROWSER_GC", "1")
-                return subprocess.call(
-                    [str(executable), str(driver), "install", "chromium"], env=env
-                )
+                return subprocess.call([str(executable), str(driver), "install", "chromium"], env=env)
             if not sys.platform.startswith("linux"):
                 raise ReachError("unsupported", "Run Linux desktop setup on the selected Linux target.")
             return subprocess.call(

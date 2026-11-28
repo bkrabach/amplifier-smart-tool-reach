@@ -17,7 +17,7 @@ platforms:
   - windows
 requires:
   - name: browser
-    purpose: Browser protocol control requires Chromium, Edge, Chrome or the installed Playwright Chromium browser.
+    purpose: Browser protocol control prefers installed Microsoft Edge, with Playwright Chromium as a fallback when Edge is unavailable.
     optional: true
     install: https://bkrabach.github.io/amplifier-smart-tool-reach/#get-reach
   - name: native-desktop
@@ -41,6 +41,15 @@ Run `reach methods` for the current method catalog. Use `reach call METHOD --par
 '{...}'` for any ordinary operation, or call `Reach().call(METHOD, params)` from
 Python. Use a persistent helper for browser sessions. Scripts should call the
 library directly instead of parsing another CLI invocation.
+
+`browser.open` prefers installed Microsoft Edge on Windows, macOS and Linux.
+If Edge is unavailable, it uses Playwright Chromium and reports the fallback in
+`target.browser_selection`. `reach setup browser` reuses installed Edge without a
+download, or installs the optional Chromium fallback. It does not install Edge or
+change your system default browser. An explicit `channel` (for example `msedge` or
+`chromium`) or `executable_path` overrides the automatic choice; a failed explicit
+or Edge launch is reported without silently switching browsers. Existing browser
+sessions are attached only through their selected CDP endpoint.
 
 ```python
 from reach import Reach

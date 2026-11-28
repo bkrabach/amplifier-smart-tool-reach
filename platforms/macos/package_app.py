@@ -13,6 +13,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 MACHO = {
@@ -29,6 +30,99 @@ MACHO = {
 
 def command(*args):
     subprocess.run([str(arg) for arg in args], check=True)
+
+
+def notarize(archive: Path, profile: str, receipt_path: Path):
+    result = subprocess.run(
+        [
+            "/usr/bin/xcrun",
+            "notarytool",
+            "submit",
+            str(archive),
+            "--keychain-profile",
+            profile,
+            "--wait",
+            "--timeout",
+            "20m",
+            "--output-format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    receipt = json.loads(result.stdout)
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
+    if receipt.get("status") != "Accepted":
+        raise RuntimeError(f"Apple did not accept {archive.name}; inspect {receipt_path.name}")
+
+
+def disk_image(app: Path, archive: Path, identity=None, notary_profile=None):
+    """Wrap the prepared app in a drag-to-Applications image and verify its contents."""
+    if archive.exists():
+        raise ValueError("Disk image already exists; use a fresh output directory")
+    if notary_profile and not identity:
+        raise ValueError("Notarization requires a signing identity")
+    with tempfile.TemporaryDirectory(prefix="reach-dmg-", dir=archive.parent) as temporary:
+        stage = Path(temporary) / "contents"
+        stage.mkdir()
+        command("/usr/bin/ditto", app, stage / "Reach.app")
+        (stage / "Applications").symlink_to("/Applications", target_is_directory=True)
+        command(
+            "/usr/bin/hdiutil",
+            "create",
+            "-volname",
+            "Reach",
+            "-fs",
+            "HFS+",
+            "-format",
+            "UDZO",
+            "-srcfolder",
+            stage,
+            archive,
+        )
+        if identity:
+            command("/usr/bin/codesign", "--sign", identity, "--timestamp", archive)
+            command("/usr/bin/codesign", "--verify", "--strict", archive)
+        if notary_profile:
+            notarize(archive, notary_profile, archive.with_suffix(".notarization.json"))
+            command("/usr/bin/xcrun", "stapler", "staple", archive)
+            command("/usr/bin/xcrun", "stapler", "validate", archive)
+            command(
+                "/usr/sbin/spctl",
+                "--assess",
+                "--type",
+                "open",
+                "--context",
+                "context:primary-signature",
+                archive,
+            )
+        command("/usr/bin/hdiutil", "verify", archive)
+        mount = Path(temporary) / "mounted"
+        mount.mkdir()
+        command("/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, archive)
+        try:
+            installed = mount / "Reach.app"
+            if (mount / "Applications").readlink() != Path("/Applications"):
+                raise RuntimeError("Disk image is missing its Applications shortcut")
+            for relative in ("Contents/Info.plist", "Contents/MacOS/Reach"):
+                if (installed / relative).read_bytes() != (app / relative).read_bytes():
+                    raise RuntimeError("Disk image changed the prepared application")
+            if identity:
+                command("/usr/bin/codesign", "--verify", "--deep", "--strict", installed)
+            if notary_profile:
+                command("/usr/bin/xcrun", "stapler", "validate", installed)
+        finally:
+            command("/usr/bin/hdiutil", "detach", mount)
+    return {
+        "archive": archive.name,
+        "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        "bytes": archive.stat().st_size,
+        "signed": bool(identity),
+        "notarized": bool(notary_profile),
+        "read_only_mount_verified": True,
+        "applications_shortcut": True,
+    }
 
 
 def package(args):
@@ -74,6 +168,7 @@ def package(args):
                 "LSUIElement": True,
                 "LSMinimumSystemVersion": "13.0",
                 "NSHighResolutionCapable": True,
+                "NSScreenCaptureUsageDescription": "Reach captures selected windows so you and your agents can see and control them.",
                 "ReachSourceRevision": args.source_revision,
             }
         )
@@ -148,28 +243,7 @@ def package(args):
     archive = args.output / f"reach-{args.version}-macos-{args.arch}.zip"
     command("/usr/bin/ditto", "-c", "-k", "--keepParent", app, archive)
     if args.notary_profile:
-        result = subprocess.run(
-            [
-                "/usr/bin/xcrun",
-                "notarytool",
-                "submit",
-                str(archive),
-                "--keychain-profile",
-                args.notary_profile,
-                "--wait",
-                "--timeout",
-                "20m",
-                "--output-format",
-                "json",
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        receipt = json.loads(result.stdout)
-        if receipt.get("status") != "Accepted":
-            raise RuntimeError("Apple did not accept this Reach app")
-        (args.output / "notarization.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        notarize(archive, args.notary_profile, args.output / "notarization.json")
         command("/usr/bin/xcrun", "stapler", "staple", app)
         command("/usr/bin/xcrun", "stapler", "validate", app)
         command("/usr/sbin/spctl", "--assess", "--type", "execute", app)
@@ -180,6 +254,7 @@ def package(args):
         sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
         bytes=archive.stat().st_size,
     )
+    manifest["disk_image"] = disk_image(app, archive.with_suffix(".dmg"), args.identity, args.notary_profile)
     (args.output / "package.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest))
 

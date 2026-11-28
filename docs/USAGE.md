@@ -91,9 +91,38 @@ r.call("browser.action", {
 r.call("browser.close", {"target": page})
 ```
 
-`browser.connect` accepts an existing Chromium CDP endpoint. Enable that endpoint
-for the intended browser/profile; Reach does not copy a personal profile or silently
-start a substitute. A protocol key is not native input into browser chrome.
+### Browser selection
+
+Microsoft Edge is Reach's preferred browser on Windows, macOS and Linux x64. With no
+explicit browser option, `browser.open` checks standard Edge installation locations
+on the **target device** and uses a separate Reach profile. It leaves personal
+browser profiles alone. If Edge is unavailable, it selects Playwright Chromium
+and reports the fallback in the result. Linux ARM64 targets use Chromium:
+[Microsoft's current Edge release catalog](https://edgeupdates.microsoft.com/api/products?view=enterprise)
+provides Linux x64 packages, with no Linux ARM64 build.
+
+Install Edge from [Microsoft's download page](https://www.microsoft.com/edge/download).
+Then run `reach setup browser` on that device: it reuses detected Edge without a
+download. If Edge is absent, the command explains that it is installing Chromium
+for Reach. It does not install Edge or replace your existing browser.
+
+To require Edge and fail if it cannot launch, select its channel explicitly:
+
+```python
+page = r.call("browser.open", {
+    "url": "https://example.com", "channel": "msedge", "headless": True,
+})["result"]["target"]
+```
+
+For an Edge installation outside the detected locations, pass its target-device
+`executable_path` instead of `channel`. Explicit selections are honored without
+silently substituting another browser. Reach uses Playwright's Chromium protocol
+implementation for Edge; the engine name does not identify the launched browser.
+
+`browser.connect` also accepts an existing Edge debugging endpoint through CDP,
+the Chromium DevTools Protocol. Enable it for the intended browser/profile; Reach
+does not copy a personal profile or silently start a substitute. A protocol key
+is not native input into browser controls such as the address bar or menus.
 
 ## Yield, Stop and recovery
 

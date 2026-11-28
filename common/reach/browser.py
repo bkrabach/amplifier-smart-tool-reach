@@ -11,6 +11,7 @@ import base64
 import importlib.util
 import math
 import os
+import shutil
 import struct
 import sys
 import time
@@ -20,6 +21,64 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+
+def installed_edge() -> str | None:
+    """Find installed stable Edge without downloading a browser or changing it."""
+    if sys.platform == "win32":
+        candidates = [
+            Path(root) / "Microsoft/Edge/Application/msedge.exe"
+            for name in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
+            if (root := os.environ.get(name))
+        ]
+        commands = ("msedge",)
+    elif sys.platform == "darwin":
+        candidates = [
+            root / "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+            for root in (Path("/Applications"), Path.home() / "Applications")
+        ]
+        commands = ("microsoft-edge", "msedge")
+    else:
+        candidates = [Path("/opt/microsoft/msedge/msedge")]
+        commands = ("microsoft-edge", "microsoft-edge-stable", "msedge")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return next((path for name in commands if (path := shutil.which(name))), None)
+
+
+def browser_selection(channel: str | None = None, executable_path: str | None = None) -> dict:
+    """Describe the actual launch choice; an explicit choice always wins."""
+    if executable_path or channel:
+        return {
+            "name": "custom" if executable_path else channel,
+            "channel": channel,
+            "executable_path": executable_path,
+            "fallback": False,
+            "reason": "Caller selected the browser explicitly.",
+        }
+    edge = installed_edge()
+    return {
+        "name": "Microsoft Edge" if edge else "Chromium",
+        "channel": "msedge" if edge else None,
+        "executable_path": edge,
+        "fallback": edge is None,
+        "reason": (
+            "Installed Microsoft Edge is the default."
+            if edge
+            else "Microsoft Edge was not found; using Playwright Chromium."
+        ),
+    }
+
+
+def open_dashboard_browser(url: str) -> bool:
+    """Prefer Edge for the human dashboard, preserving an explicit BROWSER choice."""
+    import webbrowser
+
+    edge = None if os.environ.get("BROWSER") else installed_edge()
+    if edge:
+        return webbrowser.BackgroundBrowser(edge).open(url)
+    return webbrowser.open(url)
 
 
 def configure_browser_cache() -> str:
@@ -92,6 +151,7 @@ class _Browser:
     owned: bool
     headless: bool | None
     display: str | None = None
+    selection: dict | None = None
 
 
 class BrowserManager:
@@ -156,6 +216,7 @@ class BrowserManager:
             "available": installed,
             "reason": None if installed else "Install Reach's browser extra (playwright).",
             "backend": "playwright",
+            "default_browser": browser_selection(),
             "route": "browser_protocol",
             "actions": list(self.ACTIONS),
             "headless": True,
@@ -215,6 +276,7 @@ class BrowserManager:
             "display": browser.display,
             "route": "browser_protocol",
             "generation": record.epoch,
+            "browser_selection": browser.selection,
         }
 
     def targets(self) -> list[dict]:
@@ -256,10 +318,11 @@ class BrowserManager:
             "accept_downloads": True,
             "viewport": viewport or {"width": 1280, "height": 800},
         }
-        if channel:
-            options["channel"] = channel
-        if executable_path:
-            options["executable_path"] = executable_path
+        selection = browser_selection(channel, executable_path)
+        if selection["channel"]:
+            options["channel"] = selection["channel"]
+        if selection["executable_path"]:
+            options["executable_path"] = selection["executable_path"]
         if display or xauthority:
             launch_env = dict(os.environ)
             if display:
@@ -273,10 +336,12 @@ class BrowserManager:
             detail = str(exc).split("Call log:", 1)[0].strip()[:2000]
             raise BrowserError(
                 "browser_launch_failed",
-                "Browser launch failed. Run `reach setup browser`, or select an installed executable. "
-                + detail,
+                f"{selection['name']} launch failed. Run `reach setup browser`, or select an installed "
+                "browser with channel or executable_path. No alternative browser was launched. " + detail,
             ) from exc
-        self._browsers[browser_id] = _Browser(context, context.browser, browser_id, True, headless, display)
+        self._browsers[browser_id] = _Browser(
+            context, context.browser, browser_id, True, headless, display, selection
+        )
         await context.add_init_script(_ACTIVITY_SCRIPT)
         context.on("page", lambda p: self._register(p, browser_id, True))
         page = context.pages[0] if context.pages else await context.new_page()

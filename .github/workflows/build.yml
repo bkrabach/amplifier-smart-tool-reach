@@ -14,12 +14,22 @@ jobs:
         include:
           - os: ubuntu-24.04
             platform: linux-x86_64
+            architecture: x86_64
           - os: ubuntu-24.04-arm
             platform: linux-aarch64
+            architecture: arm64
           - os: windows-latest
             platform: windows-x86_64
+            architecture: x86_64
+          - os: windows-11-arm
+            platform: windows-arm64
+            architecture: arm64
           - os: macos-15
             platform: macos-arm64
+            architecture: arm64
+          - os: macos-15-intel
+            platform: macos-x86_64
+            architecture: x86_64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -27,10 +37,24 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: '0.10.12'
+      - uses: actions/setup-python@v6
+        if: matrix.platform == 'windows-arm64'
+        id: arm-python
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Use native Windows ARM Python
+        if: matrix.platform == 'windows-arm64'
+        shell: pwsh
+        run: '"UV_PYTHON=${{ steps.arm-python.outputs.python-path }}" | Out-File -FilePath $env:GITHUB_ENV -Append'
       - name: Support dependency fixture paths on Windows
         if: runner.os == 'Windows'
         shell: bash
         run: git config --global core.longpaths true
+      - name: Native Windows ARM build dependencies
+        if: matrix.platform == 'windows-arm64'
+        shell: pwsh
+        run: ./platforms/windows/prepare_arm64.ps1
       - run: uv sync --extra dev --frozen
       - name: Private Linux desktop prerequisites
         if: runner.os == 'Linux'
@@ -38,7 +62,7 @@ jobs:
       - run: uv run reach setup browser
       - run: uv run ruff check common platforms tests scripts
       - run: uv run pytest -q
-      - run: uv run python scripts/build_binary.py
+      - run: uv run python scripts/build_binary.py --expected-architecture ${{ matrix.architecture }}
       - name: Installed binary check
         shell: bash
         run: |
@@ -48,6 +72,9 @@ jobs:
       - name: Installed private Linux desktop check
         if: runner.os == 'Linux'
         run: uv run python tests/linux/package_smoke.py dist/reach/reach output/native-package-smoke
+      - name: Installed native Windows check
+        if: runner.os == 'Windows'
+        run: uv run python tests/windows/binary_smoke.py --binary dist/reach/reach.exe --evidence-dir output/windows-native-package --expected-architecture ${{ matrix.architecture }}
       - name: Preserve executable modes and framework links
         shell: bash
         run: tar -czf reach-${{ matrix.platform }}.tar.gz -C dist reach
@@ -55,6 +82,17 @@ jobs:
         with:
           name: reach-${{ matrix.platform }}
           path: reach-${{ matrix.platform }}.tar.gz
+          retention-days: 7
+      - name: Native package evidence
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-${{ matrix.platform }}
+          path: |
+            output/windows-native-package/binary-result.json
+            output/windows-native-package/*.png
+            output/windows-native-package/server-*.log
+          if-no-files-found: ignore
           retention-days: 7
       - name: Failed private desktop diagnostics
         if: failure() && runner.os == 'Linux'

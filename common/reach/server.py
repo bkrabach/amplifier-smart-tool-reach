@@ -143,9 +143,9 @@ def serve(host="127.0.0.1", port=7331, state_dir=None, tls=False, open_browser=F
         flush=True,
     )
     if open_browser:
-        import webbrowser
+        from reach.browser import open_dashboard_browser
 
-        webbrowser.open(f"{scheme}://127.0.0.1:{server.server_port}/#token={local['token']}")
+        open_dashboard_browser(f"{scheme}://127.0.0.1:{server.server_port}/#token={local['token']}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

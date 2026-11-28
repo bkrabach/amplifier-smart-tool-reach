@@ -30,11 +30,12 @@ def build(output: Path, *, identity: str | None = None, universal: bool = False)
                 "CFBundleDisplayName": "Reach Control",
                 "CFBundleExecutable": "reach-macos-helper",
                 "CFBundlePackageType": "APPL",
-                "CFBundleShortVersionString": "0.1.0",
-                "CFBundleVersion": "1",
+                "CFBundleShortVersionString": "0.1.1",
+                "CFBundleVersion": "0.1.1",
                 "LSUIElement": True,
                 "LSMinimumSystemVersion": "13.0",
                 "NSHighResolutionCapable": True,
+                "NSScreenCaptureUsageDescription": "Reach captures selected windows so you and your agents can see and control them.",
                 "ReachNativeSourceSHA256": hashlib.sha256(source.read_bytes()).hexdigest(),
             }
         )

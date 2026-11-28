@@ -6,8 +6,14 @@ import threading
 import pytest
 from PIL import Image
 from playwright.async_api import async_playwright
+from reach.browser import browser_selection
 from reach.engine import Engine
 from reach.server import make_server
+
+
+def browser_options():
+    selection = browser_selection()
+    return {key: selection[key] for key in ("channel", "executable_path") if selection[key]}
 
 
 class HighDpiNative:
@@ -53,7 +59,7 @@ async def test_dashboard_maps_retina_coordinates_keyboard_and_keeps_stop(tmp_pat
     token = engine.store.pair(engine.store.new_pairing_code(), "UI test")["token"]
     try:
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch()
+            browser = await pw.chromium.launch(**browser_options())
             page = await browser.new_page()
             await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
             await page.locator("#targets option").wait_for(state="attached")
@@ -137,7 +143,7 @@ async def test_real_browser_viewer_click_type_keys_and_observed_form_result(tmp_
 
     try:
         async with async_playwright() as pw:
-            viewer = await pw.chromium.launch()
+            viewer = await pw.chromium.launch(**browser_options())
             ui = await viewer.new_page()
             await ui.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
             await ui.locator(f'#targets option[value="{target["id"]}"]').wait_for(state="attached")
@@ -196,7 +202,7 @@ async def test_viewer_discards_old_queued_input_across_control_and_target_change
     token = engine.store.pair(engine.store.new_pairing_code(), "Queued viewer test")["token"]
     try:
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch()
+            browser = await pw.chromium.launch(**browser_options())
             ui = await browser.new_page()
             await ui.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
             await ui.locator('#targets option[value="window-a"]').wait_for(state="attached")
@@ -271,7 +277,7 @@ async def test_mac_permission_card_updates_after_grant_without_check_again(tmp_p
     token = engine.store.pair(engine.store.new_pairing_code(), "Permission setup test")["token"]
     try:
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch()
+            browser = await pw.chromium.launch(**browser_options())
             ui = await browser.new_page()
             await ui.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
             await ui.locator("#permissions").wait_for(state="visible")
