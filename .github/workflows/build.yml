@@ -62,6 +62,9 @@ jobs:
       - run: uv run reach setup browser
       - run: uv run ruff check common platforms tests scripts
       - run: uv run pytest -q
+      - name: Build and probe native Mac helpers
+        if: runner.os == 'macOS'
+        run: uv run python platforms/macos/build_native.py --output output/native-macos --revision ${{ github.sha }} --expected-architecture ${{ matrix.architecture }}
       - run: uv run python scripts/build_binary.py --expected-architecture ${{ matrix.architecture }}
       - name: Installed binary check
         shell: bash
@@ -82,6 +85,16 @@ jobs:
         with:
           name: reach-${{ matrix.platform }}
           path: reach-${{ matrix.platform }}.tar.gz
+          retention-days: 7
+      - name: Preserve native Mac products
+        if: runner.os == 'macOS'
+        run: tar -czf native-${{ matrix.platform }}.tar.gz -C output/native-macos .
+      - name: Native Mac products for signing
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform }}
+          path: native-${{ matrix.platform }}.tar.gz
           retention-days: 7
       - name: Native package evidence
         if: always() && runner.os == 'Windows'

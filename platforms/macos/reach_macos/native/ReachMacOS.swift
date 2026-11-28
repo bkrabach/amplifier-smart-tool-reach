@@ -48,8 +48,11 @@ func size(_ element: AXUIElement) -> CGSize? {
     return AXValueGetValue(raw as! AXValue, .cgSize, &value) ? value : nil
 }
 func windowList() -> [[String: Any]] {
-    (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
-        .filter { ($0[kCGWindowLayer as String] as? Int) == 0 && ($0[kCGWindowOwnerPID as String] as? Int ?? 0) > 0 }
+    // An app's modal dialog can move from the normal level to the modal-panel
+    // level when activated without changing its window or process identity.
+    let levels = [Int(CGWindowLevelForKey(.normalWindow)), Int(CGWindowLevelForKey(.modalPanelWindow))]
+    return (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+        .filter { levels.contains($0[kCGWindowLayer as String] as? Int ?? -1) && ($0[kCGWindowOwnerPID as String] as? Int ?? 0) > 0 }
 }
 func bounds(_ row: [String: Any]) -> CGRect {
     guard let raw = row[kCGWindowBounds as String] as? [String: Any] else { return .zero }
@@ -78,7 +81,22 @@ func axWindow(_ row: [String: Any]) throws -> AXUIElement {
     guard AXIsProcessTrusted() else { throw Failure("Accessibility access is missing. Enable Reach in System Settings > Privacy & Security > Accessibility") }
     let app = AXUIElementCreateApplication(pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0))
     AXUIElementSetMessagingTimeout(app, 2)
-    let windows = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    var windows = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    // Attached sheets have their own CG window number and can own keyboard
+    // focus, but are children of an AX window rather than entries in AXWindows.
+    // Bind the selected sheet itself; never redirect its parent's input to it.
+    var pending = windows
+    for _ in 0..<4 {
+        var next: [AXUIElement] = []
+        for window in pending {
+            for child in attr(window, kAXChildrenAttribute) as? [AXUIElement] ?? []
+                where textAttr(child,kAXRoleAttribute) == kAXSheetRole {
+                if !windows.contains(where:{ CFEqual($0,child) }) { windows.append(child);next.append(child) }
+            }
+        }
+        pending = next
+        if pending.isEmpty { break }
+    }
     let expected = bounds(row)
     let matches = windows.filter {
         guard let p = position($0), let s = size($0) else { return false }

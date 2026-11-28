@@ -145,6 +145,24 @@ def package(args):
     )
     if not expected_arches.issubset(actual_arches):
         raise ValueError("Runner architecture does not match the requested archive label")
+    helper_arches = set(
+        subprocess.check_output(
+            ["/usr/bin/lipo", "-archs", str(args.helper / "Contents/MacOS/reach-macos-helper")], text=True
+        ).split()
+    )
+    if not expected_arches.issubset(helper_arches):
+        raise ValueError("Native helper architecture does not match the requested archive label")
+    source = Path(__file__).with_name("ReachLauncher.swift")
+    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    launcher = getattr(args, "launcher", None)
+    if launcher:
+        if Path(str(launcher) + ".source-sha256").read_text().strip() != source_hash:
+            raise ValueError("Prebuilt launcher source differs from the packaging source")
+        launcher_arches = set(
+            subprocess.check_output(["/usr/bin/lipo", "-archs", str(launcher)], text=True).split()
+        )
+        if not expected_arches.issubset(launcher_arches):
+            raise ValueError("Prebuilt launcher architecture does not match the requested archive label")
     app = args.output / "Reach.app"
     if app.exists():
         raise ValueError("Output Reach.app already exists; select a fresh staging directory")
@@ -173,15 +191,19 @@ def package(args):
             }
         )
     )
-    source = Path(__file__).with_name("ReachLauncher.swift")
-    launcher_parts = []
-    for arch in sorted(expected_arches):
-        piece = args.output / f"Reach-{arch}"
-        command("/usr/bin/xcrun", "swiftc", "-O", source, "-target", f"{arch}-apple-macos13.0", "-o", piece)
-        launcher_parts.append(piece)
-    command("/usr/bin/lipo", "-create", *launcher_parts, "-output", native / "Reach")
-    for piece in launcher_parts:
-        piece.unlink()
+    if launcher:
+        shutil.copy2(launcher, native / "Reach")
+    else:
+        launcher_parts = []
+        for arch in sorted(expected_arches):
+            piece = args.output / f"Reach-{arch}"
+            command(
+                "/usr/bin/xcrun", "swiftc", "-O", source, "-target", f"{arch}-apple-macos13.0", "-o", piece
+            )
+            launcher_parts.append(piece)
+        command("/usr/bin/lipo", "-create", *launcher_parts, "-output", native / "Reach")
+        for piece in launcher_parts:
+            piece.unlink()
     # Preserve the nested helper bundle identity when moving it inside Reach.app.
     # Sign executable dependencies inside-out, then their containing bundles.
     entitlements = args.output / "runtime-entitlements.plist"
@@ -238,7 +260,9 @@ def package(args):
         "native_helper_binary_sha256": hashlib.sha256(
             (contents / "Helpers/Reach Control.app/Contents/MacOS/reach-macos-helper").read_bytes()
         ).hexdigest(),
-        "launcher_source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "launcher_source_sha256": source_hash,
+        "launcher_binary_sha256": hashlib.sha256((native / "Reach").read_bytes()).hexdigest(),
+        "prebuilt_launcher": bool(launcher),
     }
     archive = args.output / f"reach-{args.version}-macos-{args.arch}.zip"
     command("/usr/bin/ditto", "-c", "-k", "--keepParent", app, archive)
@@ -263,6 +287,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runner", type=Path, required=True)
     parser.add_argument("--helper", type=Path, required=True)
+    parser.add_argument("--launcher", type=Path, help="CI-native launcher with adjacent .source-sha256 file")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--version", default="0.1.1")
     parser.add_argument("--arch", choices=["arm64", "x86_64", "universal"], default="arm64")

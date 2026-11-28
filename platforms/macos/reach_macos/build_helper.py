@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import platform
 import plistlib
 import subprocess
 import sys
@@ -53,7 +54,10 @@ def build(output: Path, *, identity: str | None = None, universal: bool = False)
         for piece in pieces:
             piece.unlink()
     else:
-        subprocess.run(command, check=True)
+        architecture = platform.machine()
+        if architecture not in {"arm64", "x86_64"}:
+            raise RuntimeError(f"Unsupported native Mac architecture: {architecture}")
+        subprocess.run(command + ["-target", f"{architecture}-apple-macos13.0"], check=True)
     if identity:
         subprocess.run(
             [

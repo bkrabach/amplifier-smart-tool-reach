@@ -20,6 +20,8 @@ that all native keyboard input is background-safe.
 Targets bind a window number, PID and process start time. Native dispatch verifies
 the selected window's focus; pointer coordinates are **window-local logical
 points**. Screenshots contain pixel dimensions, scale and global logical origin.
+Modal panels and attached sheets are separate targets. When a sheet takes focus,
+input aimed at its parent stops; observe and select the sheet before continuing.
 Accessibility references expire when that window is observed again. A native
 event's `dispatched` result is not proof of the app's final effect: observe it.
 

@@ -81,7 +81,7 @@ async def test_frames_and_ambiguous_selector(browser):
 
 
 @pytest.mark.asyncio
-async def test_upload_download_and_tabs(browser, tmp_path):
+async def test_upload_and_download(browser, tmp_path):
     target = await page(
         browser, '<input type=file id=file><a download="hello.txt" href="data:text/plain,hello">download</a>'
     )
@@ -91,17 +91,29 @@ async def test_upload_download_and_tabs(browser, tmp_path):
     assert (
         await browser.action(target, "eval", {"expression": "document.querySelector('input').files[0].name"})
     )["result"] == "input.txt"
-    await browser.action(target, "click", {"selector": "a"})
+    # Input completion precedes the asynchronous download event, especially in
+    # Edge. Wait for the actual transfer instead of assuming it is immediate.
+    async with browser._resolve(target).page.expect_download():
+        await browser.action(target, "click", {"selector": "a"})
     downloads = (await browser.action(target, "downloads", {}))["result"]
     assert len(downloads) == 1
     dest = tmp_path / "received.txt"
     await browser.action(target, "save_download", {"download_id": downloads[0]["id"], "path": str(dest)})
     assert dest.read_text() == "hello"
+
+
+@pytest.mark.asyncio
+async def test_new_tab_and_close_preserve_selected_page(browser):
+    # Edge exposes its real edge://downloads-hub/ page after a download. Test
+    # explicit tab creation in a fresh browser, without hiding browser-owned UI.
+    target = await page(browser, "<h1>Original page</h1>")
     new_target = (await browser.action(target, "new_tab", {}))["result"]
     assert new_target["browser_id"] == target["browser_id"]
-    assert len((await browser.action(target, "tabs", {}))["result"]) == 2
+    tabs = (await browser.action(target, "tabs", {}))["result"]
+    assert {tab["id"] for tab in tabs} == {target["id"], new_target["id"]}, tabs
     await browser.close(new_target)
-    assert len((await browser.action(target, "tabs", {}))["result"]) == 1
+    tabs = (await browser.action(target, "tabs", {}))["result"]
+    assert [tab["id"] for tab in tabs] == [target["id"]], tabs
 
 
 @pytest.mark.asyncio
