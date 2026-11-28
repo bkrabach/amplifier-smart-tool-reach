@@ -28,8 +28,11 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # Disconnected callers retrieve mutation receipts after reconnecting.
 
         def do_GET(self):
             if self.path == "/health":

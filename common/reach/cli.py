@@ -105,6 +105,8 @@ def main(argv=None):
                     "scrot",
                     "xclip",
                     "xterm",
+                    "xinput",
+                    "x11-utils",
                 ]
             )
         elif args.command == "mcp":
@@ -132,6 +134,8 @@ def main(argv=None):
             elif args.command == "decide":
                 result = asyncio.run(client.decide(json.loads(args.request), config=json.loads(args.config)))
         print(json.dumps(result, ensure_ascii=False, default=str))
+        if args.command in {"perform", "decide"}:
+            return 0 if result.get("status") in {"completed", "answered"} else 1
         return 0
     except Exception as error:
         details = (

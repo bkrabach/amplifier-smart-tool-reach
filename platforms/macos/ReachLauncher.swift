@@ -30,7 +30,15 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
             let handle = try FileHandle(forWritingTo:log);handle.seekToEndOfFile()
             let process = Process()
             process.executableURL = runner
-            process.arguments = ["serve","--host","127.0.0.1","--port",String(port),"--open","--remote"]
+            var arguments: [String] = []
+            // Optional isolated state for installed qualification or an explicit
+            // separate installation. Ordinary Finder launch needs no arguments.
+            let launchArguments = ProcessInfo.processInfo.arguments
+            if let index = launchArguments.firstIndex(of:"--state-dir"), index+1 < launchArguments.count {
+                arguments += ["--state-dir",launchArguments[index+1]]
+            }
+            arguments += ["serve","--host","127.0.0.1","--port",String(port),"--open","--remote"]
+            process.arguments = arguments
             var environment = ProcessInfo.processInfo.environment
             environment["REACH_MACOS_HELPER"] = helper.path
             process.environment = environment

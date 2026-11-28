@@ -39,8 +39,11 @@ jobs:
         shell: bash
         run: |
           if [ -f dist/reach/reach.exe ]; then dist/reach/reach.exe manifest; else dist/reach/reach manifest; fi
+      - name: Preserve executable modes and framework links
+        shell: bash
+        run: tar -czf reach-${{ matrix.platform }}.tar.gz -C dist reach
       - uses: actions/upload-artifact@v4
         with:
           name: reach-${{ matrix.platform }}
-          path: dist/reach/
+          path: reach-${{ matrix.platform }}.tar.gz
           retention-days: 7

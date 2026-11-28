@@ -32,6 +32,15 @@ for line in sys.stdin:
  else:reply({'id':request['id'],'result':{'ready':True}})
 ''')
     helper.chmod(0o700)
+    # A shebang is not an executable format on Windows. Run this synthetic
+    # helper through the current interpreter on every OS, keeping the same
+    # real pipe/process/cancellation behavior under test.
+    original_popen = module.subprocess.Popen
+    def start_helper(command, *args, **kwargs):
+        if command == [str(helper)]:
+            command = [sys.executable, str(helper)]
+        return original_popen(command, *args, **kwargs)
+    monkeypatch.setattr(module.subprocess, "Popen", start_helper)
     monkeypatch.setattr(module.sys,"platform","darwin")
     value=module.MacOSBackend(tmp_path/"state")
     monkeypatch.setattr(value,"_helper_path",lambda:helper)
@@ -70,3 +79,14 @@ def test_cancel_before_dispatch_never_starts_helper(backend):
 def test_release_before_use_does_not_launch_helper(backend):
     backend.release_inputs()
     assert backend._process is None
+
+
+def test_app_cli_finds_its_nested_signed_helper_without_compiling(tmp_path,monkeypatch):
+    app=tmp_path/"Reach.app"
+    executable=app/"Contents/Resources/runner/reach"
+    helper=app/"Contents/Helpers/Reach Control.app/Contents/MacOS/reach-macos-helper"
+    executable.parent.mkdir(parents=True);executable.touch()
+    helper.parent.mkdir(parents=True);helper.touch()
+    monkeypatch.delenv("REACH_MACOS_HELPER",raising=False)
+    monkeypatch.setattr(module.sys,"executable",str(executable))
+    assert module.MacOSBackend(tmp_path/"state")._helper_path()==helper

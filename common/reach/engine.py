@@ -213,16 +213,20 @@ class Engine:
             scopes.append("task:" + str(params["task"]))
         lock_scope = "native-input" if native else scope
         lock = self._locks.setdefault(lock_scope, asyncio.Lock())
+        action = params.get("action", "")
+        arguments = params.get("params", {})
+        if method.endswith("action"):
+            # A busy shared desktop must not occupy the input lock while an
+            # unrelated private desktop is ready to work.
+            await self._wait_ready(
+                target, scopes, native, action, arguments, float(params.get("wait_seconds", 10))
+            )
         async with lock:
             cleanup = method in {"browser.close", "environment.close"}
             if not cleanup:
                 self.store.check_stopped(scopes)
-            action = params.get("action", "")
-            arguments = params.get("params", {})
             if method.endswith("action"):
-                await self._wait_ready(
-                    target, scopes, native, action, arguments, float(params.get("wait_seconds", 10))
-                )
+                await self._wait_ready(target, scopes, native, action, arguments, 0)
             replay = self.store.begin_operation(request_id, method, params)
             if replay is not None:
                 return replay
@@ -288,5 +292,9 @@ class Engine:
         """Close the caller loop. Retained desktop processes remain available."""
         if self.backend:
             self.backend.release_inputs()
+            if hasattr(self.backend, "close"):
+                self.backend.close()
+        if self.browser and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self.browser.close(), self._loop).result(timeout=15)
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=3)

@@ -35,6 +35,13 @@ class MacOSBackend:
             if not path.is_file():
                 raise RuntimeError(f"Reach macOS helper does not exist: {path}")
             return path
+        # The app's CLI can also be invoked directly, without the launcher's
+        # environment. Find its own nested helper before considering a compiler.
+        for parent in Path(sys.executable).resolve().parents:
+            if parent.suffix == ".app":
+                nested = parent / "Contents" / "Helpers" / "Reach Control.app" / "Contents" / "MacOS" / "reach-macos-helper"
+                if nested.is_file():
+                    return nested
         bundled = Path(__file__).parent / "bin" / "reach-macos-helper"
         if bundled.is_file():
             return bundled
