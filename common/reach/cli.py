@@ -89,8 +89,10 @@ def main(argv=None):
 
                 configure_browser_cache()
                 executable, driver = compute_driver_executable()
+                env = get_driver_env()
+                env.setdefault("PLAYWRIGHT_SKIP_BROWSER_GC", "1")
                 return subprocess.call(
-                    [str(executable), str(driver), "install", "chromium"], env=get_driver_env()
+                    [str(executable), str(driver), "install", "chromium"], env=env
                 )
             if not sys.platform.startswith("linux"):
                 raise ReachError("unsupported", "Run Linux desktop setup on the selected Linux target.")

@@ -37,14 +37,72 @@ class DesktopManager:
         except (OSError, KeyError):
             return False
 
+    @staticmethod
+    def _display_env(display, authority):
+        env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority))
+        # The private WM is not a continuation of the caller's desktop session.
+        env.pop("SESSION_MANAGER", None)
+        return env
+
+    @staticmethod
+    def _ready(env, *, window_manager=False):
+        argv = ["xprop", "-root"]
+        if window_manager:
+            argv.extend(["_NET_SUPPORTING_WM_CHECK", "_NET_SUPPORTED"])
+        try:
+            probe = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=1)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if probe.returncode:
+            return False
+        if not window_manager:
+            return True
+        return (
+            bool(re.search(r"_NET_SUPPORTING_WM_CHECK.*0x[1-9a-fA-F]", probe.stdout))
+            and "_NET_ACTIVE_WINDOW" in probe.stdout
+        )
+
+    @classmethod
+    def _wait_ready(cls, env, process, wm=None, timeout=10):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if process.poll() is not None or (wm is not None and wm.poll() is not None):
+                return False
+            if cls._ready(env, window_manager=wm is not None):
+                return True
+            time.sleep(0.03)
+        return False
+
+    @staticmethod
+    def _stop_started(process):
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+
+    @staticmethod
+    def _startup_error(path, stage):
+        log = path / "session.log"
+        detail = (
+            log.read_text(errors="replace")[-2000:].strip() if log.exists() else "No session log was written."
+        )
+        return RuntimeError(f"Private desktop {stage} did not become ready. Inspect {log}. {detail}")
+
     def create(self, name="reach", width=1440, height=900, retained=True):
         path = self._path(name)
         existing = path / "desktop.json"
         if existing.exists():
             item = json.loads(existing.read_text())
             if self._alive(item):
+                if not self._ready(
+                    self._display_env(item["display"], item["xauthority"]), window_manager=True
+                ):
+                    raise self._startup_error(path, "window manager")
                 return item
-        for binary in ["Xvfb", "xauth", "openbox"]:
+        for binary in ["Xvfb", "xauth", "openbox", "xprop"]:
             if not shutil.which(binary):
                 raise RuntimeError(
                     f"{binary} is missing. Run reach setup linux-desktop to install the private-desktop prerequisites."
@@ -82,19 +140,23 @@ class DesktopManager:
                 stderr=log,
                 start_new_session=True,
             )
-            for _ in range(30):
-                if process.poll() is not None:
-                    break
-                if Path(f"/tmp/.X11-unix/X{number}").exists():
-                    break
-                time.sleep(0.1)
-            if process.poll() is not None:
+            env = self._display_env(display, authority)
+            if not self._wait_ready(env, process):
+                self._stop_started(process)
                 log.close()
-                continue
-            env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority))
-            wm = subprocess.Popen(
-                ["openbox", "--sm-disable"], env=env, stdout=log, stderr=log, start_new_session=True
-            )
+                raise self._startup_error(path, "X server")
+            wm = None
+            try:
+                wm = subprocess.Popen(
+                    ["openbox", "--sm-disable"], env=env, stdout=log, stderr=log, start_new_session=True
+                )
+                if not self._wait_ready(env, process, wm):
+                    raise self._startup_error(path, "window manager")
+            except BaseException:
+                self._stop_started(wm)
+                self._stop_started(process)
+                log.close()
+                raise
             log.close()
             item = {
                 "id": f"desktop:{name}",

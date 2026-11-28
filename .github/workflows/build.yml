@@ -44,6 +44,9 @@ jobs:
           if [ -f dist/reach/reach.exe ]; then binary=dist/reach/reach.exe; else binary=dist/reach/reach; fi
           "$binary" manifest
           uv run python scripts/smoke_binary.py "$binary" --revision "${{ github.sha }}"
+      - name: Installed private Linux desktop check
+        if: runner.os == 'Linux'
+        run: uv run python tests/linux/package_smoke.py dist/reach/reach output/native-package-smoke
       - name: Preserve executable modes and framework links
         shell: bash
         run: tar -czf reach-${{ matrix.platform }}.tar.gz -C dist reach
@@ -52,3 +55,11 @@ jobs:
           name: reach-${{ matrix.platform }}
           path: reach-${{ matrix.platform }}.tar.gz
           retention-days: 7
+      - name: Failed private desktop diagnostics
+        if: failure() && runner.os == 'Linux'
+        run: |
+          python3 - <<'PY'
+          import pathlib, tempfile
+          for path in pathlib.Path(tempfile.gettempdir()).glob('pytest-*/*/**/session.log'):
+              print(str(path), path.read_text(errors='replace')[-4000:])
+          PY

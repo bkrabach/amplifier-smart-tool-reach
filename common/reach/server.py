@@ -21,7 +21,7 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
         def handle(self):
             try:
                 super().handle()
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass  # A TLS identity probe can disconnect before sending HTTP.
 
         def log_message(self, *args):
@@ -37,7 +37,7 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
             try:
                 self.end_headers()
                 self.wfile.write(data)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass  # Disconnected callers retrieve mutation receipts after reconnecting.
 
         def do_GET(self):

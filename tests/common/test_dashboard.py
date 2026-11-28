@@ -56,6 +56,7 @@ async def test_dashboard_maps_retina_coordinates_keyboard_and_keeps_stop(tmp_pat
             page = await browser.new_page()
             await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
             await page.locator("#targets option").wait_for(state="attached")
+            assert not await page.locator("#screen").is_visible()
             await page.locator("#view").click()
             await page.locator("#screen").wait_for(state="visible")
             await page.locator("#screen").click(position={"x": 40, "y": 20})

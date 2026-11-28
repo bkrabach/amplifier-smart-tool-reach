@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -17,7 +18,18 @@ pytestmark = pytest.mark.skipif(
     sys.platform != "linux"
     or not all(
         shutil.which(p)
-        for p in ("Xvfb", "xauth", "openbox", "xterm", "xdotool", "xwininfo", "scrot", "xprintidle", "xinput")
+        for p in (
+            "Xvfb",
+            "xauth",
+            "openbox",
+            "xterm",
+            "xdotool",
+            "xwininfo",
+            "xprop",
+            "scrot",
+            "xprintidle",
+            "xinput",
+        )
     ),
     reason="Requires the optional Linux private desktop prerequisites",
 )
@@ -63,11 +75,71 @@ def terminal(backend, desktop):
             ]
         },
     )
-    return wait_for(
-        lambda: next(
-            (t for t in backend.targets() if t.get("window_id") and t.get("pid") == opened["pid"]), None
+    try:
+        return wait_for(
+            lambda: next(
+                (t for t in backend.targets() if t.get("window_id") and t.get("pid") == opened["pid"]), None
+            )
         )
-    )
+    except AssertionError as error:
+        session_log = Path(desktop["xauthority"]).with_name("session.log")
+        tree = backend._run(desktop, ["xwininfo", "-root", "-tree"])
+        raise AssertionError(
+            f"Terminal PID {opened['pid']} did not become visible. "
+            f"Session log: {session_log.read_text(errors='replace')[-2000:]}\nWindow tree: {tree}"
+        ) from error
+
+
+def test_private_desktop_waits_for_slow_window_manager(tmp_path, monkeypatch):
+    """A socket and child PID are not enough to promise usable native input."""
+    real_popen = subprocess.Popen
+    inherited_session = []
+
+    def delayed_wm(argv, **kwargs):
+        if argv[0] == "openbox":
+            inherited_session.append(kwargs["env"].get("SESSION_MANAGER"))
+            argv = ["/bin/sh", "-c", 'sleep 0.4; exec "$@"', "reach-delayed-wm", *argv]
+        return real_popen(argv, **kwargs)
+
+    monkeypatch.setenv("SESSION_MANAGER", "local/unrelated-desktop")
+    monkeypatch.setattr(subprocess, "Popen", delayed_wm)
+    manager = DesktopManager(tmp_path)
+    backend = LinuxBackend(tmp_path)
+    try:
+        root = manager.create("delayed-wm", retained=False)
+        supported = backend._run(root, ["xprop", "-root", "_NET_SUPPORTED"])
+        assert "_NET_ACTIVE_WINDOW" in supported
+        target = terminal(backend, root)
+        # This activation failed with _NET_ACTIVE_WINDOW absent in the old code.
+        backend.action(target, "keys", {"keys": "Shift_L"})
+        assert inherited_session == [None]
+    finally:
+        backend.close()
+        manager.close("delayed-wm")
+
+
+def test_failed_window_manager_reports_stderr_and_stops_its_xserver(tmp_path, monkeypatch):
+    real_popen = subprocess.Popen
+    children = []
+
+    def failed_wm(argv, **kwargs):
+        if argv[0] == "openbox":
+            argv = ["/bin/sh", "-c", "echo reach-wm-startup-failed >&2; exit 42"]
+        child = real_popen(argv, **kwargs)
+        if argv[0] in ("Xvfb", "/bin/sh"):
+            children.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", failed_wm)
+    manager = DesktopManager(tmp_path)
+    try:
+        with pytest.raises(RuntimeError, match="(?s)window manager.*reach-wm-startup-failed"):
+            manager.create("failed-wm", retained=False)
+        assert children and all(child.poll() is not None for child in children)
+        assert not manager.list()
+    finally:
+        for child in children:
+            DesktopManager._stop_started(child)
 
 
 def inject_device_key(backend, target, event="both"):
