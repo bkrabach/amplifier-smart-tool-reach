@@ -23,3 +23,6 @@ The intended direction includes:
 Current research is resolving coexistence, headless browser and desktop behavior,
 and initial distribution. Vision and contracts will be drafted after those choices
 are settled and reviewed before implementation.
+
+See the [coexistence, headless Linux, and distribution research](docs/research/coexistence-and-headless.md)
+for current findings and proposed behavior.
