@@ -101,6 +101,7 @@ manage the selected work without the original creator's permission.
 ## Read the docs
 
 - [Usage and API examples](docs/USAGE.md)
+- [Update or roll back a downloaded app](docs/UPDATING.md)
 - [Vision and contracts](contracts/README.md)
 - [macOS setup](platforms/macos/README.md), [Windows setup](platforms/windows/README.md), [Linux setup](platforms/linux/README.md)
 - [Common library](common/README.md)

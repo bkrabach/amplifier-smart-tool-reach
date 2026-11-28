@@ -98,8 +98,11 @@ start a substitute. A protocol key is not native input into browser chrome.
 ## Yield, Stop and recovery
 
 Conflicting human activity yields an operation. Calls wait briefly for idle and
-then return `yielded` if still busy. A caller can retry after idle without asking
-again. Observe fresh state before using old coordinates/references. Unrelated
+then return `yielded` if still busy. If activity clears during the wait, the
+result is `not_started` with code `reobserve_required` and a fresh observation;
+the old input was not sent. Choose the next action from that view and send it
+with a new request ID. The built-in agent does this within its task, without a
+new approval. Observe fresh state before retrying a `yielded` call. Unrelated
 private desktops and browser pages can continue.
 
 `reach stop --scope TARGET_ID` is durable. `reach resume --scope TARGET_ID` is a

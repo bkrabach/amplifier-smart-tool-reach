@@ -147,6 +147,90 @@ async def test_trusted_external_input_yields_only_affected_page(browser):
 
 
 @pytest.mark.asyncio
+async def test_browser_viewer_coordinates_and_focused_text_work_on_selected_page(browser):
+    first = await page(
+        browser,
+        '<input id="name" style="position:absolute;left:40px;top:40px;width:200px;height:40px">'
+        '<button style="position:absolute;left:40px;top:100px;width:100px;height:40px" '
+        "onmouseenter=\"document.title='hovered'\" onclick=\"document.title='saved'\">Save</button>",
+    )
+    second = await page(browser, '<input id="name" value="untouched">')
+    await browser.observe(first)
+    clicked = await browser.action(first, "click", {"x": 70, "y": 60})
+    assert clicked["result"]["coordinate_space"] == "CSS viewport pixels"
+    await browser.action(first, "type", {"text": "Reach viewer"})
+    await browser.action(first, "hover", {"x": 70, "y": 120})
+    assert await browser._resolve(first).page.title() == "hovered"
+    await browser.action(first, "click", {"x": 70, "y": 120})
+    assert await browser._resolve(first).page.title() == "saved"
+    assert await browser._resolve(first).page.locator("input").input_value() == "Reach viewer"
+    assert await browser._resolve(second).page.locator("input").input_value() == "untouched"
+
+
+@pytest.mark.asyncio
+async def test_activity_moving_a_button_returns_fresh_observation_without_old_coordinate_click(browser):
+    target = await page(
+        browser,
+        "<style>button{position:absolute;top:20px;width:120px;height:40px}"
+        "#wanted{left:20px}#other{left:200px}input{position:absolute;top:100px}</style>"
+        "<button id=wanted onclick=\"document.title='wanted'\">Wanted</button>"
+        "<button id=other onclick=\"document.title='other'\">Other</button><input>",
+    )
+    external = browser._resolve(target).page
+    await browser.observe(target)
+    await external.locator("input").click()
+    waiting = asyncio.create_task(browser.action(target, "click", {"x": 60, "y": 40, "wait_seconds": 2}))
+    await asyncio.sleep(0.05)
+    await external.evaluate(
+        "() => {document.querySelector('#wanted').style.left='200px';"
+        "document.querySelector('#other').style.left='20px'}"
+    )
+    result = await waiting
+    assert result["status"] == "not_started" and result["code"] == "reobserve_required"
+    assert result["effect"] == "none" and result["observation"]["screenshot"]["base64"]
+    assert await external.title() not in {"wanted", "other"}
+    # Replan from the returned observation, without asking a person or restarting.
+    wanted = next(e for e in result["observation"]["elements"] if e["text"] == "Wanted")
+    bounds = wanted["bounds"]
+    result = await browser.action(
+        target, "click", {"x": bounds["x"] + bounds["width"] / 2, "y": bounds["y"] + bounds["height"] / 2}
+    )
+    assert result["status"] == "completed" and await external.title() == "wanted"
+
+
+@pytest.mark.asyncio
+async def test_changed_focus_does_not_receive_stale_keys_or_text(browser):
+    target = await page(browser, '<input id=wanted value="wanted"><input id=other value="other">')
+    external = browser._resolve(target).page
+    for action, params in [("keys", {"keys": "Backspace"}), ("type", {"text": "stale"})]:
+        await external.locator("#wanted").focus()
+        await browser.observe(target, screenshot=False)
+        await external.locator("#other").click()
+        result = await browser.action(target, action, params)
+        assert result["status"] == "not_started" and result["code"] == "reobserve_required"
+        assert result["observation"]["focus"]["id"] == "other"
+        assert await external.locator("#wanted").input_value() == "wanted"
+        assert await external.locator("#other").input_value() == "other"
+    # A fresh explicit selector keeps its meaning after activity and does not need a pause/approval loop.
+    result = await browser.action(target, "type", {"selector": "#wanted", "text": "replanned"})
+    assert result["status"] == "completed"
+    assert await external.locator("#wanted").input_value() == "replanned"
+    assert await external.locator("#other").input_value() == "other"
+
+
+@pytest.mark.asyncio
+async def test_activity_invalidates_element_ref_with_a_fresh_replanning_observation(browser):
+    target = await page(browser, "<input><button onclick=\"document.title='clicked'\">Go</button>")
+    observed = await browser.observe(target, screenshot=False)
+    ref = next(e["ref"] for e in observed["elements"] if e["tag"] == "button")
+    await browser._resolve(target).page.locator("input").click()
+    result = await browser.action(target, "click", {"ref": ref})
+    assert result["code"] == "reobserve_required"
+    assert all(e["ref"] != ref for e in result["observation"]["elements"])
+    assert await browser._resolve(target).page.title() != "clicked"
+
+
+@pytest.mark.asyncio
 async def test_stop_during_idle_wait_prevents_delayed_dispatch(browser):
     target = await page(browser, "<input><button onclick=\"document.title='clicked'\">Go</button>")
     event = threading.Event()

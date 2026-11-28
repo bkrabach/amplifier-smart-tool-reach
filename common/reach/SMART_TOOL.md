@@ -1,7 +1,7 @@
 ---
 smart_tool_format: 1
 name: reach
-version: 0.1.0
+version: 0.1.1
 description: >
   Controls local and remote browsers and desktops through ordinary tools or
   natural-language tasks. Use it to operate apps, automate web flows, inspect
@@ -19,11 +19,11 @@ requires:
   - name: browser
     purpose: Browser protocol control requires Chromium, Edge, Chrome or the installed Playwright Chromium browser.
     optional: true
-    install: https://bkrabach.github.io/amplifier-smart-tool-reach/#install
+    install: https://bkrabach.github.io/amplifier-smart-tool-reach/#get-reach
   - name: native-desktop
     purpose: Native input requires a permitted interactive session. Private Linux desktop creation requires Xvfb, Openbox and the documented X11 utilities.
     optional: true
-    install: https://bkrabach.github.io/amplifier-smart-tool-reach/#install
+    install: https://bkrabach.github.io/amplifier-smart-tool-reach/#get-reach
 ---
 # Reach
 
@@ -59,6 +59,9 @@ Use `desktop.action` for a real OS shortcut; verify the resulting application
 state rather than claiming dispatch proved success.
 
 An activity yield is transient: wait, observe again, then continue automatically.
+A `not_started/reobserve_required` result includes a fresh view and means no input
+was sent. Choose the next action from that view with a new request ID; no approval
+is needed.
 An explicit Stop persists. A deliberate user Resume can call `Reach.resume(scope)`
 from any connected caller; it does not require the original creator. The library
 reads the current Stop generation so a stale queued Resume cannot clear a newer

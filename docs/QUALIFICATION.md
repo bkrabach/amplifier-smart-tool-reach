@@ -1,110 +1,91 @@
 # Qualification
 
-Development-build evidence, recorded November 28, 2026. These checks qualify the
-listed behavior on the tested builds. Final release artifacts still need their
-own build identities and acceptance receipts; publication is tracked separately.
+[Reach 0.1.0](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.1.0)
+was published November 28, 2026 from clean source
+`6159aecb29a7fbcf9a8726fdc7faf98bd59c9330`. The four platform jobs in
+[the release CI run](https://github.com/bkrabach/amplifier-smart-tool-reach/actions/runs/46179188758)
+passed. Published [qualification receipts](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.1.0/QUALIFICATION.json)
+and [archive checksums](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.1.0/SHA256SUMS.txt)
+identify the actual artifacts. This page describes that release; later source
+changes need separate qualification.
 
-## Native platforms
+## Installed platforms
 
 | Environment | Observed results |
 | --- | --- |
-| Ubuntu 24.04, ARM64, two hosts | A fully bundled executable created private X11 desktops, typed into a real terminal, captured the correct offset window, and used native keyboard shortcuts to zoom Chromium to 200%. The browser showed its 200% indicator and independent DOM readback measured a 2× pixel ratio. A retained desktop and explicit Stop survived helper restart; scoped Resume restored control. Both helpers and test desktops were closed afterward. |
-| Windows, x64, installed package | Sixteen native checks passed: window discovery, UI Automation reads/writes/button invocation, Unicode typing, pointer input, scroll, drag release, cancellation, target identity, and native Edge keyboard zoom to 200%. A background UIA value write preserved the foreground Edge window. The clipboard mutation check was skipped to preserve existing rich clipboard content. |
-| Windows, bundled executable | The no-argument application opened its dashboard, authenticated TLS pairing worked, bundled UIA/capture and native application mutation worked, and Stop survived helper restart. A WSL caller and a Linux caller reached the native Windows helper over an existing Tailscale route. |
-| macOS 27.2.1, ARM64, signed native helper | Fifteen checks passed using two dedicated windows: exact-window Accessibility operations, native keyboard/Unicode/pointer input, drag/scroll, screenshot scaling, stale target rejection, interrupted drag release and temporary activity yield. Real native keyboard shortcuts zoomed a dedicated Edge window to 200%, then restored 100%. Final application packaging/launch acceptance is separate from these helper results. |
+| Ubuntu 24.04, ARM64 | The released executable passed on two hosts: private X11 desktop creation, real terminal typing, correct window PNG, native Chromium keyboard zoom to 200%, Stop rejecting input and surviving helper restart with the desktop, and scoped Resume. Independent browser readback measured a 2× pixel ratio. |
+| Ubuntu 24.04, x64 and ARM64 CI | Both packaged executables passed browser form/readback/capture, identity and Stop persistence, and private X11 native typing/capture/200% keyboard zoom. Each platform passed 54 tests and four subtests. This qualifies x64 in the hosted environment, not every physical Linux desktop. |
+| Windows, x64 | Ten installed checks passed: dashboard launch, pinned TLS pairing, native/browser capabilities, private Edge, UIA and window capture, WSL access to the outer Windows helper, native application mutation, activity yield and idle retry, persistent Stop/scoped Resume, and real Edge keyboard zoom to 200%. A Linux caller also reached the native Windows helper over pinned TLS. Clipboard mutation was intentionally not exercised. |
+| macOS 27.2.1, ARM64 | The final signed, notarized and stapled app passed strict signature and Gatekeeper validation, normal app launch, exact build identity, and four bundled private Edge checks covering DOM input, click/readback and PNG. **Final-app native acceptance remains pending OS Accessibility and Screen Recording grants.** The read-only grant audit still reported both missing; Input Monitoring was granted. |
 
-Linux has twelve real-X11 regression cases, including held-input handling, independent
-private displays, retained session reconnect, stale session rejection, and window-manager startup readiness/failure cleanup. The
-packaged Linux workflow ran on both hosts with executable SHA-256
-`f1ebb43986bcab3fb72a57b576c0ea34d30bbe66faf9a236c68f4098411446e6`.
-This is the tested development executable, not a promise about a later download.
+The Mac's earlier separately signed native helper passed 15 native cases and real
+Edge keyboard zoom to 200%, then back to 100%. Those results do not establish
+native permission or acceptance for the final outer application. Its qualification
+launch suppressed automatic dashboard opening to preserve the pending OS dialog.
 
-The activity tests exercise actual OS event delivery with an independent injected
-source. Linux uses a non-XTEST Xvfb source, macOS uses untagged native events, and
-Windows uses an independent input source. They verify cancellation and attribution
-without claiming a person physically operated every keyboard/mouse combination.
-Already-delivered input cannot be undone; cancellation happens at a supported
-boundary, with held input released.
-
-## Connections and agent hosts
-
-A Docker container paired with a host helper over pinned TLS, performed ordinary
-file/process operations, reconnected after helper restart, observed persistent
-Stop, resumed deliberately and verified revocation. The owned containers were
-removed after the test. WSL-to-Windows and Linux-to-Windows remote calls also ran
-against the actual native helper.
-
-The bundled MCP executable passed a real stdio exchange: `initialize`,
-`tools/list`, and `tools/call` of a browser observation. The response included a
-valid PNG as MCP image content. This establishes that the packaged tools can be
-listed and called; each agent host still needs its own MCP configuration.
+Activity tests used independent injected OS events; they do not claim a person
+physically exercised every keyboard/mouse combination. Input already delivered
+cannot be undone. Cancellation releases held input at supported boundaries.
 
 ## Direct tools, decisions and natural-language work
 
-The same bundled Linux executable completed an identical synthetic form in three
-ways. Each started with a fresh page containing a Name field and Save button.
-Independent DOM readback verified the field held `Reach` and the page displayed
-`Saved Reach`.
+The released Linux ARM64 executable completed the same fresh synthetic Name/Save
+form three ways. Independent DOM readback verified `Reach` and `Saved Reach`.
 
 | Method | Time through verified result | Device calls | Model usage |
 | --- | ---: | ---: | --- |
-| Ordinary script | 0.203 s | 4 | No model calls |
-| Typed choice through Agent, followed by ordinary script | 4.494 s | 4 | One decision run, two provider requests; reported cost $0.004010 |
-| Image-enabled Agent task | 12.050 s | 4 within the task, plus independent readback | One task run, six provider requests; reported cost $0.0233622 |
+| Ordinary script | 0.1256 s | 4 | None |
+| Typed choice followed by ordinary script | 4.309 s | 4 | One Agent decision; reported cost $0.004094 |
+| Image-enabled Agent task | 12.573 s | 4 within the task, plus independent readback | Reported cost $0.0236381 |
 
-Both model-backed runs used the actual bundled Amplifier Agent runtime with
-OpenAI `gpt-6.2-sol`, low reasoning effort. The decision returned the allowed
-choice `save`. The Agent task had screenshots enabled and observed the final
-result before declaring completion. Runtime usage reported 1,690 input / 63
-output tokens for the choice and 16,360 input / 159 output tokens for the task;
-the latter included 11,662 cache-read and 4,484 cache-write tokens.
+Both model-backed runs used bundled Amplifier Agent with OpenAI `gpt-6.2-sol`.
+The typed choice returned `save`; the image-enabled task observed its result
+before completion. A separate Anthropic `claude-sonnet-5-5` predicate passed in
+2.849 seconds, with reported cost $0.0063899. These are single sequential samples
+on already-open, reset pages. Model timings include CLI startup; costs are runtime
+estimates, not a general speed or price guarantee.
 
-These are single sequential samples on already-open, reset pages. Model timings
-include CLI startup; costs are the runtime's reported estimates. Browser launch,
-network conditions, provider caching and task complexity can change the results.
-The bundled executable also answered an Anthropic `claude-sonnet-5-5` predicate
-in 2.676 seconds. A clean Docker run, with no source checkout or host caches
-mounted, answered an OpenAI predicate in 3.572 seconds using the bundled runtime.
-Other provider/model combinations have not all received live acceptance.
+The bundled MCP executable passed `initialize`, `tools/list` and browser
+`tools/call`, including valid PNG image content. A separately installed final wheel
+controlled a fresh browser from outside the checkout without importing the model
+runtime. All eleven installed capability help entries were checked. Source
+installation uses Git and `uv sync --frozen`; general pip/uv-tool dependency
+resolution does not apply this project's tested lock and overrides.
 
-## Git and library installation
+## Offline operation and replacement
 
-The supported source installation uses Git and `uv sync --frozen`; downloaded
-executables carry their dependencies. The project lock preserves the tested
-Agent and tool-module source revisions. General `pip install` or `uv tool install`
-resolution does not apply the project's lock/overrides and is not an advertised
-installation route for this version.
+The released Linux ARM64 executable passed five checks in a fresh container with
+networking disabled: launch, verified network isolation, manifest access, a local
+browser form with observed result and screenshot, and Stop/Resume. No Reach source,
+virtual environment or user state was mounted. An existing browser cache and
+Ubuntu libraries/fonts were supplied read-only. This proves operation without a
+package index or Python download host once those optional prerequisites are
+present; cloud models and remote web pages still require their own connectivity.
 
-Wheel and source archives were built and inspected. The wheel carries the one
-canonical manifest and its runtime resources; the source archive carries the
-descriptor and `uv.lock`. A wheel installed into a separate locked environment
-was exercised from outside the checkout, with imports resolving to installed
-`site-packages`. The installed library controlled a fresh browser through its
-helper and independently verified the changed page title without model credentials.
-All seventeen Smart Tools conformance rules passed against the extracted source
-distribution using the installed CLI, with zero skipped rules. Every capability's
-installed help was also compared with the library's help accessor.
+A separate five-check replacement fixture used the public Linux ARM64 archive and
+synthetic state. Deliberately incomplete extraction failed to launch while the old
+installation continued serving. After a complete candidate passed readiness, an
+explicit switch preserved device identity, certificate, existing pairing, completed
+receipt and sticky Stop in external state. Returning to the retained old folder
+also passed. This relocated the **same 0.1.0 build**; it is not evidence of a
+cross-version state migration or Windows/Mac replacement. See [Updating](UPDATING.md)
+for the manual update and rollback procedure. Owned test processes, containers,
+extracted copies and synthetic state were removed; finite receipts were retained.
 
-## Current boundaries
+## Boundaries
 
-- Native Linux control is X11. Wayland-native input and Linux AT-SPI trees are
-  explicitly unavailable. Browser protocol and private X11 desktops remain usable.
-- macOS needs the OS capture/input grants. Windows needs an interactive signed-in
-  desktop; elevated or secure desktops can reject input. Unattended unlock and
-  preboot control are outside this version.
-- Background Accessibility/UIA operations depend on application support. Native
-  keyboard/pointer routes use the foreground interaction path and yield to activity.
-- Browser page events provide limited activity attribution. Browser chrome,
-  native dialogs and overlapping synthetic input need the native route or its
-  broader sensor. No perfect physical-user attribution is claimed.
-- Typed predicate, choice and score decisions currently use Agent. Specialized
-  decision-service connectors are not shipped. Direct operations require no model.
-- Linux x64, macOS Intel, additional Linux distributions and additional browser or
-  provider versions require their own native/package acceptance before being
-  described as tested.
+- Linux native control is X11. Wayland-native input and AT-SPI trees are unavailable.
+  macOS Intel and additional Linux distributions have not received this acceptance.
+- The final Mac app still needs its OS grants and native acceptance. Windows needs
+  an interactive signed-in desktop; secure/elevated desktops can reject input.
+  Unattended unlock and preboot control are outside this version.
+- Background Accessibility/UIA actions depend on application support. Native
+  keyboard/pointer routes use foreground interaction and yield to activity.
+  Browser page events alone cannot reliably attribute browser chrome, native
+  dialogs or every overlapping synthetic input.
+- Predicate, choice and score decisions use Agent. Specialized decision-service
+  connectors are not shipped; other provider/model combinations are not all tested.
 
-The maintained checks live under `tests/common`, `tests/linux`, `tests/macos` and
-`tests/windows`. `tests/linux/package_smoke.py` exercises a downloaded executable
-through the helper API using only a standard-library test driver. Screenshots,
-device addresses, local credentials and full private receipts are intentionally
-kept out of the public repository.
+Maintained checks live under `tests/common`, `tests/linux`, `tests/macos` and
+`tests/windows`. Device addresses, credentials, screenshots and full private
+receipts are excluded from the public repository.

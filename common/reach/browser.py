@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib.util
+import math
 import os
 import struct
 import sys
@@ -67,6 +68,8 @@ class _Page:
     console: list = field(default_factory=list)
     owned: bool = True
     last_activity: float = 0.0
+    last_observed_activity: float = 0.0
+    observed_epoch: int = -1
 
 
 _ACTIVITY_SCRIPT = """(() => {
@@ -346,10 +349,6 @@ class BrowserManager:
             self._check_cancel(self._target(record))
             activity = await self.activity(self._target(record))
             if activity["idle_seconds"] is None or activity["idle_seconds"] >= 1.0:
-                # Refresh page state rather than acting on a pre-yield screenshot.
-                await record.page.evaluate(
-                    "() => ({url:location.href,focused:document.activeElement?.tagName})"
-                )
                 return
             if time.monotonic() >= deadline:
                 raise BrowserError(
@@ -451,28 +450,39 @@ class BrowserManager:
     async def observe(self, target: dict, screenshot: bool = True, **params) -> dict:
         record = self._resolve(target)
         async with record.lock:
-            await self.activity(target)
-            query = await self._query(record, params)
-            frame = self._frame(record, params.get("frame_id"))
-            text = await frame.locator("body").inner_text() if await frame.locator("body").count() else ""
-            result = {
-                "status": "completed",
-                "target": self._target(record),
-                "route": "browser_protocol",
-                "observed_at": _now(),
-                "title": await record.page.title(),
-                "text": text[:30000],
-                "text_truncated": len(text) > 30000,
-                **query,
-            }
-            try:
-                result["accessibility"] = await frame.locator("body").aria_snapshot(timeout=2000)
-            except Exception:
-                result["accessibility"] = None
-                result["accessibility_reason"] = "This page did not provide an accessibility snapshot."
-            if screenshot:
-                result["screenshot"] = await self._screenshot(record)
-            return result
+            return await self._observe(record, screenshot, params)
+
+    async def _observe(self, record: _Page, screenshot: bool, params: dict) -> dict:
+        """Capture under the caller's page lock, including refresh-before-replan."""
+        await self.activity(self._target(record))
+        observed_activity, observed_epoch = record.last_activity, record.epoch
+        query = await self._query(record, params)
+        frame = self._frame(record, params.get("frame_id"))
+        text = await frame.locator("body").inner_text() if await frame.locator("body").count() else ""
+        result = {
+            "status": "completed",
+            "target": self._target(record),
+            "route": "browser_protocol",
+            "observed_at": _now(),
+            "title": await record.page.title(),
+            "text": text[:30000],
+            "text_truncated": len(text) > 30000,
+            **query,
+        }
+        result["focus"] = await frame.evaluate(
+            "() => ({tag:document.activeElement?.tagName,id:document.activeElement?.id,"
+            "name:document.activeElement?.getAttribute('name')})"
+        )
+        try:
+            result["accessibility"] = await frame.locator("body").aria_snapshot(timeout=2000)
+        except Exception:
+            result["accessibility"] = None
+            result["accessibility_reason"] = "This page did not provide an accessibility snapshot."
+        if screenshot:
+            result["screenshot"] = await self._screenshot(record)
+        record.last_observed_activity = observed_activity
+        record.observed_epoch = observed_epoch
+        return result
 
     async def action(self, target: dict, action: str, params: dict | None = None) -> dict:
         params = dict(params or {})
@@ -523,6 +533,26 @@ class BrowserManager:
         async with record.lock:
             if not read_only:
                 await self._idle(record, max(0, float(params.get("wait_seconds", 10))))
+                changed_activity = record.last_activity > record.last_observed_activity
+                changed_page = record.observed_epoch >= 0 and record.epoch != record.observed_epoch
+                coordinates = action in {"click", "hover"} and ("x" in params or "y" in params)
+                focused_input = action in {"keys", "type"} and not (
+                    params.get("selector") or params.get("ref")
+                )
+                if ((coordinates or focused_input) and (changed_activity or changed_page)) or (
+                    params.get("ref") and changed_activity
+                ):
+                    observation = await self._observe(record, True, {})
+                    self._check_cancel(self._target(record))
+                    return {
+                        "status": "not_started",
+                        "code": "reobserve_required",
+                        "effect": "none",
+                        "target": self._target(record),
+                        "route": "browser_protocol",
+                        "observation": observation,
+                        "message": "The page changed while you were using it. Use this fresh observation to choose the next action; no input was sent.",
+                    }
             if own_input:
                 await self._mark_input(record, True)
             try:
@@ -578,6 +608,41 @@ class BrowserManager:
             if timeout <= 0:
                 raise BrowserError("invalid_timeout", "Script timeout must be positive.")
             return await asyncio.wait_for(frame.evaluate(p["expression"], p.get("arg")), timeout)
+        if action in {"click", "hover"} and ("x" in p or "y" in p):
+            if p.get("selector") or p.get("ref") or p.get("frame_id"):
+                raise BrowserError(
+                    "invalid_arguments",
+                    "Use page viewport coordinates or an element selector/reference, not both.",
+                )
+            if any(
+                isinstance(p.get(key), bool)
+                or not isinstance(p.get(key), (int, float))
+                or not math.isfinite(p[key])
+                for key in ("x", "y")
+            ):
+                raise BrowserError("invalid_arguments", "Coordinate input requires finite numeric x and y.")
+            viewport = await page.evaluate("() => ({width:innerWidth,height:innerHeight})")
+            if not (0 <= p["x"] < viewport["width"] and 0 <= p["y"] < viewport["height"]):
+                raise BrowserError(
+                    "invalid_arguments", "Coordinates must lie inside the selected page viewport."
+                )
+            if action == "click":
+                await page.mouse.click(
+                    p["x"], p["y"], button=p.get("button", "left"), click_count=int(p.get("count", 1))
+                )
+            else:
+                await page.mouse.move(p["x"], p["y"])
+            return {"x": p["x"], "y": p["y"], "coordinate_space": "CSS viewport pixels"}
+        if action == "type" and not (p.get("selector") or p.get("ref")):
+            for offset in range(0, len(p["text"]), 16):
+                try:
+                    self._check_cancel(self._target(record))
+                except BrowserError as exc:
+                    if offset:
+                        exc.outcome = "unknown"
+                    raise
+                await page.keyboard.insert_text(p["text"][offset : offset + 16])
+            return {"input_semantics": "browser_protocol", "destination": "focused_element"}
         if action in {"click", "type", "hover", "select", "check"}:
             element = await self._element(record, p)
             if action == "click":

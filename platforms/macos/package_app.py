@@ -189,7 +189,7 @@ if __name__ == "__main__":
     parser.add_argument("--runner", type=Path, required=True)
     parser.add_argument("--helper", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--version", default="0.1.0")
+    parser.add_argument("--version", default="0.1.1")
     parser.add_argument("--arch", choices=["arm64", "x86_64", "universal"], default="arm64")
     parser.add_argument("--source-revision", required=True)
     parser.add_argument("--identity")

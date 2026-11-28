@@ -228,9 +228,34 @@ def main():
             raise AssertionError("Recent activity did not yield")
         except ReachError as error:
             assert error.code == "yielded", error
-        set_value("automatically idle", wait_seconds=5)
-        wait_for(lambda: text() == "automatically idle", "idle retry value readback")
-        passed("activity yields then retries after idle without approval")
+        # Waiting for idle cannot make a previously chosen action safe to replay.
+        # The application may have changed while the person was using it.
+        call("control.activity", {"scope": target["id"]})
+        waiting = set_value("stale action must not be delivered", wait_seconds=5)["result"]
+        assert waiting["status"] == "not_started" and waiting["code"] == "reobserve_required"
+        assert waiting["effect"] == "none"
+        fresh = waiting["observation"]
+        assert fresh["target"]["id"] == target["id"]
+        assert fresh["accessibility"]["available"]
+        assert base64.b64decode(fresh["screenshot"]["base64"]).startswith(b"\x89PNG")
+        field = next(n for n in fresh["accessibility"]["nodes"] if n["automation_id"] == "ReachValue")
+        assert field["value"] == "binary installed"
+        time.sleep(0.2)  # Allow the fixture's independent readback timer to run.
+        assert text() == "binary installed", "Waiting for idle delivered the stale mutation"
+        assert not call("control.status", {"scope": target["id"]})["stopped"]
+        # The caller deliberately chooses a new action using the returned UIA
+        # identity. There is no human approval or control.resume step here.
+        call(
+            "desktop.action",
+            {
+                "target": fresh["target"],
+                "action": "ui.set_value",
+                "params": {"selector": {"id": field["id"]}, "value": "chosen from fresh view"},
+                "wait_seconds": 0,
+            },
+        )
+        wait_for(lambda: text() == "chosen from fresh view", "new action from fresh observation")
+        passed("activity waits for idle without input; fresh observation supports a new action without approval")
         stopped = call("control.stop", {"scope": target["id"]})
         time.sleep(2.1)
         try:

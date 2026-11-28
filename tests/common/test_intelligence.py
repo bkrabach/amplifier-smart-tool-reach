@@ -173,3 +173,43 @@ async def test_nested_screenshot_becomes_native_image_part(monkeypatch):
 
     monkeypatch.setattr(intel, "_run_agent", run)
     await intel.perform("observe", {"id": "page", "kind": "browser"}, executor, config={"images": True})
+
+
+@pytest.mark.asyncio
+async def test_activity_refresh_replans_without_resume_or_replaying_old_coordinates(monkeypatch):
+    calls = []
+
+    async def executor(method, params):
+        calls.append((method, params))
+        if len(calls) == 1:
+            return {
+                "result": {
+                    "status": "not_started",
+                    "code": "reobserve_required",
+                    "effect": "none",
+                    "observation": {
+                        "button": {"x": 80, "y": 90},
+                        "screenshot": {"mime_type": "image/png", "base64": "aW1hZ2U="},
+                    },
+                }
+            }
+        return {"text": "saved"}
+
+    async def run(_selection, tools, *_args):
+        indexed = {t.name: t for t in tools}
+        action = indexed["reach_action"]
+        parts = await action.handler({"action": "click", "params": {"x": 10, "y": 20}}, None)
+        assert "reobserve_required" in parts[0].text
+        assert parts[1].type == "image"
+        await action.handler({"action": "click", "params": {"x": 80, "y": 90}}, None)
+        await indexed["reach_observe"].handler({}, None)
+        await indexed["submit_result"].handler(
+            {"status": "completed", "summary": "saved", "evidence": "saved text"}, None
+        )
+        return {"state": "success", "usage": None}
+
+    monkeypatch.setattr(intel, "_run_agent", run)
+    result = await intel.perform("save", {"id": "window"}, executor, config={"images": True})
+    assert result["status"] == "completed"
+    assert [c[0] for c in calls] == ["desktop.action", "desktop.action", "desktop.observe"]
+    assert result["receipts"][0]["status"] == "not_started"

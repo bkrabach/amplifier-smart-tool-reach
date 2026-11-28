@@ -107,14 +107,21 @@ class Engine:
                 "This request was cancelled by a Stop. Observe current state before submitting new work.",
             )
 
-    async def _wait_ready(self, target, scopes, native, action, arguments, wait_seconds, snapshot=None):
+    async def _wait_ready(
+        self, target, scopes, native, action, arguments, wait_seconds, snapshot=None, viewer_activity=None
+    ):
         start = time.monotonic()
+        waited = False
         while True:
             self._check_control(scopes, snapshot)
             scope = scopes[0]
-            activity_age = time.monotonic() - max(
-                self._activity.get(scope, 0), self._activity.get("device", 0)
-            )
+            reported = self._activity.get(scope, 0)
+            # A direct viewer gesture reports activity to pause automation. It
+            # must not pause itself on that same report. Actual OS activity and
+            # any later viewer report still apply, as does every explicit Stop.
+            if viewer_activity is not None and viewer_activity == reported:
+                reported = 0
+            activity_age = time.monotonic() - max(reported, self._activity.get("device", 0))
             idle = activity_age
             if native:
                 backend = self.native()
@@ -128,7 +135,8 @@ class Engine:
                     field = "desktop_idle_seconds" if required == "desktop" else "target_idle_seconds"
                     idle = min(idle, float(activity.get(field, activity.get("idle_seconds", 0))))
             if idle >= self.idle_seconds:
-                return
+                return waited
+            waited = True
             if time.monotonic() - start >= wait_seconds:
                 raise ReachError(
                     "yielded",
@@ -181,7 +189,7 @@ class Engine:
                 self._cancel.set()
             if self.backend is not None and (scope == "device" or scope in self._native_scopes):
                 await self._invoke(self.backend.release_inputs)
-            return {"yielding": scope}
+            return {"yielding": scope, "activity": self._activity[scope]}
         if method == "operations.get":
             return self.store.operation(params["request_id"])
         if method == "links.list":
@@ -233,23 +241,45 @@ class Engine:
         lock = self._locks.setdefault(lock_scope, asyncio.Lock())
         action = params.get("action", "")
         arguments = params.get("params", {})
+        waited = False
         if method.endswith("action"):
             # A busy shared desktop must not occupy the input lock while an
             # unrelated private desktop is ready to work.
-            await self._wait_ready(
-                target, scopes, native, action, arguments, float(params.get("wait_seconds", 10)), snapshot
+            waited = await self._wait_ready(
+                target,
+                scopes,
+                native,
+                action,
+                arguments,
+                float(params.get("wait_seconds", 10)),
+                snapshot,
+                params.get("viewer_activity"),
             )
         async with lock:
             cleanup = method in {"browser.close", "environment.close"}
             if not cleanup:
                 self._check_control(scopes, snapshot)
             if method.endswith("action"):
-                await self._wait_ready(target, scopes, native, action, arguments, 0, snapshot)
+                await self._wait_ready(
+                    target, scopes, native, action, arguments, 0, snapshot, params.get("viewer_activity")
+                )
             replay = self.store.begin_operation(request_id, method, params)
             if replay is not None:
                 return replay
             try:
-                if method == "desktop.action":
+                if method.endswith("action") and waited:
+                    backend = self.native() if native else self.browsers()
+                    observation = await self._invoke(backend.observe, target, screenshot=True)
+                    self._check_control(scopes, snapshot)
+                    result = {
+                        "status": "not_started",
+                        "code": "reobserve_required",
+                        "effect": "none",
+                        "target": target,
+                        "observation": observation,
+                        "message": "Activity interrupted this action. Use this fresh view to choose the next action; no input was sent and no approval is needed.",
+                    }
+                elif method == "desktop.action":
                     self._native_scopes = set(scopes)
                     self._check_control(scopes, snapshot)
                     self._cancel.clear()
