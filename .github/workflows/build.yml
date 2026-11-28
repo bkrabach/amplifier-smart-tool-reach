@@ -36,6 +36,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y xvfb xauth openbox xdotool xprintidle scrot xclip xterm xinput x11-utils
       - run: uv run reach setup browser
+      - run: uv run ruff check common platforms tests scripts
       - run: uv run pytest -q
       - run: uv run python scripts/build_binary.py
       - name: Installed binary check

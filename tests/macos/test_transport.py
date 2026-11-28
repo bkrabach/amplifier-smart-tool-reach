@@ -1,21 +1,26 @@
 """Transport behavior that can run on any development OS, without input access."""
+
 import importlib.util
-from pathlib import Path
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
-spec=importlib.util.spec_from_file_location("reach_macos_backend_under_test",Path(__file__).parents[2]/"platforms/macos/reach_macos/backend.py")
-module=importlib.util.module_from_spec(spec)
+spec = importlib.util.spec_from_file_location(
+    "reach_macos_backend_under_test", Path(__file__).parents[2] / "platforms/macos/reach_macos/backend.py"
+)
+module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
 @pytest.fixture
-def backend(tmp_path,monkeypatch):
-    helper=tmp_path/"helper"
-    helper.write_text(f"#!{sys.executable}\n"+'''import json,sys,threading,os
+def backend(tmp_path, monkeypatch):
+    helper = tmp_path / "helper"
+    helper.write_text(
+        f"#!{sys.executable}\n"
+        + """import json,sys,threading,os
 stopped=threading.Event()
 write=threading.Lock()
 def reply(value):
@@ -32,55 +37,68 @@ for line in sys.stdin:
  elif request['method']=='release_inputs':
   stopped.set();reply({'id':request['id'],'result':{'released':True}})
  else:reply({'id':request['id'],'result':{'ready':True}})
-''')
+"""
+    )
     helper.chmod(0o700)
     # A shebang is not an executable format on Windows. Run this synthetic
     # helper through the current interpreter on every OS, keeping the same
     # real pipe/process/cancellation behavior under test.
     original_popen = module.subprocess.Popen
+
     def start_helper(command, *args, **kwargs):
         if command == [str(helper)]:
             command = [sys.executable, str(helper)]
         return original_popen(command, *args, **kwargs)
+
     monkeypatch.setattr(module.subprocess, "Popen", start_helper)
-    monkeypatch.setattr(module.sys,"platform","darwin")
-    value=module.MacOSBackend(tmp_path/"state")
-    monkeypatch.setattr(value,"_helper_path",lambda:helper)
+    monkeypatch.setattr(module.sys, "platform", "darwin")
+    value = module.MacOSBackend(tmp_path / "state")
+    monkeypatch.setattr(value, "_helper_path", lambda: helper)
     yield value
     value.close()
 
 
 def test_stop_interrupts_inflight_native_request(backend):
-    cancelled=threading.Event();backend.set_cancel_event(cancelled)
-    errors=[]
+    cancelled = threading.Event()
+    backend.set_cancel_event(cancelled)
+    errors = []
+
     def run():
-        try:backend.action({'id':'fixture'},'drag',{})
-        except RuntimeError as error:errors.append(str(error))
-    task=threading.Thread(target=run);task.start()
-    deadline=time.monotonic()+2
-    while not backend._pending and time.monotonic()<deadline:time.sleep(.01)
-    cancelled.set();task.join(timeout=2)
+        try:
+            backend.action({"id": "fixture"}, "drag", {})
+        except RuntimeError as error:
+            errors.append(str(error))
+
+    task = threading.Thread(target=run)
+    task.start()
+    deadline = time.monotonic() + 2
+    while not backend._pending and time.monotonic() < deadline:
+        time.sleep(0.01)
+    cancelled.set()
+    task.join(timeout=2)
     assert not task.is_alive()
-    assert errors==['cancelled during action']
+    assert errors == ["cancelled during action"]
     assert not backend._pending
 
 
 def test_lost_reply_is_not_retried_and_next_connection_can_start(backend):
-    with pytest.raises(RuntimeError,match='mutation may have happened'):
-        backend.action({'id':'fixture'},'disconnect',{})
-    assert backend.capabilities()=={'ready':True}
+    with pytest.raises(RuntimeError, match="mutation may have happened"):
+        backend.action({"id": "fixture"}, "disconnect", {})
+    assert backend.capabilities() == {"ready": True}
 
 
 def test_eof_before_process_exit_fences_transport(backend):
-    with pytest.raises(RuntimeError,match='mutation may have happened'):
-        backend.action({'id':'fixture'},'close_pipe_before_exit',{})
-    assert backend.capabilities()=={'ready':True}
+    with pytest.raises(RuntimeError, match="mutation may have happened"):
+        backend.action({"id": "fixture"}, "close_pipe_before_exit", {})
+    assert backend.capabilities() == {"ready": True}
 
 
 def test_cancel_before_dispatch_never_starts_helper(backend):
-    stopped=threading.Event();stopped.set();backend.set_cancel_event(stopped)
-    with pytest.raises(RuntimeError,match='before dispatch'):
-        backend.action({'id':'fixture'},'keys',{'keys':'cmd+w'})
+    stopped = threading.Event()
+    stopped.set()
+    backend.set_cancel_event(stopped)
+    with pytest.raises(RuntimeError, match="before dispatch"):
+        backend.action({"id": "fixture"}, "keys", {"keys": "cmd+w"})
     assert backend._process is None
 
 
@@ -89,12 +107,14 @@ def test_release_before_use_does_not_launch_helper(backend):
     assert backend._process is None
 
 
-def test_app_cli_finds_its_nested_signed_helper_without_compiling(tmp_path,monkeypatch):
-    app=tmp_path/"Reach.app"
-    executable=app/"Contents/Resources/runner/reach"
-    helper=app/"Contents/Helpers/Reach Control.app/Contents/MacOS/reach-macos-helper"
-    executable.parent.mkdir(parents=True);executable.touch()
-    helper.parent.mkdir(parents=True);helper.touch()
-    monkeypatch.delenv("REACH_MACOS_HELPER",raising=False)
-    monkeypatch.setattr(module.sys,"executable",str(executable))
-    assert module.MacOSBackend(tmp_path/"state")._helper_path()==helper
+def test_app_cli_finds_its_nested_signed_helper_without_compiling(tmp_path, monkeypatch):
+    app = tmp_path / "Reach.app"
+    executable = app / "Contents/Resources/runner/reach"
+    helper = app / "Contents/Helpers/Reach Control.app/Contents/MacOS/reach-macos-helper"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    helper.parent.mkdir(parents=True)
+    helper.touch()
+    monkeypatch.delenv("REACH_MACOS_HELPER", raising=False)
+    monkeypatch.setattr(module.sys, "executable", str(executable))
+    assert module.MacOSBackend(tmp_path / "state")._helper_path() == helper

@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import queue
 import subprocess
 import sys
 import threading
 import uuid
+from pathlib import Path
 
 
 class MacOSBackend:
@@ -40,7 +40,15 @@ class MacOSBackend:
         # environment. Find its own nested helper before considering a compiler.
         for parent in Path(sys.executable).resolve().parents:
             if parent.suffix == ".app":
-                nested = parent / "Contents" / "Helpers" / "Reach Control.app" / "Contents" / "MacOS" / "reach-macos-helper"
+                nested = (
+                    parent
+                    / "Contents"
+                    / "Helpers"
+                    / "Reach Control.app"
+                    / "Contents"
+                    / "MacOS"
+                    / "reach-macos-helper"
+                )
                 if nested.is_file():
                     return nested
         bundled = Path(__file__).parent / "bin" / "reach-macos-helper"
@@ -54,10 +62,15 @@ class MacOSBackend:
             try:
                 result = subprocess.run(
                     ["/usr/bin/xcrun", "swiftc", "-O", "-o", str(building), str(source)],
-                    capture_output=True, text=True, timeout=180,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
                 )
                 if result.returncode:
-                    raise RuntimeError("Cannot build Reach's native helper. Install Apple's command-line tools or use a packaged helper. " + result.stderr[-2000:])
+                    raise RuntimeError(
+                        "Cannot build Reach's native helper. Install Apple's command-line tools or use a packaged helper. "
+                        + result.stderr[-2000:]
+                    )
                 building.replace(cached)
             finally:
                 building.unlink(missing_ok=True)
@@ -81,11 +94,17 @@ class MacOSBackend:
                     self._process.terminate()
                     self._process.wait(timeout=3)
             if sys.platform != "darwin":
-                raise RuntimeError("The macOS backend must run on the target Mac, in its logged-in user session")
+                raise RuntimeError(
+                    "The macOS backend must run on the target Mac, in its logged-in user session"
+                )
             self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             self._process = subprocess.Popen(
-                [str(self._helper_path())], stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
+                [str(self._helper_path())],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
             )
             self._reader_closed = False
             process = self._process
@@ -108,7 +127,11 @@ class MacOSBackend:
                     self._reader_closed = True
                 waiters = [entry[0] for entry in self._pending.values() if entry[1] is process]
             for waiter in waiters:
-                waiter.put({"error": "Native helper disconnected; an in-flight mutation may have happened. Observe before retrying."})
+                waiter.put(
+                    {
+                        "error": "Native helper disconnected; an in-flight mutation may have happened. Observe before retrying."
+                    }
+                )
 
     def _request(self, method: str, *, target=None, action=None, params=None, timeout=45.0):
         if method == "release_inputs":
@@ -136,6 +159,7 @@ class MacOSBackend:
                 process.stdin.write(json.dumps(request, allow_nan=False) + "\n")
                 process.stdin.flush()
             import time
+
             deadline = time.monotonic() + timeout
             cancellation_sent = False
             while True:
@@ -145,9 +169,11 @@ class MacOSBackend:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     self._send_release()
-                    raise RuntimeError("Native helper timed out; delivery is uncertain. Observe before retrying.")
+                    raise RuntimeError(
+                        "Native helper timed out; delivery is uncertain. Observe before retrying."
+                    )
                 try:
-                    reply = waiter.get(timeout=min(.05, remaining))
+                    reply = waiter.get(timeout=min(0.05, remaining))
                 except queue.Empty:
                     continue
                 if reply.get("error"):

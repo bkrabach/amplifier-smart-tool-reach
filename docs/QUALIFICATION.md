@@ -9,12 +9,12 @@ own build identities and acceptance receipts; publication is tracked separately.
 | Environment | Observed results |
 | --- | --- |
 | Ubuntu 24.04, ARM64, two hosts | A fully bundled executable created private X11 desktops, typed into a real terminal, captured the correct offset window, and used native keyboard shortcuts to zoom Chromium to 200%. The browser showed its 200% indicator and independent DOM readback measured a 2× pixel ratio. A retained desktop and explicit Stop survived helper restart; scoped Resume restored control. Both helpers and test desktops were closed afterward. |
-| Windows, x64, installed package | Fourteen native checks passed: window discovery, UI Automation reads/writes/button invocation, Unicode typing, pointer input, scroll, drag release, cancellation, target identity, and native Edge keyboard zoom to 200%. A background UIA value write preserved the foreground Edge window. The clipboard mutation check was skipped to preserve existing rich clipboard content. |
+| Windows, x64, installed package | Sixteen native checks passed: window discovery, UI Automation reads/writes/button invocation, Unicode typing, pointer input, scroll, drag release, cancellation, target identity, and native Edge keyboard zoom to 200%. A background UIA value write preserved the foreground Edge window. The clipboard mutation check was skipped to preserve existing rich clipboard content. |
 | Windows, bundled executable | The no-argument application opened its dashboard, authenticated TLS pairing worked, bundled UIA/capture and native application mutation worked, and Stop survived helper restart. A WSL caller and a Linux caller reached the native Windows helper over an existing Tailscale route. |
-| macOS 27.2.1, ARM64, signed native helper | Thirteen checks passed using two dedicated windows: exact-window Accessibility operations, native keyboard/Unicode/pointer input, drag/scroll, screenshot scaling, stale target rejection, interrupted drag release and temporary activity yield. Real native keyboard shortcuts zoomed a dedicated Edge window to 200%, then restored 100%. Final application packaging/launch acceptance is separate from these helper results. |
+| macOS 27.2.1, ARM64, signed native helper | Fifteen checks passed using two dedicated windows: exact-window Accessibility operations, native keyboard/Unicode/pointer input, drag/scroll, screenshot scaling, stale target rejection, interrupted drag release and temporary activity yield. Real native keyboard shortcuts zoomed a dedicated Edge window to 200%, then restored 100%. Final application packaging/launch acceptance is separate from these helper results. |
 
-Linux has ten real-X11 regression cases, including held-input handling, independent
-private displays, retained session reconnect and stale session rejection. The
+Linux has twelve real-X11 regression cases, including held-input handling, independent
+private displays, retained session reconnect, stale session rejection, and window-manager startup readiness/failure cleanup. The
 packaged Linux workflow ran on both hosts with executable SHA-256
 `f1ebb43986bcab3fb72a57b576c0ea34d30bbe66faf9a236c68f4098411446e6`.
 This is the tested development executable, not a promise about a later download.
