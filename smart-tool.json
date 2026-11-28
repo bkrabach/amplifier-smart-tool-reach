@@ -1,0 +1,5 @@
+{
+  "manifest": "common/reach/SMART_TOOL.md",
+  "cli_argv": ["reach"],
+  "deterministic_smoke": ["manifest"]
+}

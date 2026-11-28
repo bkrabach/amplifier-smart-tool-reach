@@ -1,38 +1,98 @@
 # Reach
 
-Use browsers and desktops on this device, another device, or a private Linux
-desktop that Reach creates for the work.
+**Browsers and desktops, within reach.** A standalone Smart Tool for people,
+agents and scripts, locally or across devices.
 
-Reach is a planned **Amplifier Smart Tool**. Agents and scripts can use ordinary
-control tools directly. People and agents can also ask for an outcome in natural
-language, using Amplifier Agent and configurable decision models under the hood.
+[Project site](https://bkrabach.github.io/amplifier-smart-tool-reach/) ·
+[Downloads](https://github.com/bkrabach/amplifier-smart-tool-reach/releases) ·
+[Vision](docs/VISION.md) · [Contracts](contracts/README.md)
 
-**Design draft — November 28, 2026.** There is no implementation or installable
-release yet. Brian has selected the product direction and requested these drafts;
-the vision and contracts await his review and alignment before implementation.
+Reach combines ordinary browser/native control, optional natural-language tasks,
+and independently callable model decisions. Windows, macOS and Linux backends
+share one library. Linux can create a private desktop without a physical monitor.
 
-## Read the proposal
+## Install
 
-Start with the [vision](docs/VISION.md), then the [contracts and review guide](contracts/README.md).
-The contracts cover connections, direct control, sharing a device, intelligence,
-platforms, and verification. Each promise has one home.
+Download the package for your platform from this repository's **GitHub Releases**.
+The helper includes its Python dependencies. Open the application or run the
+extracted `reach` executable to open its dashboard. Follow native capture/input
+permission prompts. Pair another caller with the temporary code and device
+fingerprint shown by the helper.
 
-The proposed first release includes:
+From source:
 
-- Local and remote use on Windows, macOS, and Ubuntu/Linux, including headless Linux.
-- Existing signed-in desktops and browsers, separate browser environments, and
-  Reach-created private Linux desktops.
-- Callers running on a device, in WSL, or inside containers, with an explicit choice
-  of the host or remote target to control.
-- Existing LAN, Tailscale, and other user-configured connections, with simple pairing.
-- Background work where supported, automatic yielding and idle continuation for
-  conflicting work, and an explicit Stop that stays stopped until deliberately resumed.
-- Downloadable device helpers and direct library/CLI operations that need no model.
-- Optional natural-language tasks and reusable decision functions with configurable
-  providers and models.
+```sh
+git clone https://github.com/bkrabach/amplifier-smart-tool-reach.git
+cd amplifier-smart-tool-reach
+uv sync --frozen
+uv run reach serve --open --remote
+```
 
-The design follows [Amplifier Converge](https://github.com/microsoft/amplifier-converge):
-agree on the experience and dependable promises, leave routine construction choices
-flexible, and check real outcomes. See the [research](docs/research/coexistence-and-headless.md)
-for sources behind the coexistence, headless, and distribution choices. Research
-findings and draft promises are not evidence of working Reach capabilities.
+Optional components:
+
+```sh
+reach setup browser        # separate Chromium browser
+reach setup linux-desktop  # X11 private desktop prerequisites on Ubuntu
+```
+
+A signed-in desktop is needed for existing native apps. Private Linux sessions
+can run headlessly. Unattended unlock is outside the initial release.
+
+## Use ordinary tools
+
+```python
+from reach import Reach
+
+r = Reach()  # local helper or saved default connection
+opened = r.call("browser.open", {"url": "https://example.com", "headless": True})
+target = opened["result"]["target"]
+page = r.call("browser.observe", {"target": target})
+r.call("browser.close", {"target": target})
+```
+
+Direct operations need no model. Run `reach --help`, `reach methods`, and
+`reach call --help` for the installed interface. Call the library when composing
+scripts. A mutation receipt distinguishes delivery from the application's effect;
+observe the result before claiming success or retrying uncertain work.
+
+## Add intelligence
+
+`Reach.perform()` uses Amplifier Agent with your configured provider/model.
+`Reach.decide()` exposes typed predicates, choices and scores independently of a
+full task. Models can differ by purpose. Explicit model selection is honored;
+unsupported combinations and unknown costs are reported.
+
+```python
+result = await r.perform(
+    "Read the page and report its title", target,
+    config={"provider": "openai", "model": "YOUR_MODEL"},
+)
+```
+
+## Agent integration
+
+The stdio MCP adapter uses the same paired connection:
+
+```json
+{"mcpServers":{"reach":{"command":"reach","args":["mcp"]}}}
+```
+
+It exposes control methods, discovery, Stop and scoped Resume. The optional
+[agent skill](skills/reach/SKILL.md) introduces the installed help. Tool discovery
+and a successful call from the intended agent complete setup.
+
+Human activity yields conflicting work automatically; unrelated work continues.
+An explicit Stop persists until deliberately resumed. Any connected caller can
+manage the selected work without the original creator's permission.
+
+## Read the docs
+
+- [Vision and contracts](contracts/README.md)
+- [macOS backend and setup](platforms/macos/README.md)
+- [Common library](common/README.md)
+- [Contributing](CONTRIBUTING.md) and [agent contributor guidance](AGENTS.md)
+
+Code is split into `common/` and `platforms/{macos,windows,linux}/`, with matching
+tests. These remain one product and repository; shared behavior is implemented
+once. MIT licensed. Release notes distinguish actual installed qualification
+from planned or unsupported combinations.

@@ -1,0 +1,129 @@
+"""Public method descriptions, shared by help and agent adapters."""
+
+from pathlib import Path
+
+import yaml
+
+METHODS = {
+    "system.info": ("Installed version and device identity", {}),
+    "system.connection": ("Pairing route and public TLS fingerprint", {}),
+    "system.capabilities": ("Actual native and browser capabilities", {}),
+    "desktop.targets": ("List desktops and native windows", {}),
+    "desktop.observe": (
+        "Capture the selected native target",
+        {"target": "target object or ID", "screenshot": "boolean, default true"},
+    ),
+    "desktop.action": (
+        "Operate the selected native window",
+        {
+            "target": "target object or ID",
+            "action": "key, type, click, scroll, drag, focus, open, close or platform UI action",
+            "params": "action arguments",
+            "wait_seconds": "idle wait, default 10",
+        },
+    ),
+    "browser.targets": ("List connected browser pages", {}),
+    "browser.open": (
+        "Open a separate browser and page",
+        {"url": "URL, default about:blank", "headless": "boolean, default true"},
+    ),
+    "browser.connect": (
+        "Attach to an existing browser's enabled CDP endpoint",
+        {"endpoint": "CDP HTTP/WebSocket URL"},
+    ),
+    "browser.observe": (
+        "Read structured page state and optional screenshot",
+        {"target": "page target", "screenshot": "boolean, default true"},
+    ),
+    "browser.action": (
+        "Run a browser operation",
+        {
+            "target": "page target",
+            "action": "navigate, query, evaluate, click, type, keys, scroll and other advertised actions",
+            "params": "action arguments",
+        },
+    ),
+    "browser.close": ("Close an owned page or disconnect a borrowed page", {"target": "page target"}),
+    "environment.create": (
+        "Create or reconnect to a private Linux desktop",
+        {
+            "name": "stable desktop name",
+            "width": "pixels, default 1440",
+            "height": "pixels, default 900",
+            "retained": "boolean, default true",
+        },
+    ),
+    "environment.list": ("List private Linux desktops and their process state", {}),
+    "environment.close": ("Close a selected private desktop and its apps", {"name": "desktop name"}),
+    "control.status": ("Read durable Stop state", {"scope": "device, target ID or task:ID"}),
+    "control.stop": ("Stop a selected scope durably", {"scope": "default device"}),
+    "control.resume": (
+        "Deliberately clear a particular Stop generation",
+        {"scope": "default device", "generation": "generation from control.status"},
+    ),
+    "control.activity": ("Mark human viewer interaction so automation yields", {"scope": "target ID"}),
+    "operations.get": (
+        "Inspect a request before retrying uncertain work",
+        {"request_id": "original request ID"},
+    ),
+    "files.read": ("Read a task file as base64 (up to 64 MiB)", {"path": "path on target device"}),
+    "files.write": ("Write a task file on the target", {"path": "path", "base64": "file content"}),
+    "files.list": ("List a target directory", {"path": "directory"}),
+    "process.run": (
+        "Run an ordinary executable on the target",
+        {
+            "argv": "array of program and arguments; no shell expansion",
+            "cwd": "optional directory",
+            "timeout": "seconds, default 60",
+        },
+    ),
+    "links.list": ("List linked callers without secrets", {}),
+    "links.revoke": ("Revoke a caller including existing connections", {"link_id": "ID from links.list"}),
+}
+
+
+def manifest():
+    raw = (Path(__file__).parent / "SMART_TOOL.md").read_text()
+    _, frontmatter, body = raw.split("---", 2)
+    return {**yaml.safe_load(frontmatter), "body": body.strip()}
+
+
+def methods():
+    return [
+        {"method": name, "description": desc, "arguments": arguments, "model_backed": False}
+        for name, (desc, arguments) in METHODS.items()
+    ]
+
+
+def skill(capability=None):
+    data = manifest()
+    body = data["body"]
+    if capability:
+        body = f"# reach {capability}\n\n" + CAPABILITIES[capability]
+    return (
+        f'<skill_content name="reach{("-" + capability) if capability else ""}">\n'
+        f"Skill directory: {Path(__file__).parent}\n"
+        "Repository: https://github.com/bkrabach/amplifier-smart-tool-reach\n"
+        f"Version: {data['version']}\n\n{body}\n\n"
+        "Each capability has its own skill: reach <capability> --help.\n"
+        + "\n".join(
+            f"- {name} [{'model-backed' if name in {'perform', 'decide'} else 'deterministic'}] — {desc.splitlines()[0]}"
+            for name, desc in CAPABILITIES.items()
+        )
+        + "\n</skill_content>"
+    )
+
+
+CAPABILITIES = {
+    "manifest": "Print installed Smart Tool metadata as JSON. No arguments. Example: reach manifest.",
+    "methods": "Print ordinary methods, arguments and descriptions as JSON. No arguments. Example: reach methods.",
+    "serve": "Start the persistent device helper. --host defaults to 127.0.0.1; --port to 7331. --tls is required for a remote listening address. --open opens the local dashboard. Example: reach serve --open. Prints connection and temporary pairing details, then runs until interrupted.",
+    "pair": "Link this caller to a helper. Positional URL; --code required; --fingerprint is the device SHA256 fingerprint for self-signed TLS; --name labels this caller; --device names the saved connection, default default. Example: reach pair https://device:7331 --code 12345678 --fingerprint SHA256. Saves credentials in private per-user state, returns device identity without the token.",
+    "call": "Call any ordinary method. Positional METHOD; --params is a JSON object (default {}); --request-id optionally reuses a known request ID. Example: reach call desktop.targets. Results are JSON; mutation responses contain request_id, device_id and result. Failures exit nonzero. Read reach methods for every method's argument names.",
+    "stop": "Durably stop automation in --scope (default device). Example: reach stop --scope TARGET_ID. Returns stopped state and generation.",
+    "resume": "Deliberately resume --scope (default device) using its current Stop generation. Example: reach resume --scope TARGET_ID. Only use for an explicit Resume; ordinary activity clears automatically.",
+    "perform": 'Use Amplifier Agent to perform an instruction. Positional INSTRUCTION; --target required JSON target; --context optional JSON data; --config optional JSON provider/model configuration. Example: reach perform \'Read this page title\' --target \'{...}\' --config \'{"provider":"openai","model":"YOUR_MODEL"}\'. Returns task outcome, calls and available usage. Missing model configuration fails clearly.',
+    "decide": 'Ask a typed model decision. Positional REQUEST is JSON; --config optional provider/model JSON. Example: reach decide \'{"kind":"choice","question":"Which label means save?","options":["Save","Cancel"]}\'. Returns validated answer or explicit failure/inconclusive result.',
+    "setup": "Install optional runtime prerequisites. Positional COMPONENT is browser or linux-desktop. Example: reach setup browser. Browser uses its bundled Playwright driver to download Chromium. Linux desktop invokes the supported system package manager; it installs only documented graphical prerequisites. Returns process status.",
+    "mcp": 'Expose ordinary tools and scoped Stop/Resume over MCP stdio. No arguments. Example agent configuration: {"command":"reach","args":["mcp"]}. Reads the saved default connection; stdout is reserved for protocol messages.',
+}

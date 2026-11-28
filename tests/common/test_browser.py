@@ -1,0 +1,161 @@
+import base64
+import asyncio
+import threading
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+
+from reach.browser import BrowserError, BrowserManager
+
+
+@pytest_asyncio.fixture
+async def browser(tmp_path):
+    manager = BrowserManager(tmp_path)
+    try:
+        yield manager
+    finally:
+        await manager.close()
+
+
+async def page(browser, html):
+    result = await browser.open()
+    target = result["target"]
+    await browser.action(target, "eval", {"expression": "html => document.body.innerHTML=html", "arg": html})
+    return target
+
+
+@pytest.mark.asyncio
+async def test_observation_and_input_are_bound_to_selected_page(browser):
+    first = await page(browser, '<label>Name<input id="name"></label><button onclick="document.title=\'clicked\'">Save</button>')
+    second = await page(browser, '<input id="name" value="other page">')
+    observed = await browser.observe(first)
+    assert observed["screenshot"]["width"] == 1280
+    assert base64.b64decode(observed["screenshot"]["base64"]).startswith(b"\x89PNG")
+    ref = next(e["ref"] for e in observed["elements"] if e["tag"] == "input")
+    await browser.action(first, "type", {"ref": ref, "text": "Reach"})
+    await browser.action(first, "keys", {"selector": "#name", "keys": "End"})
+    await browser.action(first, "type", {"selector": "#name", "text": "!", "append": True})
+    await browser.action(first, "click", {"selector": "button"})
+    assert (await browser.observe(first, screenshot=False))["title"] == "clicked"
+    assert (await browser.action(first, "eval", {"expression": "document.querySelector('#name').value"}))["result"] == "Reach!"
+    assert (await browser.action(second, "eval", {"expression": "document.querySelector('#name').value"}))["result"] == "other page"
+
+
+@pytest.mark.asyncio
+async def test_stale_refs_and_native_routes_are_not_retargeted(browser):
+    target = await page(browser, '<button>Old</button>')
+    ref = (await browser.observe(target, screenshot=False))["elements"][0]["ref"]
+    await browser.action(target, "navigate", {"url": "about:blank#new-document"})
+    with pytest.raises(BrowserError, match="earlier observation"):
+        await browser.action(target, "click", {"ref": ref})
+    with pytest.raises(BrowserError) as error:
+        await browser.action(target, "keys", {"keys": "Control++", "route": "native"})
+    assert error.value.code == "unsupported_route"
+    await browser.close(target)
+    with pytest.raises(BrowserError) as error:
+        await browser.observe(target)
+    assert error.value.code == "target_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_frames_and_ambiguous_selector(browser):
+    target = await page(browser, '<button>A</button><button>B</button><iframe srcdoc="<input id=child>"></iframe>')
+    with pytest.raises(BrowserError) as error:
+        await browser.action(target, "click", {"selector": "button"})
+    assert error.value.code == "ambiguous_element"
+    frames = (await browser.action(target, "frames", {}))["result"]
+    child = next(f for f in frames if not f["main"])
+    await browser.action(target, "type", {"selector": "#child", "frame_id": child["id"], "text": "inside"})
+    result = await browser.action(target, "eval", {"frame_id": child["id"], "expression": "document.querySelector('input').value"})
+    assert result["result"] == "inside"
+
+
+@pytest.mark.asyncio
+async def test_upload_download_and_tabs(browser, tmp_path):
+    target = await page(browser, '<input type=file id=file><a download="hello.txt" href="data:text/plain,hello">download</a>')
+    upload = tmp_path / "input.txt"
+    upload.write_text("upload me")
+    await browser.action(target, "upload", {"selector": "#file", "paths": [str(upload)]})
+    assert (await browser.action(target, "eval", {"expression": "document.querySelector('input').files[0].name"}))["result"] == "input.txt"
+    await browser.action(target, "click", {"selector": "a"})
+    downloads = (await browser.action(target, "downloads", {}))["result"]
+    assert len(downloads) == 1
+    dest = tmp_path / "received.txt"
+    await browser.action(target, "save_download", {"download_id": downloads[0]["id"], "path": str(dest)})
+    assert dest.read_text() == "hello"
+    new_target = (await browser.action(target, "new_tab", {}))["result"]
+    assert new_target["browser_id"] == target["browser_id"]
+    assert len((await browser.action(target, "tabs", {}))["result"]) == 2
+    await browser.close(new_target)
+    assert len((await browser.action(target, "tabs", {}))["result"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_browser_state_roundtrip_and_console(browser):
+    target = await browser.open()
+    target = target["target"]
+    await browser.action(target, "set_cookies", {"cookies": [{"name": "test", "value": "value", "domain": "example.test", "path": "/"}]})
+    assert (await browser.action(target, "cookies", {}))["result"][0]["value"] == "value"
+    assert (await browser.action(target, "storage_state", {}))["result"]["cookies"]
+    await browser.action(target, "eval", {"expression": "console.log('reach-ready')"})
+    assert (await browser.action(target, "console", {}))["result"][-1]["text"] == "reach-ready"
+    await browser.action(target, "clear_cookies", {})
+    assert not (await browser.action(target, "cookies", {}))["result"]
+
+
+def test_capabilities_do_not_require_model_configuration(tmp_path):
+    caps = BrowserManager(tmp_path).capabilities()
+    assert caps["available"]
+    assert caps["native_keyboard"] is False
+    assert "eval" in caps["actions"]
+
+
+@pytest.mark.asyncio
+async def test_trusted_external_input_yields_only_affected_page(browser):
+    target = await page(browser, '<input><button onclick="document.title=\'saved\'">Save</button>')
+    other = await page(browser, '<button>Other</button>')
+    external = browser._resolve(target).page
+    # A second actor's protocol events are trusted DOM events, unlike dispatchEvent.
+    await external.locator("input").click()
+    await external.keyboard.type("person typing")
+    with pytest.raises(BrowserError) as error:
+        await browser.action(target, "click", {"selector": "button", "wait_seconds": 0})
+    assert error.value.code == "user_active"
+    await browser.action(other, "click", {"selector": "button", "wait_seconds": 0})
+    await browser.action(target, "click", {"selector": "button", "wait_seconds": 2})
+    assert (await browser.observe(target, screenshot=False))["title"] == "saved"
+    # Reach's own input is excluded and does not create a new human pause.
+    await browser.action(target, "type", {"selector": "input", "text": "agent", "wait_seconds": 0})
+
+
+@pytest.mark.asyncio
+async def test_stop_during_idle_wait_prevents_delayed_dispatch(browser):
+    target = await page(browser, '<input><button onclick="document.title=\'clicked\'">Go</button>')
+    event = threading.Event()
+    browser.set_cancel_event(event)
+    await browser._resolve(target).page.locator("input").click()
+    pending = asyncio.create_task(browser.action(target, "click", {"selector": "button", "wait_seconds": 3}))
+    await asyncio.sleep(0.05)
+    event.set()
+    with pytest.raises(BrowserError) as error:
+        await pending
+    assert error.value.code == "cancelled"
+    assert await browser._resolve(target).page.title() != "clicked"
+
+
+@pytest.mark.asyncio
+async def test_scoped_stop_leaves_an_independent_page_available(browser):
+    first = await page(browser, '<button>First</button>')
+    second = await page(browser, '<button>Second</button>')
+
+    def stopped(target):
+        if target["id"] == first["id"]:
+            raise BrowserError("stopped", "Selected page stopped")
+
+    browser.set_stop_checker(stopped)
+    with pytest.raises(BrowserError) as error:
+        await browser.action(first, "click", {"selector": "button"})
+    assert error.value.code == "stopped"
+    await browser.action(second, "click", {"selector": "button"})
+    assert (await browser.observe(first, screenshot=False))["text"] == "First"

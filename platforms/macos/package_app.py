@@ -1,0 +1,99 @@
+"""Package a prepared PyInstaller onedir runner as a signed, notarized Reach.app.
+
+Run on the signing Mac. --identity and --notary-profile select existing Keychain
+entries; this script never imports or exports private credentials.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+
+MACHO={b'\xfe\xed\xfa\xce',b'\xce\xfa\xed\xfe',b'\xfe\xed\xfa\xcf',b'\xcf\xfa\xed\xfe',b'\xca\xfe\xba\xbe',b'\xbe\xba\xfe\xca',b'\xca\xfe\xba\xbf',b'\xbf\xba\xfe\xca'}
+
+
+def command(*args):
+    subprocess.run([str(arg) for arg in args],check=True)
+
+
+def package(args):
+    if sys.platform!="darwin":raise RuntimeError("Package Reach.app on macOS")
+    if not (args.runner/"reach").is_file():raise ValueError("--runner must be a PyInstaller onedir folder containing reach")
+    if not (args.helper/"Contents/MacOS/reach-macos-helper").is_file():raise ValueError("--helper must be a built Reach Control.app")
+    expected_arches={"arm64","x86_64"} if args.arch=="universal" else {args.arch}
+    actual_arches=set(subprocess.check_output(["/usr/bin/lipo","-archs",str(args.runner/"reach")],text=True).split())
+    if not expected_arches.issubset(actual_arches):raise ValueError("Runner architecture does not match the requested archive label")
+    app=args.output/"Reach.app"
+    if app.exists():raise ValueError("Output Reach.app already exists; select a fresh staging directory")
+    contents=app/"Contents";resources=contents/"Resources";native=contents/"MacOS"
+    native.mkdir(parents=True);resources.mkdir()
+    shutil.copytree(args.runner,resources/"runner",symlinks=True)
+    shutil.copytree(args.helper,contents/"Helpers/Reach Control.app",symlinks=True)
+    (contents/"Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier":"com.bkrabach.reach", "CFBundleName":"Reach",
+        "CFBundleDisplayName":"Reach", "CFBundleExecutable":"Reach",
+        "CFBundlePackageType":"APPL", "CFBundleShortVersionString":args.version,
+        "CFBundleVersion":args.version, "LSUIElement":True,
+        "LSMinimumSystemVersion":"13.0", "NSHighResolutionCapable":True,
+        "ReachSourceRevision":args.source_revision,
+    }))
+    source=Path(__file__).with_name("ReachLauncher.swift")
+    launcher_parts=[]
+    for arch in sorted(expected_arches):
+        piece=args.output/f"Reach-{arch}"
+        command("/usr/bin/xcrun","swiftc","-O",source,"-target",f"{arch}-apple-macos13.0","-o",piece)
+        launcher_parts.append(piece)
+    command("/usr/bin/lipo","-create",*launcher_parts,"-output",native/"Reach")
+    for piece in launcher_parts:piece.unlink()
+    # Preserve the nested helper bundle identity when moving it inside Reach.app.
+    # Sign executable dependencies inside-out, then their containing bundles.
+    entitlements=args.output/"runtime-entitlements.plist"
+    entitlements.write_bytes(plistlib.dumps({"com.apple.security.cs.allow-jit":True}))
+    if args.identity:
+        binaries=[]
+        for path in app.rglob("*"):
+            if path.is_symlink() or not path.is_file():continue
+            with path.open("rb") as stream:magic=stream.read(4)
+            if magic in MACHO:binaries.append(path)
+        for path in sorted(binaries,key=lambda p:len(p.parts),reverse=True):
+            command("/usr/bin/codesign","--force","--sign",args.identity,"--options","runtime","--timestamp","--entitlements",entitlements,path)
+        bundles=[p for p in app.rglob("*") if p.is_dir() and not p.is_symlink() and p.suffix in {".app",".framework",".xpc",".bundle"}]
+        for path in sorted(bundles,key=lambda p:len(p.parts),reverse=True)+[app]:
+            command("/usr/bin/codesign","--force","--sign",args.identity,"--options","runtime","--timestamp","--entitlements",entitlements,path)
+        command("/usr/bin/codesign","--verify","--deep","--strict",app)
+    manifest={"version":args.version,"source_revision":args.source_revision,"top_level_bundle":"com.bkrabach.reach","helper_bundle":"com.bkrabach.reach.control","signed":bool(args.identity),"notarized":False}
+    archive=args.output/f"reach-{args.version}-macos-{args.arch}.zip"
+    command("/usr/bin/ditto","-c","-k","--keepParent",app,archive)
+    if args.notary_profile:
+        result=subprocess.run(["/usr/bin/xcrun","notarytool","submit",str(archive),"--keychain-profile",args.notary_profile,"--wait","--timeout","20m","--output-format","json"],capture_output=True,text=True,check=True)
+        receipt=json.loads(result.stdout)
+        if receipt.get("status")!="Accepted":raise RuntimeError("Apple did not accept this Reach app")
+        (args.output/"notarization.json").write_text(json.dumps(receipt,indent=2)+"\n")
+        command("/usr/bin/xcrun","stapler","staple",app)
+        command("/usr/bin/xcrun","stapler","validate",app)
+        command("/usr/sbin/spctl","--assess","--type","execute",app)
+        command("/usr/bin/ditto","-c","-k","--keepParent",app,archive)
+        manifest["notarized"]=True
+    manifest.update(archive=archive.name,sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),bytes=archive.stat().st_size)
+    (args.output/"package.json").write_text(json.dumps(manifest,indent=2)+"\n")
+    print(json.dumps(manifest))
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runner",type=Path,required=True)
+    parser.add_argument("--helper",type=Path,required=True)
+    parser.add_argument("--output",type=Path,required=True)
+    parser.add_argument("--version",default="0.1.0")
+    parser.add_argument("--arch",choices=["arm64","x86_64","universal"],default="arm64")
+    parser.add_argument("--source-revision",required=True)
+    parser.add_argument("--identity")
+    parser.add_argument("--notary-profile")
+    args=parser.parse_args()
+    if args.notary_profile and not args.identity:parser.error("--notary-profile requires --identity")
+    package(args)

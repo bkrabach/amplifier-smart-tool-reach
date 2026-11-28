@@ -1,0 +1,49 @@
+# Native Windows adapter
+
+`reach_windows.WindowsBackend` runs in native Windows Python in the signed-in
+interactive session. WSL is not required. A WSL or remote caller connects to the
+companion in that Windows session; it must not assume its own SSH/service session
+has an interactive desktop.
+
+The adapter uses Win32 through `ctypes` for window discovery, physical-pixel window
+captures, keyboard/mouse input and clipboard text. Native input binds the window
+handle to its process identity. It activates that window when needed and checks
+the binding/foreground before each event. Occluded pointer positions and disabled
+windows with a modal dialog fail explicitly; input never falls through to whichever
+window happens to have focus.
+
+Windows UI Automation provides bounded observations and semantic actions. A small
+`.NET` helper uses the system accessibility assemblies directly. It is independent
+of PowerShell execution policy. To prebuild it on Windows before packaging:
+
+```console
+python -m reach_windows.build_helpers
+```
+
+Bundle the resulting `reach_windows/uia.exe` alongside the package. Source installs
+can build a source-hashed cached helper with Windows' installed .NET compiler;
+when that compiler is absent they need the prebuilt artifact. No third-party
+Python library or model is required by this adapter itself.
+
+Native keyboard/mouse actions require shared foreground input. UIA `set_value`
+can work in the background when the application supports ValuePattern. Other UIA
+actions conservatively report desktop scope because they may change focus or open
+windows. `activity()` reports desktop idle and `target_idle_seconds` from native
+hooks; the engine chooses the relevant scope. Events marked by Reach are excluded
+from its own activity clock. External injected events count as activity too.
+
+`set_cancel_event()` makes native sequences and UIA helper waits cancellable.
+`release_inputs()` releases Reach's held keys/buttons. Durable Stop/Resume,
+automatic waiting and retry after re-observation are common-engine behavior.
+Calling the raw adapter does not itself create a durable Stop store.
+
+Window capture uses PrintWindow and includes physical bounds, pixel dimensions
+and origin. Some applications do not render through that API; a successful bitmap
+return is not proof of meaningful application content. Secure/elevated desktops
+may reject native input. These limits are reported rather than replaced with an
+unrelated full-desktop input or screenshot.
+
+Native acceptance is in `tests/windows/native_smoke.py`. It launches dedicated
+WinForms and Guest Edge fixtures, checks actual UI effects and real keyboard zoom,
+then closes only its own windows/processes. Its evidence belongs outside the
+public repository. Ordinary portable unit tests do not launch desktop fixtures.

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Reach is an Amplifier Smart Tool for using browsers and desktops on local devices, remote devices, and private Linux desktops. Direct tools first, intelligence when you want it.">
+  <meta name="theme-color" content="#213e36">
+  <title>Reach — your agent, any device</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23213e36'/%3E%3Cpath d='M18 46V18h13c15 0 15 18 0 18H18m14 0 13 10' fill='none' stroke='%23f4f2ea' stroke-width='6' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header wrap">
+    <a href="#" class="wordmark" aria-label="Reach home"><span class="brand-mark" aria-hidden="true">↗</span> reach<span class="brand-dot">.</span></a>
+    <nav aria-label="Main navigation">
+      <a href="#possibilities">Explore</a>
+      <a href="#developers">For builders</a>
+      <a href="https://github.com/bkrabach/amplifier-smart-tool-reach">GitHub <span aria-hidden="true">↗</span></a>
+      <a href="#get-reach" class="nav-cta">Get Reach</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="small-line" aria-hidden="true"></span> An Amplifier Smart Tool</p>
+        <h1 id="hero-title">Your agent.<br><em>Any device.</em></h1>
+        <p class="hero-description">Use browsers and desktops here, across the room, or on another machine. Call the tools directly, or ask Reach to get something done.</p>
+        <div class="hero-actions">
+          <a class="button primary" href="#get-reach">Meet your devices <span aria-hidden="true">↗</span></a>
+          <a class="text-link" href="#developers">See the code <span aria-hidden="true">↓</span></a>
+        </div>
+        <p class="preview-note">Early preview. Open source. <a href="https://github.com/bkrabach/amplifier-smart-tool-reach/releases">See available builds and tested platforms.</a></p>
+      </div>
+      <div class="control-illustration" aria-label="Illustration: an agent connects through Reach to a browser, a remote desktop, or a private Linux desktop">
+        <div class="illustration-top"><span class="live-dot" aria-hidden="true"></span> ONE INTERFACE. YOUR CHOICE OF TARGET.</div>
+        <div class="agent-node"><span class="node-symbol" aria-hidden="true">&gt;_</span><div><strong>Your agent or script</strong><small>Local · remote · container</small></div></div>
+        <div class="connector vertical" aria-hidden="true"></div>
+        <div class="reach-node"><span aria-hidden="true">↗</span> reach<span class="node-label">observe → act → verify</span></div>
+        <div class="branch-lines" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="device-grid">
+          <div class="device"><div class="mini-window browser-window"><span></span><span></span><span></span><div class="window-content"><i></i><i></i><b></b></div></div><strong>Browser</strong><small>Tabs &amp; pages</small></div>
+          <div class="device"><div class="mini-window desktop-window"><div class="desktop-box"></div><div class="desktop-dock"></div></div><strong>Desktop</strong><small>Apps &amp; windows</small></div>
+          <div class="device"><div class="mini-window private-window"><span aria-hidden="true">&gt;_</span><div class="private-bars"><i></i><i></i><i></i></div></div><strong>Private space</strong><small>Headless Linux</small></div>
+        </div>
+        <div class="illustration-bottom"><span aria-hidden="true">⌘</span> Windows, macOS &amp; Linux targets<span class="illustration-caption">Conceptual view</span></div>
+      </div>
+    </section>
+
+    <section class="principle-strip" aria-label="Reach principles">
+      <div class="wrap strip-inner"><span>Direct tools first.</span><span>Intelligence when useful.</span><span>Your work keeps moving.</span></div>
+    </section>
+
+    <section id="possibilities" class="section wrap" aria-labelledby="possibilities-title">
+      <div class="section-heading"><p class="eyebrow">A longer reach</p><h2 id="possibilities-title">Work where the work is.</h2><p>The same tools connect to different places. Choose the session that fits the task.</p></div>
+      <div class="feature-grid">
+        <article class="feature"><span class="feature-number">01 / HERE</span><h3>Use what’s already open.</h3><p>Work with an existing browser or desktop. Read the page, inspect controls, capture a screenshot, and interact with the selected target.</p><div class="feature-tag">Your apps. Your context.</div></article>
+        <article class="feature"><span class="feature-number">02 / THERE</span><h3>Connect another device.</h3><p>Run the companion on the target and pair it with your caller. Use your LAN, Tailscale, or another connection you already have.</p><div class="feature-tag">No Reach cloud account required.</div></article>
+        <article class="feature"><span class="feature-number">03 / SOMEWHERE NEW</span><h3>Give the task its own space.</h3><p>Start a headless browser or a private Linux desktop with its own display. Open the viewer when you want to see what’s happening.</p><div class="feature-tag">Useful from containers, too.</div></article>
+      </div>
+    </section>
+
+    <section class="coexist-section" aria-labelledby="coexist-title">
+      <div class="wrap coexist-layout">
+        <div><p class="eyebrow">Room for both of you</p><h2 id="coexist-title">Keep using<br>your computer.</h2><p>Reach favors background operations and separate sessions. When an action needs the same input you’re using, it yields and tries again after idle.</p></div>
+        <div class="coexist-steps">
+          <div><span class="state-indicator working" aria-hidden="true"></span><strong>Independent work continues</strong><p>A separate browser or private desktop doesn’t need your pointer.</p></div>
+          <div><span class="state-indicator waiting" aria-hidden="true"></span><strong>Shared input makes room</strong><p>Contention is temporary. Available paths vary by app and operating system.</p></div>
+          <div><span class="state-indicator stopped" aria-hidden="true"></span><strong>Stop means stopped</strong><p>An explicit Stop stays in place until you deliberately resume that scope.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="developers" class="section wrap developer-section" aria-labelledby="developer-title">
+      <div class="section-heading"><p class="eyebrow">Ordinary tools. Optional intelligence.</p><h2 id="developer-title">Bring your own way of thinking.</h2><p>Your agent can use the library or CLI directly. Reach’s natural-language tasks use Amplifier Agent, with configurable providers and models.</p></div>
+      <div class="code-layout">
+        <div class="code-panel">
+          <div class="code-toolbar"><div class="code-tabs" role="tablist" aria-label="Code examples"><button id="tab-python" role="tab" aria-selected="true" aria-controls="example-python" data-example="python">Python</button><button id="tab-cli" role="tab" aria-selected="false" aria-controls="example-cli" tabindex="-1" data-example="cli">CLI</button><button id="tab-agent" role="tab" aria-selected="false" aria-controls="example-agent" tabindex="-1" data-example="agent">Ask Reach</button></div><button class="copy-button" type="button" aria-label="Copy current code example">Copy</button></div>
+          <pre id="example-python" role="tabpanel" aria-labelledby="tab-python"><code>from reach import Reach
+
+device = Reach()
+opened = device.call("browser.open", {
+    "url": "https://example.com",
+    "headless": True,
+})
+target = opened["result"]["target"]
+
+page = device.call("browser.observe", {
+    "target": target,
+    "screenshot": False,
+})
+print(page["text"])</code></pre>
+          <pre id="example-cli" role="tabpanel" aria-labelledby="tab-cli" hidden><code># Start the companion and setup screen
+reach serve --open --remote
+
+# Inspect capabilities and available targets
+reach call system.capabilities
+reach call browser.targets
+
+# Create an independent browser
+reach call browser.open --params \
+  '{"headless":true,"url":"https://example.com"}'
+
+# Discover the full ordinary API
+reach methods</code></pre>
+          <pre id="example-agent" role="tabpanel" aria-labelledby="tab-agent" hidden><code>import asyncio
+from reach import Reach
+
+async def main():
+    device = Reach()
+    target = device.call("browser.targets")[0]
+    result = await device.perform(
+        "Summarize the page that is open.",
+        target,
+        config={"provider": "openai",
+                "model": "gpt-6.2-sol"},
+    )
+    print(result["report"])
+
+asyncio.run(main())</code></pre>
+          <div class="code-footnote">Examples assume a running, linked companion. Model-backed calls also need provider configuration.</div>
+        </div>
+        <div class="developer-notes">
+          <div><span class="note-icon" aria-hidden="true">{ }</span><h3>Control without a model</h3><p>Observe, navigate, click, type, evaluate scripts, transfer files and check state through ordinary operations.</p></div>
+          <div><span class="note-icon" aria-hidden="true">✳</span><h3>Ask for an outcome</h3><p>The internal Agent uses those same tools. You choose the model and limits; results include the actions and available usage.</p></div>
+          <div><span class="note-icon" aria-hidden="true">✓</span><h3>Make a narrow decision</h3><p>Call typed predicates, choices and scores independently. Configure a decision purpose separately from the main task model.</p></div>
+          <a class="text-link" href="https://github.com/bkrabach/amplifier-smart-tool-reach#read-the-docs">Read the documentation <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+    </section>
+
+    <section id="get-reach" class="download-section" aria-labelledby="download-title">
+      <div class="wrap">
+        <div class="section-heading"><p class="eyebrow">Start close. Go further.</p><h2 id="download-title">Put Reach on your device.</h2><p>Download a companion, open its setup screen, and connect your caller. Packaged builds include their Python runtime and dependencies.</p></div>
+        <div class="download-grid">
+          <article><h3>macOS</h3><p>Open the companion and follow the Screen Recording and Accessibility setup.</p><a class="button outline" href="https://github.com/bkrabach/amplifier-smart-tool-reach/releases/latest">macOS builds <span aria-hidden="true">↗</span></a><small>Architecture and signing status are listed per release.</small></article>
+          <article><h3>Windows</h3><p>A native companion for your desktop. WSL is optional, not a requirement.</p><a class="button outline" href="https://github.com/bkrabach/amplifier-smart-tool-reach/releases/latest">Windows builds <span aria-hidden="true">↗</span></a><small>Device policy may affect running a downloaded app.</small></article>
+          <article><h3>Linux</h3><p>Use an existing desktop, a headless browser, or a private desktop prepared by Reach.</p><a class="button outline" href="https://github.com/bkrabach/amplifier-smart-tool-reach/releases/latest">Linux builds <span aria-hidden="true">↗</span></a><small>Ubuntu is the initial native desktop target.</small></article>
+        </div>
+        <div class="setup-note"><strong>Add only what you need.</strong><p>For a managed Chromium browser: <code>reach setup browser</code>. For a private Linux desktop: <code>reach setup linux-desktop</code>. Existing system browsers and desktops have their own connection requirements.</p></div>
+        <details class="source-install"><summary>Prefer to run from source?</summary><pre><code>git clone https://github.com/bkrabach/amplifier-smart-tool-reach
+cd amplifier-smart-tool-reach
+uv sync --frozen
+uv run reach serve --open --remote</code></pre><p>Requires Git and uv. The lockfile selects the tested dependencies.</p></details>
+        <p class="release-limit">Preview coverage is specific: native input, background behavior and model image support vary by platform and backend. <a href="https://github.com/bkrabach/amplifier-smart-tool-reach/releases">Release notes identify what was tested and what remains limited.</a></p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap site-footer"><a class="wordmark" href="#">reach<span class="brand-dot">.</span></a><p>A little more reach for the tools you already use.</p><div><a href="https://github.com/bkrabach/amplifier-smart-tool-reach">Source</a><a href="https://github.com/bkrabach/amplifier-smart-tool-reach/issues">Feedback</a><a href="https://github.com/bkrabach/amplifier-smart-tool-reach/blob/main/LICENSE">License</a></div></footer>
+  <div id="copy-status" class="sr-only" role="status" aria-live="polite"></div>
+</body>
+</html>

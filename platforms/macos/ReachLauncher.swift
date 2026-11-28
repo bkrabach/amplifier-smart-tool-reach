@@ -1,0 +1,62 @@
+import Cocoa
+
+// Finder launches this small native app. The bundled runner owns the server;
+// the launcher only starts/stops its own child and opens its local interface.
+final class ReachLauncher: NSObject, NSApplicationDelegate {
+    var server: Process?
+    var status: NSStatusItem?
+    var closing = false
+    let port = 7331
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let menu = NSMenu()
+        menu.addItem(withTitle:"Open Reach",action:#selector(openReach),keyEquivalent:"")
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(withTitle:"Quit Reach",action:#selector(quitReach),keyEquivalent:"q")
+        for item in menu.items { item.target = self }
+        status = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+        status?.button?.title = "Reach"
+        status?.menu = menu
+        do {
+            let contents = Bundle.main.bundleURL.appendingPathComponent("Contents")
+            let runner = contents.appendingPathComponent("Resources/runner/reach")
+            let helper = contents.appendingPathComponent("Helpers/Reach Control.app/Contents/MacOS/reach-macos-helper")
+            guard FileManager.default.isExecutableFile(atPath:runner.path), FileManager.default.isExecutableFile(atPath:helper.path) else {
+                throw NSError(domain:"Reach",code:1,userInfo:[NSLocalizedDescriptionKey:"The Reach app is incomplete. Download it again."])
+            }
+            let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Reach")
+            try FileManager.default.createDirectory(at:logs,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            let log = logs.appendingPathComponent("companion.log")
+            if !FileManager.default.fileExists(atPath:log.path) { FileManager.default.createFile(atPath:log.path,contents:nil,attributes:[.posixPermissions:0o600]) }
+            let handle = try FileHandle(forWritingTo:log);handle.seekToEndOfFile()
+            let process = Process()
+            process.executableURL = runner
+            process.arguments = ["serve","--host","127.0.0.1","--port",String(port),"--open","--remote"]
+            var environment = ProcessInfo.processInfo.environment
+            environment["REACH_MACOS_HELPER"] = helper.path
+            process.environment = environment
+            process.standardOutput = handle;process.standardError = handle
+            process.terminationHandler = { [weak self] child in
+                DispatchQueue.main.async {
+                    guard let self, !self.closing else { return }
+                    self.showError("Reach stopped (\(child.terminationStatus)). Its diagnostics are in Library/Logs/Reach/companion.log. Quit and reopen Reach to try again.")
+                }
+            }
+            try process.run();server = process
+        } catch { showError(error.localizedDescription) }
+    }
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool)->Bool { openReach();return true }
+    @objc func openReach() { NSWorkspace.shared.open(URL(string:"http://127.0.0.1:\(port)")!) }
+    @objc func quitReach() { NSApplication.shared.terminate(nil) }
+    func applicationWillTerminate(_ notification:Notification) {
+        closing = true
+        if server?.isRunning == true { server?.terminate() }
+    }
+    func showError(_ message:String) {
+        let alert=NSAlert();alert.messageText="Reach couldn't start";alert.informativeText=message
+        alert.addButton(withTitle:"OK");alert.runModal()
+    }
+}
+let app=NSApplication.shared
+let delegate=ReachLauncher();app.delegate=delegate
+app.setActivationPolicy(.accessory)
+app.run()
