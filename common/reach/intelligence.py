@@ -74,7 +74,8 @@ def _runtime():
     except ImportError as exc:
         raise IntelligenceError(
             "intelligence_not_installed",
-            "Install Reach's intelligence extra to use Amplifier Agent. Ordinary device operations remain available.",
+            "Amplifier Agent could not be imported. Restore the locked source environment with "
+            "uv sync --frozen, or reinstall the complete Reach download. Ordinary device operations remain available.",
         ) from exc
     return amplifier_agent
 
