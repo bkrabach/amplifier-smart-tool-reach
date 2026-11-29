@@ -63,6 +63,10 @@ jobs:
         if: matrix.platform == 'linux-x86_64'
         run: uv run playwright install msedge
       - run: uv run amplifier-reach setup browser
+      - name: Owned extension test browser
+        run: uv run playwright install chromium
+      - name: Extension protocol checks
+        run: node --test tests/extension/browser.test.mjs
       - run: uv run ruff check common platforms tests scripts
       - run: uv run pytest -q
       - name: Build and probe native Mac helpers
