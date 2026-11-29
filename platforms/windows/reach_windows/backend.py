@@ -249,6 +249,7 @@ class WindowsBackend:
         )
         sig(self.u, "ShowWindow", W.BOOL, [W.HWND, C.c_int])
         sig(self.u, "WindowFromPoint", W.HWND, [W.POINT])
+        sig(self.u, "MonitorFromPoint", W.HANDLE, [W.POINT, W.DWORD])
         sig(self.u, "GetDC", W.HDC, [W.HWND])
         sig(self.u, "ReleaseDC", C.c_int, [W.HWND, W.HDC])
         sig(self.u, "PrintWindow", W.BOOL, [W.HWND, W.HDC, W.UINT])
@@ -632,6 +633,14 @@ class WindowsBackend:
                 x, y = geometry["x"] + dx, geometry["y"] + dy
                 if not (0 <= dx < geometry["width"] and 0 <= dy < geometry["height"]):
                     continue
+                # WindowFromPoint can find an off-screen part of a window.
+                # Such a point cannot be reached by absolute mouse input;
+                # monitor gaps are also outside the physical display surface.
+                if not self.u.MonitorFromPoint(W.POINT(x, y), 0):
+                    self._caption_diagnostic["candidates"].append(
+                        {"x": x, "y": y, "skipped": "outside_monitors"}
+                    )
+                    continue
                 candidate_root = self.u.GetAncestor(self.u.WindowFromPoint(W.POINT(x, y)), 2)
                 self._caption_diagnostic["candidates"].append({"x": x, "y": y, "root": candidate_root})
                 if candidate_root != hwnd:
@@ -646,6 +655,8 @@ class WindowsBackend:
                 with self._input_lock:
                     self._caption_diagnostic["clicked"] = {"x": x, "y": y}
                     self._check()
+                    if not self.u.MonitorFromPoint(W.POINT(x, y), 0):
+                        return
                     if self.u.GetAncestor(self.u.WindowFromPoint(W.POINT(x, y)), 2) != hwnd:
                         return
                     left, top = self.u.GetSystemMetrics(76), self.u.GetSystemMetrics(77)
