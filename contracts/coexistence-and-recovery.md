@@ -6,9 +6,11 @@ conflicting work yields automatically. Explicit Stop stays stopped.
 - Prefer background or private-session actions. Coordinate only actual shared
   effects: target mutation, app focus, clipboard or global input. Use the smallest
   scope the backend can distinguish and report broader limitations honestly.
-- When global foreground/input is necessary, wait for idle, use it briefly and
-  release it. Human input requests immediate cancellation at the next cancellable
-  boundary; release held keys/buttons. Already delivered OS events cannot be undone.
+- When global foreground/input is necessary, wait for idle. Native input may bring
+  the selected window forward and leave it there. Each call releases held input
+  and its action lock; it does not automatically restore the previous focus.
+  Human input requests immediate cancellation at the next cancellable boundary;
+  release held keys/buttons. Already delivered OS events cannot be undone.
   Do not restore stale focus or clipboard content over a newer human change.
 - Ordinary activity is temporary. Once quiet, re-observe and continue within the
   existing task. Own synthetic input must not cause an endless activity pause.

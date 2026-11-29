@@ -114,6 +114,8 @@ jobs:
             output/windows-native-package/binary-result.json
             output/windows-native-package/*.png
             output/windows-native-package/server-*.log
+            output/windows-native-package/firewall-setup-*/*.json
+            output/windows-native-package/firewall-setup-*/*.png
             output/windows-ci-preparation/**
           if-no-files-found: ignore
           retention-days: 7

@@ -113,6 +113,28 @@ func sameWindow(_ ax: AXUIElement, _ row: [String: Any]) -> Bool {
     let r = bounds(row)
     return abs(p.x-r.minX)<2 && abs(p.y-r.minY)<2 && abs(s.width-r.width)<2 && abs(s.height-r.height)<2
 }
+// Keyboard focus does not establish which window receives pointer events.
+// Ask Accessibility to hit-test the actual screen position, including overlays.
+func pointerHitsWindow(_ point: CGPoint, row: [String:Any], window: AXUIElement) -> Bool {
+    let system = AXUIElementCreateSystemWide()
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(system,Float(point.x),Float(point.y),&hit) == .success,
+          var element = hit else { return false }
+    var pid:pid_t = 0
+    guard AXUIElementGetPid(element,&pid) == .success,
+          pid == pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0) else { return false }
+    // A sheet is a separate selected target. Walk its actual parent chain;
+    // accepting only the containing app or parent window would redirect input.
+    for _ in 0..<24 {
+        if CFEqual(element,window) { return true }
+        let role=textAttr(element,kAXRoleAttribute)
+        if role == kAXWindowRole || role == kAXSheetRole { return false }
+        guard let parent = attr(element,kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID(),
+              !CFEqual(parent,element) else { return false }
+        element = parent as! AXUIElement
+    }
+    return false
+}
 func targets() -> [[String: Any]] {
     windowList().compactMap { row in
         guard let id = row[kCGWindowNumber as String] as? Int, let pid = row[kCGWindowOwnerPID as String] as? Int else { return nil }
@@ -183,11 +205,30 @@ func startMonitor() {
     locked { lastHuman = now() - max(0, idle.isFinite ? idle : 0) }
     sampleHeldInput()
 }
+// NSWorkspace's cached foreground app can lag an activation on worker threads.
+// Read the accessibility server's current keyboard recipient for native
+// admission and activity reporting. Unknown focus must never admit input.
+func focusedApplication() -> NSRunningApplication? {
+    guard AXIsProcessTrusted() else { return nil }
+    let system = AXUIElementCreateSystemWide()
+    // Do not set a timeout on this system-wide element: that would change
+    // the default for every AX request in this process, including mutations.
+    guard let raw = attr(system,kAXFocusedApplicationAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+    var pid:pid_t = 0
+    guard AXUIElementGetPid(raw as! AXUIElement,&pid) == .success, pid > 0 else { return nil }
+    return NSRunningApplication(processIdentifier:pid)
+}
 func activity(_ target: [String: Any]) -> [String: Any] {
     if eventTap == nil { sampleHeldInput() }
+    // Status must stay responsive while a target is processing held input.
+    // Focus is only best-effort metadata in that interval; native admission
+    // always performs its independent authoritative AX checks outside this lock.
+    let inputInFlight = locked { !heldKeys.isEmpty || !heldButtons.isEmpty }
+    let authoritativeFocus = AXIsProcessTrusted() && !inputInFlight
+    let foreground = authoritativeFocus ? focusedApplication() : NSWorkspace.shared.frontmostApplication
     return locked {
         let pid = pid_t(target["pid"] as? Int ?? 0)
-        let isFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        let isFront = foreground?.processIdentifier == pid
         let desktopIdle: Double
         let inputHeld = !physicalKeys.isEmpty || !physicalButtons.isEmpty
         if inputHeld { desktopIdle = 0 }
@@ -196,7 +237,8 @@ func activity(_ target: [String: Any]) -> [String: Any] {
         let local = appHuman[pid]
         let appIdle = isFront && inputHeld ? 0 : (local.map { max(0, now() - $0) } ?? (isFront ? desktopIdle : 86400))
         return ["idle_seconds":appIdle, "desktop_idle_seconds":desktopIdle,
-                "scope":"app", "frontmost":isFront, "input_monitoring":eventTap != nil,
+                "scope":"app", "frontmost":isFront, "frontmost_source":authoritativeFocus ? "accessibility" : "workspace-cache",
+                "input_monitoring":eventTap != nil,
                 "held_input":inputHeld, "held_key_count":physicalKeys.count, "held_button_count":physicalButtons.count,
                 "agent_held_key_count":heldKeys.count,"agent_held_button_count":heldButtons.count,
                 "attribution":eventTap != nil ? "tagged-native-events" : "foreground-idle-fallback"]
@@ -226,6 +268,12 @@ func checkInterruption(_ initial: UInt64, _ human: Double) throws {
         if lastHuman > human || !physicalKeys.isEmpty || !physicalButtons.isEmpty { throw Failure("Yielded to physical user input; re-observe after idle before continuing") }
     }
 }
+func inputFocusedApplication(_ initial: UInt64, _ human: Double) throws -> NSRunningApplication? {
+    try checkInterruption(initial,human)
+    let application=focusedApplication()
+    try checkInterruption(initial,human)
+    return application
+}
 func check(_ initial: UInt64, _ human: Double, target: [String: Any], foreground: Bool = true) throws {
     try checkInterruption(initial,human)
     // AX messaging can wait on the target application. Do not hold the input
@@ -234,7 +282,7 @@ func check(_ initial: UInt64, _ human: Double, target: [String: Any], foreground
     if foreground {
         let pid = pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0)
         let app = AXUIElementCreateApplication(pid)
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+        guard try inputFocusedApplication(initial,human)?.processIdentifier == pid else {
             throw Failure("Selected app does not own foreground focus; input was stopped")
         }
         var focusedValue: CFTypeRef?
@@ -252,52 +300,47 @@ func check(_ initial: UInt64, _ human: Double, target: [String: Any], foreground
     }
     try checkInterruption(initial,human)
 }
-func native<T>(_ target: [String: Any], admitted: UInt64, restoreFocus: Bool = true, _ body: (UInt64, Double) throws -> T) throws -> T {
+func native<T>(_ target: [String: Any], admitted: UInt64, _ body: (UInt64, Double) throws -> T) throws -> T {
     inputLock.lock(); defer { inputLock.unlock() }
     guard locked({ generation == admitted }) else { throw Failure("Action cancelled while queued") }
+    let initial=admitted; let human=locked { lastHuman }
     let row = try selected(target)
     let ax = try axWindow(row)
     let currentActivity = activity(target)
     guard (currentActivity["desktop_idle_seconds"] as? Double ?? 0) >= 1 else {
         throw Failure("Yielded: the desktop is in use; retry automatically after idle and a fresh observation")
     }
-    let initial = locked { generation }; let human = locked { lastHuman }
-    let previous = NSWorkspace.shared.frontmostApplication
-    let previousAX = previous.map { attr(AXUIElementCreateApplication($0.processIdentifier), kAXFocusedWindowAttribute) }
+    try checkInterruption(initial,human)
     guard let app = NSRunningApplication(processIdentifier: pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0)) else { throw Failure("Target app exited") }
-    defer {
-        releaseInputs(cancel:false)
-        if restoreFocus && locked({ lastHuman <= human }), NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier {
-            if let previous, previous.processIdentifier != app.processIdentifier {
-                _ = previous.activate(options: [])
-            } else if let old = previousAX ?? nil, CFGetTypeID(old) == AXUIElementGetTypeID(), !sameWindow(old as! AXUIElement, row) {
-                AXUIElementPerformAction(old as! AXUIElement, kAXRaiseAction as CFString)
-            }
-        }
-    }
+    // Release held input on every exit. Foreground remains on the selected
+    // window; callers can explicitly focus another target when their work ends.
+    defer { releaseInputs(cancel:false) }
     // App activation is asynchronous. Let it finish before choosing a window,
     // otherwise activation can replace that choice during the first key event.
     // Leave an already focused target alone rather than starting another focus
     // transition for every action.
-    if NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
-        guard app.activate(options: []) else { throw Failure("macOS could not activate the selected app") }
+    if try inputFocusedApplication(initial,human)?.processIdentifier != app.processIdentifier {
+        guard app.activate(options:[]) else { throw Failure("macOS could not activate the selected process; input was not sent") }
         for _ in 0..<100 {
             try check(initial,human,target:target,foreground:false)
-            if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { break }
+            if try inputFocusedApplication(initial,human)?.processIdentifier == app.processIdentifier { break }
             Thread.sleep(forTimeInterval:0.01)
         }
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+        guard try inputFocusedApplication(initial,human)?.processIdentifier == app.processIdentifier else {
             throw Failure("Selected app did not acquire foreground focus; input was not sent")
         }
     }
     try check(initial,human,target:target,foreground:false)
     let focused = attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute)
+    try checkInterruption(initial,human)
     let alreadyFocused: Bool
     if let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() { alreadyFocused = sameWindow(focused as! AXUIElement,row) }
     else { alreadyFocused = false }
     if !alreadyFocused {
         AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+        try checkInterruption(initial,human)
         AXUIElementSetAttributeValue(ax, kAXMainAttribute as CFString, kCFBooleanTrue)
+        try checkInterruption(initial,human)
         AXUIElementSetAttributeValue(ax, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
     var ready = false
@@ -308,6 +351,7 @@ func native<T>(_ target: [String: Any], admitted: UInt64, restoreFocus: Bool = t
         catch { focusFailure = error }
         Thread.sleep(forTimeInterval:0.01)
     }
+    try checkInterruption(initial,human)
     guard ready else {
         let reason = focusFailure.map { String(describing:$0) } ?? "The person intervened or the action was cancelled"
         throw Failure("Selected window did not acquire focus; input was not sent. \(reason)")
@@ -435,7 +479,7 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
         guard result == .success else { throw Failure("Window operation failed; observe before retrying") }
         return ["status":"dispatched","delivery":"accessibility","target":target]
     }
-    return try native(target, admitted: admitted, restoreFocus: name != "window_focus") { initial,human in
+    return try native(target, admitted: admitted) { initial,human in
         func guardInput(_ phase: String = "native input") throws {
             do { try check(initial,human,target:target) }
             catch { throw Failure("\(phase): \(error)") }
@@ -467,10 +511,40 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
             }
         } else if name == "click" || name == "drag" || name == "scroll" {
             let p = try point(params,row)
-            try guardInput()
+            let selectedWindow = try axWindow(row)
+            func pointerMatches(_ at: CGPoint) throws -> Bool {
+                try guardInput()
+                let matches=pointerHitsWindow(at,row:row,window:selectedWindow)
+                try checkInterruption(initial,human)
+                return matches
+            }
+            func guardPointer(_ at: CGPoint) throws {
+                guard try pointerMatches(at) else {
+                    throw Failure("Selected window is not the pointer recipient at this position; input was stopped")
+                }
+            }
+            if try !pointerMatches(p) {
+                try checkInterruption(initial,human)
+                guard AXUIElementPerformAction(selectedWindow,kAXRaiseAction as CFString) == .success else {
+                    throw Failure("Selected window could not be raised; pointer input was not sent")
+                }
+                var ready=false
+                let deadline=now()+1
+                while now()<deadline {
+                    try guardInput()
+                    if try pointerMatches(p) { ready=true;break }
+                    Thread.sleep(forTimeInterval:0.01)
+                }
+                guard ready else { throw Failure("Selected window is covered at the requested point; pointer input was not sent") }
+            }
+            try guardPointer(p)
             if name == "scroll" {
                 let dy = params["delta_y"] as? Int ?? 0; let dx = params["delta_x"] as? Int ?? 0
                 guard abs(dy) <= 100000 && abs(dx) <= 100000, let event = CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:2,wheel1:Int32(dy),wheel2:Int32(dx),wheel3:0) else { throw Failure("Invalid scroll delta") }
+                // Establish the hover recipient before posting a wheel event.
+                guard let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:p,mouseButton:.left) else { throw Failure("Cannot create native pointer event") }
+                emit(move)
+                try guardPointer(p)
                 event.location=p; emit(event)
             } else {
                 let buttonName = params["button"] as? String ?? "left"
@@ -482,7 +556,7 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
                 let repetitions = name == "click" ? (params["count"] as? Int ?? 1) : 1
                 guard (1...3).contains(repetitions) else { throw Failure("click count must be between 1 and 3") }
                 for n in 1...repetitions {
-                    try guardInput()
+                    try guardPointer(p)
                     guard let down=CGEvent(mouseEventSource:nil,mouseType:downType,mouseCursorPosition:p,mouseButton:button) else { throw Failure("Cannot create pointer event") }
                     down.setIntegerValueField(.mouseEventClickState,value:Int64(n))
                     locked { heldButtons.insert(number); emit(down) }
@@ -496,6 +570,7 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
                             try guardInput()
                             let fraction=Double(step)/Double(steps)
                             let at=CGPoint(x:p.x+(destination.x-p.x)*fraction,y:p.y+(destination.y-p.y)*fraction)
+                            try guardPointer(at)
                             let type: CGEventType = number == 1 ? .rightMouseDragged : (number == 2 ? .otherMouseDragged : .leftMouseDragged)
                             if let drag=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:at,mouseButton:button) { emit(drag) }
                             Thread.sleep(forTimeInterval:duration/Double(steps))
@@ -509,7 +584,7 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
             }
         } else if name == "window_focus" { try guardInput() }
         else { throw Failure("Unsupported native macOS action: \(name)") }
-        // Let the target consume its queued native input before handing foreground back.
+        // Allow the target to process queued native input before reporting dispatch.
         Thread.sleep(forTimeInterval:0.08)
         // Focus or window lifetime can legitimately change because of the
         // delivered action (for example Cmd+W). There is no new input to

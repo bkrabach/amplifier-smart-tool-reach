@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import plistlib
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -29,6 +31,7 @@ def run(args):
     backend = MacOSBackend()
     report = {"platform": "macos", "checks": [], "started": time.time()}
     fixture_process = None
+    anchor_process = None
     owned_targets = []
     external_work = tempfile.TemporaryDirectory(prefix="reach-native-event-")
     external_program = Path(external_work.name) / "external-input"
@@ -106,18 +109,88 @@ def run(args):
             record("stale_reference_rejected", str(error))
         else:
             raise AssertionError("Stale reference accepted")
+        # Begin with another overlapping app in front. Native actions must
+        # reach only the selected window and keep it focused between calls;
+        # returning to another app is an explicit window_focus action.
+        anchor_app = Path(external_work.name) / "Reach Foreground Anchor.app"
+        shutil.copytree(args.fixture, anchor_app)
+        info_path = anchor_app / "Contents/Info.plist"
+        info = plistlib.loads(info_path.read_bytes())
+        info.update(
+            CFBundleIdentifier="com.bkrabach.reach.tests.foreground",
+            CFBundleName="Reach Foreground Anchor",
+        )
+        info_path.write_bytes(plistlib.dumps(info))
+        anchor_process = subprocess.Popen(
+            [str(anchor_app / "Contents/MacOS/ReachNativeTest")],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={**os.environ, "REACH_NATIVE_FIXTURE_PREFIX": "Anchor "},
+        )
+        deadline = time.monotonic() + 15
+        while True:
+            anchor_owned = [t for t in backend.targets() if t["pid"] == anchor_process.pid]
+            anchor_targets = [
+                t
+                for t in anchor_owned
+                if t["title"] in {"Anchor Reach Native Test A", "Anchor Reach Native Test B"}
+            ]
+            if len(anchor_targets) == 2:
+                break
+            if anchor_process.poll() is not None or time.monotonic() >= deadline:
+                report["anchor_startup_failure"] = {
+                    "exit_code": anchor_process.poll(),
+                    "owned_windows": anchor_owned,
+                }
+                raise AssertionError("Owned foreground anchor did not create its two named windows")
+            time.sleep(0.1)
+        owned_targets.extend(anchor_targets)
+        anchor = next(t for t in anchor_targets if t["title"] == "Anchor Reach Native Test A")
+        report["foreground_anchor"] = {"pid": anchor["pid"], "target": anchor["id"]}
+        act(anchor, "window_focus", {})
+        assert backend.activity(anchor)["frontmost"]
+        focus_observations = []
+        report["consecutive_focus_observations"] = focus_observations
+
+        def selected_still_focused():
+            current = backend.activity(a)
+            focus_observations.append(current)
+            assert current["frontmost"], "Native action unexpectedly moved focus away from its target"
+
         field = node(a, identifier="reach-entry-A")
         g = field["geometry"]
         w = a["geometry"]
         act(a, "click", {"x": g["x"] - w["x"] + 20, "y": g["y"] - w["y"] + 10})
+        selected_still_focused()
         act(a, "keys", {"keys": "cmd+a"})
+        selected_still_focused()
         act(a, "type", {"text": "Reach native ✓"})
+        selected_still_focused()
         time.sleep(0.2)
         assert node(a, identifier="reach-entry-A")["value"] == "Reach native ✓"
         assert node(b, identifier="reach-entry-B")["value"] == "original B"
         record(
             "real_native_keyboard_and_unicode_exact_window",
             {"delivery": "native-hid", "value": "Reach native ✓"},
+        )
+        record("selected_window_keeps_focus_between_native_actions", {"observations": focus_observations})
+        act(anchor, "window_focus", {})
+        assert backend.activity(anchor)["frontmost"]
+        record("explicit_focus_returns_to_other_app", {"target": anchor["id"]})
+        # Scroll must independently activate the selected window when the
+        # overlapping app is in front; no keyboard or click prepares it first.
+        pad = node(a, identifier="reach-pad-A")
+        g = pad["geometry"]
+        x, y = g["x"] - w["x"] + 30, g["y"] - w["y"] + 40
+        act(a, "scroll", {"x": x, "y": y, "delta_y": -60})
+        time.sleep(0.1)
+        selected_scroll = node(a, identifier="reach-status-A")["value"]
+        anchor_scroll = node(anchor, identifier="reach-status-A")["value"]
+        assert selected_scroll.startswith("scroll "), selected_scroll
+        assert anchor_scroll == "count 0", anchor_scroll
+        record(
+            "scroll_reaches_selected_window_under_other_app",
+            {"selected": selected_scroll, "other_app": anchor_scroll},
         )
         button = node(a, title="Increment A")
         act(a, "accessibility", {"ref": button["ref"], "action": "AXPress"})
@@ -165,8 +238,8 @@ def run(args):
                     backend.action(a, "window_focus", {})
                 except RuntimeError as error:
                     preparation["error"] = str(error)
-                    # macOS activation can still be completing from the prior
-                    # foreground restoration. This exact error proves no input
+                    # macOS activation can still be completing. This exact
+                    # error proves no input
                     # was sent. Retry only focus preparation after a new view;
                     # never replay keys, gestures, or uncertain mutations.
                     if str(error) != "Selected app did not acquire foreground focus; input was not sent":
@@ -322,6 +395,13 @@ def run(args):
             except subprocess.TimeoutExpired:
                 fixture_process.kill()
                 fixture_process.wait(timeout=5)
+        if anchor_process is not None and anchor_process.poll() is None:
+            anchor_process.terminate()
+            try:
+                anchor_process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                anchor_process.kill()
+                anchor_process.wait(timeout=5)
         external_work.cleanup()
 
 

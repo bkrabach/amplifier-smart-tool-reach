@@ -137,7 +137,11 @@ def main():
             },
         )
 
+    from prepare_ci_desktop import dismiss_reach_firewall_prompt, setup_dialog_snapshot
+
     try:
+        setup_before = setup_dialog_snapshot()
+        report["setup_before_launch"] = setup_before
         receipt = launch(1)
         report["system"] = call("system.info")
         image = args.binary.read_bytes()
@@ -246,6 +250,7 @@ def main():
                 receipt=json.loads(probe.stdout),
             )
             time.sleep(max(0, min(60, args.remote_hold_seconds)))
+        report["firewall_setup"] = dismiss_reach_firewall_prompt(root / "firewall-setup-1", setup_before)
         set_value("binary installed")
         wait_for(lambda: text() == "binary installed", "binary value mutation")
         passed("binary native mutation changes actual application")
@@ -294,7 +299,9 @@ def main():
             assert error.code == "stopped", error
         stop_helper()
         log.close()
+        setup_before = setup_dialog_snapshot()
         launch(2)
+        report["firewall_restart"] = dismiss_reach_firewall_prompt(root / "firewall-setup-2", setup_before)
         state = call("control.status", {"scope": target["id"]})
         assert state["stopped"] and state["generation"] == stopped["generation"]
         try:

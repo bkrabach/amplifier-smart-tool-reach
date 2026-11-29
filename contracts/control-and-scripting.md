@@ -12,6 +12,8 @@ hidden model calls. Other interfaces use that same library.
 - Bind operations to the selected device/session/profile/page/window. A stale or
   replaced target requires valid rebinding or fresh selection. Never send input
   to whichever window happens to be foreground merely to keep going.
+  Returning to another window is an explicit focus action under the same
+  [coexistence rules](coexistence-and-recovery.md).
 - Preserve input meaning. DOM actions, protocol events, accessibility actions and
   native keyboard/pointer input are distinct routes. Prefer a less interfering
   route only when it satisfies the request; report which route ran.

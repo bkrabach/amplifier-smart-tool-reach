@@ -80,6 +80,12 @@ macOS uses logical points, Windows and X11 use their reported pixel geometry.
 Use observation geometry to map screenshot pixels correctly on high-DPI displays.
 Platform capabilities list supported native actions and current permission limits.
 
+Prefer background or private-session actions when they meet the task. Native input
+may bring the selected window forward and leave it there. Each call releases held
+input and its action lock; human activity still yields work and Stop stays stopped.
+To return to another window deliberately, select it and call `desktop.action` with
+`window_focus` on macOS or `focus` on Windows/X11.
+
 Browser operations use CSS viewport coordinates or selectors/references. Examples:
 
 ```python

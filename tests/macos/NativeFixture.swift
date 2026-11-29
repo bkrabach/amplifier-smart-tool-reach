@@ -5,7 +5,7 @@ final class Pad: NSView {
     var drags = 0
     var scrolls = 0
     override var acceptsFirstResponder: Bool { true }
-    override func draw(_ rect: NSRect) { NSColor.controlBackgroundColor.setFill(); rect.fill() }
+    override func draw(_ rect: NSRect) { NSColor.controlBackgroundColor.setFill(); bounds.fill() }
     override func mouseDown(with event: NSEvent) {
         label.stringValue = "pointer down"
         if let marker = ProcessInfo.processInfo.environment["REACH_NATIVE_INTERRUPT_MARKER"],
@@ -31,7 +31,8 @@ final class Fixture: NSObject, NSApplicationDelegate {
         NSApplication.shared.mainMenu=menu
         for (index,name) in ["A","B"].enumerated() {
             let window=NSWindow(contentRect:NSRect(x:100+index*80,y:150+index*80,width:560,height:360),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-            window.title="Reach Native Test \(name)"; window.isReleasedWhenClosed=false
+            let prefix=ProcessInfo.processInfo.environment["REACH_NATIVE_FIXTURE_PREFIX"] ?? ""
+            window.title="\(prefix)Reach Native Test \(name)"; window.isReleasedWhenClosed=false
             let content=window.contentView!
             let field=NSTextField(frame:NSRect(x:30,y:275,width:490,height:30))
             field.identifier=NSUserInterfaceItemIdentifier("reach-entry-\(name)")
