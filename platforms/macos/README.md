@@ -5,6 +5,9 @@ Download the disk image for **Apple silicon** or **Intel**, open it, and drag
 image are signed and notarized; a ZIP is also provided for managed installs.
 Both distributions use the same app identity and external settings directory.
 Keep the previous app until the replacement opens successfully.
+Use **Open Reach** in the menu bar to return to the dashboard. It reuses this
+installation's local connection and prefers Edge, without another pairing code
+or helper. The same action is available as `reach open`.
 
 `reach_macos.MacOSBackend` uses a small Swift helper and Apple frameworks. It needs
 no model or PyObjC runtime.

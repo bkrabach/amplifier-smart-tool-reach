@@ -32,6 +32,8 @@ The library is the tool. `reach.Reach` connects to a paired helper;
 Natural-language `perform` and typed `decide` use Amplifier Agent.
 
 Start the helper with `reach serve --open`, or launch its platform application.
+Use `reach open` to reopen this device's dashboard using the existing local
+connection, without starting another helper or pairing again.
 For remote use start with `reach serve --host 0.0.0.0 --tls --open` and use the
 displayed pairing details. Read `reach pair --help` for connecting another caller.
 Remote links use TLS and a pinned device identity; do not disable certificate

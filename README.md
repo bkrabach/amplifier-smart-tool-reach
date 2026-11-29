@@ -23,9 +23,9 @@ The helper includes its Python dependencies.
 | Linux | x64: `reach-linux-x86_64.tar.gz`; ARM64: `reach-linux-aarch64.tar.gz` | Extract the whole folder, then run `reach`. |
 
 Download an asset listed for your selected release. Its notes identify which
-builds are available and what was tested on each architecture. Follow Reach's
-native capture/input setup, then pair another caller with the temporary code
-and device fingerprint shown in its dashboard.
+builds are available and what was tested on each architecture. Reach guides native
+screen access setup. Use **Workspace** to view windows or open a separate browser;
+use **Settings → Get pairing code** to connect an agent or another device.
 
 From source:
 

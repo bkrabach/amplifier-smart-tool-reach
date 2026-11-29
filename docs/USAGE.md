@@ -5,6 +5,21 @@ The helper can control that device; a caller connects to a particular helper.
 A container or WSL caller connects to its parent host exactly as it would another
 device. Reach does not assume that the caller's desktop is the target desktop.
 
+## Workspace and settings
+
+**Workspace** shows the windows and browsers available on the device. Choose one
+and select **View**, or **Open browser** to create a separate browser and view it
+immediately. Refresh keeps your current selection. **Close view** leaves work
+running; it does not close the app or browser.
+
+**Settings** holds pairing, connected apps and device details. On a Mac, unfinished
+access setup appears above either page and updates as permissions are granted.
+Browser work remains available during native setup.
+
+**Stop all** stops automation across this device and stays available on either
+page. **Resume automation** clears that device Stop. A separately stopped window
+has its own **Resume this window** button; other stopped windows stay stopped.
+
 ## Install the library from Git
 
 Downloadable helpers include their runtime. For Python imports and scripts, use
@@ -31,9 +46,10 @@ The examples below use `reach` directly; Git users can prefix each command with
 
 ## Connect and discover
 
-The dashboard's **Show pairing details** button supplies a one-use code and a
-command containing the device address and TLS fingerprint. Run that command on
-the calling device. Use `--device NAME` before `pair` to save several devices:
+In **Settings**, select **Get pairing code**, then **Copy connection details** to
+share the address, one-use code and certificate fingerprint with your agent or
+device. **Command-line setup** contains the equivalent command. Use `--device
+NAME` before `pair` to save several devices:
 
 ```sh
 reach --device laptop pair https://HOST:7332 --code CODE --fingerprint FINGERPRINT
