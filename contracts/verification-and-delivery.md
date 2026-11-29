@@ -22,7 +22,10 @@ for observed outcomes on the relevant platform.
 Ship a supported Git install, the canonical Smart Tool manifest/descriptor, and
 consumer helper downloads. Publish binaries, wheels/source packages and checksums
 in this repository's GitHub Releases. The repository's GitHub Pages site explains
-installation and links those same assets. Installed help is the usage authority.
+installation and links those same assets. At publication, update its versioned Mac
+download URLs and labels to the actual published filenames, then verify all six
+download links anonymously with JavaScript disabled. Keep these direct links in
+HTML so downloads need no client-side API lookup. Installed help is the usage authority.
 
 Consumer packages include required user-space runtime dependencies. Ordinary
 launch/update should not fetch Python packages from public hosting. State remaining

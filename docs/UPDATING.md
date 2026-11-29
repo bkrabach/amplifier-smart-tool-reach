@@ -43,10 +43,10 @@ move it into the downloaded app, or pair again just because you updated.
   `reach-windows-arm64.zip` for ARM64 to a new folder. After quitting the old
   helper, run the new `reach.exe` and point your shortcut at it. Do not overwrite
   the executable or its supporting files while it is running.
-- **macOS:** open `reach-macos-arm64.dmg` for Apple silicon or
-  `reach-macos-x86_64.dmg` for Intel. After quitting Reach, move the old `Reach.app`
-  into a backup folder and copy the new one into the **same Applications
-  location**. Eject the disk image and open the installed app. A command wrapper
+- **macOS:** open `reach-<version>-macos-arm64.dmg` for Apple silicon or
+  `reach-<version>-macos-x86_64.dmg` for Intel, using your selected release version.
+  After quitting Reach, move the old `Reach.app` into a backup folder and copy the
+  new one into the **same Applications location**. Eject the disk image and open the installed app. A command wrapper
   pointing to that location keeps working. macOS may ask for native access again;
   complete that setup if prompted. If updating from an earlier ZIP distribution,
   keep using your existing application and state locations.

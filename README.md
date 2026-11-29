@@ -29,12 +29,13 @@ The helper includes its Python dependencies.
 
 | Platform | Build targets | Open Reach |
 | --- | --- | --- |
-| macOS | Apple silicon: `reach-macos-arm64.dmg`; Intel: `reach-macos-x86_64.dmg` | Open the DMG, drag **Reach** to **Applications**, eject the disk image, then open Reach. |
+| macOS | Apple silicon: `reach-<version>-macos-arm64.dmg`; Intel: `reach-<version>-macos-x86_64.dmg` | Open the DMG, drag **Reach** to **Applications**, eject the disk image, then open Reach. |
 | Windows | x64: `reach-windows-x86_64.zip`; ARM64: `reach-windows-arm64.zip` | Extract the whole folder, then open `reach.exe`. WSL is optional. |
 | Linux | x64: `reach-linux-x86_64.tar.gz`; ARM64: `reach-linux-aarch64.tar.gz` | Extract the whole folder, then run `reach`. |
 
-Download an asset listed for your selected release. Its notes identify which
-builds are available and what was tested on each architecture. Reach guides native
+Download an asset listed for your selected release; `<version>` is its version
+number. Its notes identify which builds are available and what was tested on each
+architecture. Reach guides native
 screen access setup. Use **Workspace** to view windows or open a separate browser;
 use **Settings → Get pairing code** to connect an agent or another device.
 

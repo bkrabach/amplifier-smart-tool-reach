@@ -148,6 +148,11 @@ Both transports expose four tools:
 | `reach_stop` | Stop the selected scope (device by default). |
 | `reach_resume` | Deliver a deliberate Resume to that scope. |
 
+For a new `reach_call`, omit `request_id`; Reach generates a unique ID. Reuse a
+returned ID only to recover that same operation after a lost reply. Fixed labels
+or counters reused across sessions retrieve earlier recorded results, even if
+their browser window has since closed. See [recovery semantics](USAGE.md#yield-stop-and-recovery).
+
 `perform` and `decide` are library/CLI capabilities; they are not separate MCP
 tools. The dashboard is opened locally by Reach, not embedded as an MCP App.
 
