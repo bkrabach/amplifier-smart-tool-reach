@@ -101,6 +101,79 @@ def test_stop_then_immediate_resume_cancels_old_queued_input(tmp_path):
         engine.close()
 
 
+def test_readiness_wait_never_replays_original_input_and_cannot_cross_stop(tmp_path):
+    native = Native()
+    engine = Engine(tmp_path, native, idle_seconds=0.02)
+    try:
+        with pytest.raises(ReachError) as yielded:
+            engine.call("desktop.action", {"target": {"id": "busy"}, "action": "click", "wait_seconds": 0})
+        assert yielded.value.code == "yielded"
+        assert yielded.value.details["effect"] == "none"
+        waiting = {
+            "target": {"id": "busy"},
+            "route": "desktop",
+            "action": "click",
+            "params": {"x": 10},
+            "generations": yielded.value.details["generations"],
+        }
+        stopped = engine.call("control.stop", {"scope": "busy"})
+        engine.call("control.resume", {"scope": "busy", "generation": stopped["generation"]})
+        native.busy = False
+        with pytest.raises(ReachError, match="cancelled by a Stop"):
+            engine.call("control.wait_ready", waiting)
+        assert native.effects == []
+    finally:
+        engine.close()
+
+
+def test_browser_readiness_wait_is_nonmutating_and_stop_does_not_wait_for_it(tmp_path):
+    from reach.browser import BrowserError
+
+    class Browser:
+        def set_stop_checker(self, check):
+            self.check = check
+
+        async def action(self, *_):
+            raise BrowserError("user_active", "the page is busy")
+
+        async def target_idle_seconds(self, _):
+            waiting.set()
+            return 0
+
+        async def observe(self, *_args, **_kwargs):
+            pytest.fail("Stop must cancel before an observation")
+
+        async def close(self):
+            pass
+
+    waiting = threading.Event()
+    engine = Engine(tmp_path, idle_seconds=0.02)
+    engine.browser = Browser()
+    target = {"kind": "browser", "id": "page"}
+    try:
+        with pytest.raises(ReachError) as yielded:
+            engine.call("browser.action", {"target": target, "action": "click"})
+        assert yielded.value.code == "user_active"
+        assert yielded.value.details["effect"] == "none"
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            ready = pool.submit(
+                engine.call,
+                "control.wait_ready",
+                {
+                    "target": target,
+                    "route": "browser",
+                    "action": "click",
+                    "generations": yielded.value.details["generations"],
+                },
+            )
+            assert waiting.wait(1)
+            assert engine.call("control.stop", {"scope": "page"})["stopped"] is True
+            with pytest.raises(ReachError, match="stopped"):
+                ready.result(timeout=1)
+    finally:
+        engine.close()
+
+
 def test_viewer_activity_echo_avoids_self_pause_but_never_bypasses_new_activity_or_stop(tmp_path):
     native = Native()
     native.busy = False

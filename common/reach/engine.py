@@ -4,6 +4,7 @@ import asyncio
 import base64
 import inspect
 import json
+import math
 import platform
 import subprocess
 import threading
@@ -108,7 +109,16 @@ class Engine:
             )
 
     async def _wait_ready(
-        self, target, scopes, native, action, arguments, wait_seconds, snapshot=None, viewer_activity=None
+        self,
+        target,
+        scopes,
+        native,
+        action,
+        arguments,
+        wait_seconds,
+        snapshot=None,
+        viewer_activity=None,
+        browser_activity=False,
     ):
         start = time.monotonic()
         waited = False
@@ -134,6 +144,10 @@ class Engine:
                     activity = await self._invoke(backend.activity, target)
                     field = "desktop_idle_seconds" if required == "desktop" else "target_idle_seconds"
                     idle = min(idle, float(activity.get(field, activity.get("idle_seconds", 0))))
+            elif browser_activity:
+                page_idle = await self._invoke(self.browsers().target_idle_seconds, target)
+                if page_idle is not None:
+                    idle = min(idle, page_idle)
             if idle >= self.idle_seconds:
                 return waited
             waited = True
@@ -141,7 +155,13 @@ class Engine:
                 raise ReachError(
                     "yielded",
                     "The target is being used. Retry automatically after idle; no new approval is needed.",
-                    details={"scope": scope, "retry_after": self.idle_seconds, "reobserve": True},
+                    details={
+                        "scope": scope,
+                        "retry_after": self.idle_seconds,
+                        "reobserve": True,
+                        "effect": "none",
+                        "generations": snapshot,
+                    },
                 )
             await asyncio.sleep(min(0.2, self.idle_seconds))
 
@@ -171,6 +191,51 @@ class Engine:
             return self.store.get("connection", {})
         if method == "control.status":
             return self.store.status(params.get("scope", "device"))
+        if method == "control.wait_ready":
+            route = params.get("route")
+            if route not in {"desktop", "browser"}:
+                raise ReachError("invalid_request", "Select route desktop or browser for the idle wait.")
+            native = route == "desktop"
+            target = await self._target(params.get("target"), native)
+            if not target.get("id"):
+                raise ReachError("target_required", "Select a concrete target before waiting for idle.")
+            scopes = [str(target["id"])]
+            wait_seconds = float(params.get("wait_seconds", 10))
+            if not math.isfinite(wait_seconds) or not 0 <= wait_seconds <= 30:
+                raise ReachError(
+                    "invalid_request", "An idle readiness wait must be between 0 and 30 seconds."
+                )
+            current = {scope: self.store.status(scope)["generation"] for scope in {"device", *scopes}}
+            snapshot = params.get("generations") or current
+            if (
+                not isinstance(snapshot, dict)
+                or snapshot.keys() != current.keys()
+                or any(isinstance(value, bool) or not isinstance(value, int) for value in snapshot.values())
+            ):
+                raise ReachError("invalid_request", "Use the Stop generations from the yielded result.")
+            await self._wait_ready(
+                target,
+                scopes,
+                native,
+                params.get("action", ""),
+                params.get("params", {}),
+                wait_seconds,
+                snapshot,
+                browser_activity=not native,
+            )
+            backend = self.native() if native else self.browsers()
+            observation = await self._invoke(
+                backend.observe, target, screenshot=params.get("screenshot", True)
+            )
+            self._check_control(scopes, snapshot)
+            return {
+                "status": "not_started",
+                "code": "reobserve_required",
+                "effect": "none",
+                "target": target,
+                "observation": observation,
+                "message": "The target is idle. Choose a new action from this fresh observation; the earlier action was not replayed.",
+            }
         if method == "control.stop":
             scope = params.get("scope", "device")
             result = self.store.stop(scope)
@@ -340,6 +405,20 @@ class Engine:
                 return receipt
             except BaseException as error:
                 self.store.finish_operation(request_id, {"message": str(error)}, "uncertain")
+                if (
+                    getattr(error, "code", None) == "user_active"
+                    and getattr(error, "outcome", None) == "not_started"
+                ):
+                    raise ReachError(
+                        "user_active",
+                        str(error),
+                        details={
+                            "scope": scope,
+                            "effect": "none",
+                            "reobserve": True,
+                            "generations": snapshot,
+                        },
+                    ) from error
                 raise
             finally:
                 if native:

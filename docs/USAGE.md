@@ -140,6 +140,13 @@ with a new request ID. The built-in agent does this within its task, without a
 new approval. Observe fresh state before retrying a `yielded` call. Unrelated
 private desktops and browser pages can continue.
 
+The internal Agent also waits through sustained activity within its time/action
+limits, without model calls while waiting. `control.wait_ready` provides that
+nonmutating wait and fresh view to ordinary callers; it never replays an earlier
+action. Pass the yielded result's Stop generations so a later Stop still cancels
+the waiting work. An explicit Stop or an uncertain action outcome ends automatic
+continuation.
+
 `reach stop --scope TARGET_ID` is durable. `reach resume --scope TARGET_ID` is a
 deliberate Resume and clears the current Stop for that target. No scope means
 the whole device. An agent can deliver an explicit chat Resume through this same

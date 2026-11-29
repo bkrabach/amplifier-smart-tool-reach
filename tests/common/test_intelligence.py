@@ -1,5 +1,9 @@
+import asyncio
+import json
+
 import pytest
 from reach import intelligence as intel
+from reach.errors import ReachError
 
 
 @pytest.mark.asyncio
@@ -213,3 +217,152 @@ async def test_activity_refresh_replans_without_resume_or_replaying_old_coordina
     assert result["status"] == "completed"
     assert [c[0] for c in calls] == ["desktop.action", "desktop.action", "desktop.observe"]
     assert result["receipts"][0]["status"] == "not_started"
+
+
+@pytest.mark.asyncio
+async def test_sustained_activity_waits_without_model_polling_or_stale_action_replay(tmp_path, monkeypatch):
+    from reach.engine import Engine
+
+    class Native:
+        busy = True
+        focused = "old field"
+        effects = []
+
+        def input_scope(self, *_):
+            return "desktop"
+
+        def activity(self, _target):
+            return {"desktop_idle_seconds": 0 if self.busy else 100}
+
+        def observe(self, target, screenshot=True):
+            return {"target": target, "focused": self.focused}
+
+        def action(self, _target, _action, params):
+            self.effects.append(params)
+            return {"saved": self.focused}
+
+        def release_inputs(self):
+            pass
+
+    native = Native()
+    engine = Engine(tmp_path, native, idle_seconds=0.01)
+    monkeypatch.setattr(intel, "_IDLE_WAIT_SECONDS", 0.02)
+    calls = []
+    turns = []
+
+    async def executor(method, params):
+        calls.append((method, params))
+        return await asyncio.to_thread(engine.call, method, params)
+
+    async def stop_using():
+        await asyncio.sleep(0.12)  # exceeds the initial wait and a readiness wait
+        native.focused = "field selected by the human"
+        native.busy = False
+
+    async def run(_selection, tools, *_args):
+        turns.append("one model turn")
+        indexed = {tool.name: tool for tool in tools}
+        idle = asyncio.create_task(stop_using())
+        parts = await indexed["reach_action"].handler({"action": "click", "params": {"x": 10}}, None)
+        await idle
+        refreshed = json.loads(parts[0].text)
+        assert refreshed["code"] == "reobserve_required"
+        assert refreshed["effect"] == "none"
+        assert refreshed["observation"]["focused"] == native.focused
+        assert native.effects == []
+        await indexed["reach_action"].handler({"action": "click", "params": {"x": 80}}, None)
+        await indexed["reach_observe"].handler({}, None)
+        await indexed["submit_result"].handler(
+            {"status": "completed", "summary": "saved", "evidence": native.focused}, None
+        )
+        return {"state": "success", "usage": None}
+
+    monkeypatch.setattr(intel, "_run_agent", run)
+    try:
+        result = await intel.perform("save", {"id": "window"}, executor, limits={"max_seconds": 2})
+        assert result["status"] == "completed"
+        assert turns == ["one model turn"]
+        assert native.effects == [{"x": 80}]
+        assert [params["params"] for method, params in calls if method == "desktop.action"] == [
+            {"x": 10},
+            {"x": 80},
+        ]
+        assert sum(receipt.get("code") == "yielded" for receipt in result["receipts"]) >= 2
+        assert any(method == "control.wait_ready" for method, _ in calls)
+        assert not any(method == "control.resume" for method, _ in calls)
+    finally:
+        engine.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["target_stopped", "action_outcome_unknown"])
+async def test_waiting_task_never_recovers_stop_or_unknown_effect(monkeypatch, failure):
+    calls = []
+
+    async def executor(method, params):
+        calls.append(method)
+        if method == "desktop.action":
+            raise ReachError(
+                "yielded", "busy", details={"effect": "none", "generations": {"device": 0, "window": 0}}
+            )
+        raise ReachError(failure, "do not retry")
+
+    async def run(_selection, tools, *_args):
+        action = next(tool for tool in tools if tool.name == "reach_action")
+        with pytest.raises(Exception, match="target_stopped|outcome is unknown"):
+            await action.handler({"action": "click", "params": {}}, None)
+        return {"state": "failure", "usage": None}
+
+    monkeypatch.setattr(intel, "_run_agent", run)
+    result = await intel.perform("save", {"id": "window"}, executor)
+    assert result["status"] == "partial"
+    assert calls == ["desktop.action", "control.wait_ready"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("details", [{}, {"effect": "none"}, {"generations": {"device": 0, "window": 0}}])
+async def test_activity_error_without_no_input_and_original_stop_evidence_is_terminal(monkeypatch, details):
+    calls = []
+
+    async def executor(method, params):
+        calls.append(method)
+        raise ReachError(
+            "user_active", "activity needs its original no-input and Stop evidence", details=details
+        )
+
+    async def run(_selection, tools, *_args):
+        action = next(tool for tool in tools if tool.name == "reach_action")
+        with pytest.raises(Exception, match="user_active"):
+            await action.handler({"action": "click", "params": {}}, None)
+        return {"state": "failure", "usage": None}
+
+    monkeypatch.setattr(intel, "_run_agent", run)
+    result = await intel.perform("save", {"id": "window"}, executor)
+    assert result["status"] == "partial"
+    assert calls == ["desktop.action"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limits", [{"max_actions": 2}, {"max_seconds": 0.04}])
+async def test_activity_wait_obeys_action_and_elapsed_limits(monkeypatch, limits):
+    calls = []
+
+    async def executor(method, params):
+        calls.append((method, params))
+        raise ReachError(
+            "yielded", "still busy", details={"effect": "none", "generations": {"device": 0, "window": 0}}
+        )
+
+    async def run(_selection, tools, *_args):
+        with pytest.raises(Exception, match="limit reached"):
+            await next(tool for tool in tools if tool.name == "reach_action").handler(
+                {"action": "click", "params": {}}, None
+            )
+        return {"state": "failure", "usage": None}
+
+    monkeypatch.setattr(intel, "_run_agent", run)
+    result = await intel.perform("save", {"id": "window"}, executor, limits=limits)
+    assert result["limit_reached"] is True
+    assert result["status"] == "partial"
+    assert len(calls) == 2
+    assert all(params.get("wait_seconds", 0) <= limits.get("max_seconds", 120) for _, params in calls)

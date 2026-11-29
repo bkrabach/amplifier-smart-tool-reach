@@ -67,6 +67,18 @@ METHODS = {
     "environment.list": ("List private Linux desktops and their process state", {}),
     "environment.close": ("Close a selected private desktop and its apps", {"name": "desktop name"}),
     "control.status": ("Read durable Stop state", {"scope": "device, target ID or task:ID"}),
+    "control.wait_ready": (
+        "Wait without input, then return a fresh observation for replanning",
+        {
+            "target": "selected target object or ID",
+            "route": "desktop or browser",
+            "action": "intended action, used only to determine its activity scope",
+            "params": "intended action arguments; never dispatched by this method",
+            "wait_seconds": "bounded idle wait, 0 to 30 seconds; default 10",
+            "generations": "Stop generation snapshot from a known no-input yielded result",
+            "screenshot": "boolean, default true",
+        },
+    ),
     "control.stop": ("Stop a selected scope durably", {"scope": "default device"}),
     "control.resume": (
         "Deliberately clear a particular Stop generation",
