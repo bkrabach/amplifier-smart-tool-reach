@@ -98,8 +98,17 @@ def test_browser_mode_blocks_every_full_route_and_batch_preflights(tmp_path):
             with pytest.raises(ReachError) as denied:
                 client.call(method, {"path": str(path), "access_mode": "full-computer"})
             assert denied.value.code == "access_denied"
-        with pytest.raises(ReachError):
-            client.call("browser.open", {"executable_path": sys.executable})
+        for options in (
+            {"executable_path": sys.executable},
+            {"args": ["--load-extension=/tmp/untrusted"]},
+            {"user_data_dir": str(tmp_path)},
+            {"env": {"LD_PRELOAD": "untrusted"}},
+            {"channel": sys.executable},
+        ):
+            with pytest.raises(ReachError) as launch:
+                client.call("browser.open", options)
+            assert launch.value.code == "access_denied"
+        engine._authorize("browser.open", {"channel": "msedge", "headless": True}, "browser-only")
         with pytest.raises(ReachError):
             client.call(
                 "operations.batch",

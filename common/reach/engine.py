@@ -147,11 +147,29 @@ class Engine:
                 "access_denied",
                 "This connection has browser-only access. Full-computer access is required for this operation.",
             )
-        if method == "browser.open" and params.get("executable_path"):
-            raise ReachError(
-                "access_denied",
-                "A custom executable requires full-computer access. Select an installed browser channel instead.",
-            )
+        if method == "browser.open":
+            options = {"url", "headless", "channel", "viewport", "work", "task"}
+            channels = {
+                None,
+                "chromium",
+                "chrome",
+                "chrome-beta",
+                "chrome-dev",
+                "chrome-canary",
+                "msedge",
+                "msedge-beta",
+                "msedge-dev",
+                "msedge-canary",
+            }
+            if (
+                set(params) - options
+                or not isinstance(params.get("channel"), (str, type(None)))
+                or params.get("channel") not in channels
+            ):
+                raise ReachError(
+                    "access_denied",
+                    "Browser-only access can launch a supported browser channel in an isolated profile. Custom executables, profiles and launch options require full-computer access.",
+                )
 
     async def _invoke(self, function, *args, **kwargs):
         if inspect.iscoroutinefunction(function):
