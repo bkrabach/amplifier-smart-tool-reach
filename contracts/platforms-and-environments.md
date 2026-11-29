@@ -1,35 +1,33 @@
 # Platforms and environments
 
-For people selecting where work runs. Native Windows, macOS and Ubuntu/Linux are
-first-release targets; state the qualified versions, architectures and backends.
-Existing signed-in sessions and separate environments are equally important.
+Native Windows, macOS and Ubuntu/Linux are targets. Publish actual qualified OS,
+architecture and backend coverage; signed-in sessions and private environments
+are equally important.
 
 | Target | Promise |
 | --- | --- |
-| Windows | Native helper works without WSL. A WSL caller can also reach it. |
-| macOS | Stable app identity and guided capture/input grants; normal updates preserve identity. |
-| Linux desktop | Explicit display/session and capability reporting. X11 and Wayland claims require their own evidence. |
-| Headless Linux | Browser-only work needs no desktop. Reach can create a private graphical desktop for native apps. |
+| Windows | Native helper works without WSL; WSL/container callers reach that Windows helper explicitly. |
+| macOS | Signed app with stable OS identity, guided grants and updates preserving pairings/permissions where the OS permits. |
+| Linux desktop | Explicit display/session; X11 and Wayland claims require their own evidence. |
+| Headless Linux | Browser-only needs no desktop; a named private desktop supports native apps and dialogs. |
 
-A caller can choose an existing browser or a separate profile. Preserve that
-choice across reconnects. Browser viewport streaming is not a promise of native
-chrome or seamless conversion from a headless browser to a visible one.
+Use Microsoft Edge when installed, preserving explicit browser selection. Existing
+signed-in profiles use a companion extension and optional debugging capabilities;
+independent work can use a separate browser/profile. Browser-only mode does not
+silently request full desktop authority.
 
-Reach can create, list, reconnect to and close a named private Linux desktop.
-Its windows, focus and input are separate from the physical desktop. Applications
-survive caller/viewer disconnects. Viewing does not interrupt work; viewer input
-follows [Coexistence](coexistence-and-recovery.md). The task can prepare this
-runtime without another routine approval when no particular existing session is
-required. Make temporary versus retained lifetime clear; disconnect is not cleanup.
+Ship the fixed-identity extension directly with repository releases, not browser
+stores. Install/register its native connection and assist supported per-profile
+sideloading. An authorized native agent may operate visible setup controls. Do not
+modify protected browser preferences or claim universal silent off-store install.
+Keep one stable managed folder; validate candidate bytes, flush retained evidence,
+reload the extension without refreshing tabs, then verify profile/build identity.
 
-A private screen is UI separation, not filesystem/process/network isolation.
-Containers or VMs may supply additional isolation. Reach works standalone and can
-also use environments provided by other tools without becoming a VM manager.
+Private Linux desktops can be created, listed, reconnected, viewed and closed.
+Apps survive caller/viewer disconnect. Viewer input follows coexistence rules;
+disconnect is not cleanup. UI separation is not filesystem/network isolation.
 
-A container caller explicitly selects its own runtime, parent-host helper, or
-remote device. A bare container is not a desktop. Missing dependencies or unsupported
-features produce a specific remedy; do not silently switch accounts or targets.
-
-Signed-in interactive sessions and Reach-created Linux sessions come first.
-Unattended unlock/preboot support comes later. Exact backends and packaging remain
-flexible. Enforced OS/organization policy is reported accurately rather than disabled.
+Container callers explicitly select container runtime, parent helper or remote
+helper. A bare container is not a desktop. Other tools may provide environments;
+Amplifier Reach need not become a VM manager. Unlock/preboot and hosted relay are
+later extensions. Report enforced OS/organization policy accurately.

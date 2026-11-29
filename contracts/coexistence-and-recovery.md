@@ -1,36 +1,30 @@
 # Coexistence and recovery
 
-For people sharing a device and every caller. Independent work continues;
-conflicting work yields automatically. Explicit Stop stays stopped.
+Independent work continues; conflicting work yields. Interrupt ends current work,
+not future authority. These rules apply to direct, scripted and model-backed use.
 
-- Prefer background or private-session actions. Coordinate only actual shared
-  effects: target mutation, app focus, clipboard or global input. Use the smallest
-  scope the backend can distinguish and report broader limitations honestly.
-- When global foreground/input is necessary, wait for idle. Native input may bring
-  the selected window forward and leave it there. Each call releases held input
-  and its action lock; it does not automatically restore the previous focus.
-  Human input requests immediate cancellation at the next cancellable boundary;
-  release held keys/buttons. Already delivered OS events cannot be undone.
-  Do not restore stale focus or clipboard content over a newer human change.
-- Ordinary activity is temporary. Once quiet, re-observe and continue within the
-  existing task. Own synthetic input must not cause an endless activity pause.
-  Unrelated apps and private desktops remain available.
-- Stop is durable for the selected task, target or device, including queued input.
-  Idle, reconnect and helper restart do not clear it. Status, held-input release
-  and explicitly requested cleanup remain available. A deliberate scoped Resume
-  clears the corresponding Stop; an older Resume cannot clear a newer Stop.
-- Integrated chat Resume reaches the helper without a terminal or another approval
-  screen. Report its actual acceptance. A genuinely ambiguous target or unavailable
-  connection is a concrete problem, not a reason to repeat a clear permission request.
-- After uncertain effects, inspect actual state before replay. Reconnection does
-  not duplicate acknowledged work. Do not promise exactly-once effects in arbitrary apps.
-- Any caller with device access can inspect, stop, resume or clean up the selected
-  work without creator permission. Prevent conflicting simultaneous actions without
-  permanent creator ownership. Report remaining in-flight or uncertain work.
+- Prefer background or private-session operations. Coordinate actual conflicts:
+  target mutation, focus, clipboard or global input. Human activity on an unrelated
+  tab need not block a background read. State broader backend limits honestly.
+- Before foreground input, wait for idle. Human keyboard/mouse activity requests
+  cancellation at the next cancellable boundary. Release held keys/buttons and
+  avoid restoring stale focus or clipboard over a newer human change.
+- Ordinary activity clears automatically. Re-observe before continuing; synthetic
+  input must not indefinitely pause its own task. Report yielded/no-input separately
+  from interrupted/partially delivered input.
+- Interrupt cancels affected active and queued work. Late requests from that work
+  cannot revive after idle, reconnect or restart. Preserve only cancellation and
+  outcome information needed for correctness; no durable stopped latch or required
+  human Resume. A fresh attempt may be initiated autonomously after idle/readback.
+- Already delivered effects cannot be recalled. Settle held-input cleanup before
+  another operation uses the same input lane. Return partial or uncertain effects
+  and make readback possible before retry; never promise arbitrary exactly-once UI.
+- Show actual working/waiting/cancelling activity without taking focus or obscuring
+  model screenshots. Use verified capture exclusion or a nonoverlapping/tray
+  fallback. Do not hide real target pixels to conceal an indicator.
+- Any connected caller within its access mode can inspect, interrupt and clean up
+  selected work. No creator-only ownership or separate recovery approval.
 
-Idle timing, sensors and scheduling remain implementation choices. Tests must
-show their limits rather than claim perfect activity detection or instant preemption.
-
-**Check:** unrelated typing continues; same-target typing yields and later resumes;
-interrupted drag releases buttons; Stop survives restarts; stale Resume loses;
-readback prevents a repeated click; a second caller can recover the work.
+**Check:** unrelated background work; real human yield and idle retry; interruption
+of queued input, held keys and a batch; no late action after reconnect; a fresh
+attempt succeeds without Resume; screenshot content and user focus remain intact.

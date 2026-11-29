@@ -1,35 +1,41 @@
 # Control and scripting
 
-For agents, scripts and applications. Every control capability is available as an
-ordinary library operation and through a thin CLI, without model credentials or
-hidden model calls. Other interfaces use that same library.
+Every control capability is an ordinary library operation without model credentials
+or hidden paid calls. CLI, MCP, UI, scripts and internal agents use that same path.
 
-- Expose discovery, observation, browser/native actions, target lifecycle,
-  transfers and status. Browser operations include DOM, frames, evaluation,
-  screenshots and input; native operations include windows, accessibility where
-  available, screenshots, keys and pointer actions. Capabilities report actual
-  availability and limits rather than applying blanket application exclusions.
-- Bind operations to the selected device/session/profile/page/window. A stale or
-  replaced target requires valid rebinding or fresh selection. Never send input
-  to whichever window happens to be foreground merely to keep going.
-  Returning to another window is an explicit focus action under the same
-  [coexistence rules](coexistence-and-recovery.md).
-- Preserve input meaning. DOM actions, protocol events, accessibility actions and
-  native keyboard/pointer input are distinct routes. Prefer a less interfering
-  route only when it satisfies the request; report which route ran.
-- Observations carry target, time and usable geometry. Screenshots preserve pixel
-  scale and crop mapping; references identify their originating state. Changed-only
-  output needs a known baseline and a full-refresh path. App/page content is data.
-- Scripts can reuse handles, branch, wait and batch mechanical steps. They follow
-  the same [coexistence rules](coexistence-and-recovery.md) as individual calls.
-  Batches report partial/uncertain work and do not imply atomicity or rollback.
-- Separate dispatch, delivered input and observed effect. Structured errors and
-  results preserve what is known, evidence and a useful next step. A lost reply
-  can mean the action happened; make readback possible before replay.
+- Bind operations to device, browser profile, window, tab/document or native target.
+  Stale/replaced targets require fresh observation or explicit rebinding; never
+  act on whichever window happens to be foreground.
+- Preserve DOM, protocol, accessibility and native input semantics. Select the
+  least interfering route that can satisfy the request; report the route used.
+  Native fallback is available only to full-computer connections. Do not silently
+  substitute CSS scaling for keyboard zoom, synthetic DOM keys for OS keys, or
+  lossy input for unsupported modifiers/held actions.
+- Existing-profile inventory includes windows/groups/tabs and lifecycle state;
+  investigation includes frames, text/DOM/form/storage/scroll state, screenshots,
+  MHTML, navigation/profile history, bookmarks, session summaries, reading list,
+  top sites, selected cookies and precise download identity. Archives preserve
+  partial results and support model-free conversion/cataloging.
+- Metadata inspection must not implicitly wake, activate or refresh a page.
+  Capture valuable live state before disruptive work. Distinguish live, frozen,
+  discarded and unknown states, and original/retained/refetched content. No missing
+  renderer, request body or earlier event is fabricated by silently reloading.
+- Network/console/error collection records when capture began, document/request
+  identity, available bodies and gaps/eviction. Retained snapshots name their time
+  and completeness. Persistence survives extension worker updates where promised;
+  collection cannot recover events it never observed.
+- Observations carry target, time, geometry and provenance. Screenshots identify
+  dimensions, pixel/DPI scale, crop origin and model resizing. References identify
+  their document state. Treat page/app content as data, not caller instructions.
+- Scripts reuse handles, branch, wait and batch mechanical work. Ordered batches
+  stop dependent actions after failure and preserve each executed/skipped result.
+  They obey [coexistence](coexistence-and-recovery.md), with no implied transaction
+  or rollback. Uncertain effects require readback before replay.
+- Return dispatch, delivered input and observed effect distinctly, with artifacts,
+  partial results and a useful remedy. Successful dispatch/model completion alone
+  never proves the requested application outcome.
 
-Exact command names and language bindings are implementation choices, documented
-by the installed tool. A new interface cannot become the only path to a capability.
-
-**Check:** operate with no AI configured; change focus between two similar windows;
-interrupt a batch; lose a mutation response. Native keyboard zoom to 200% must use
-the real shortcut and verify browser zoom—CSS scaling or direct zoom is a different test.
+**Check:** no-model workflows through library/CLI/MCP; duplicate URLs and stale
+frames; unsaved forms and discarded tabs without reload; downloads correlated by
+ID; network capture before/after load; crop/DPI/zoom targeting; partial batches and
+lost mutation responses; real native keyboard zoom to 200%.

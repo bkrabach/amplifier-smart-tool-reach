@@ -1,8 +1,8 @@
-# Working on Reach
+# Working on Amplifier Reach
 
-Reach is a standalone Smart Tool. Its library, CLI, MCP adapter and device helpers
+Amplifier Reach is a standalone Smart Tool. Its library, CLI, MCP adapter and device helpers
 work without an enclosing application such as Amplifier Unified. Future host
-integrations consume Reach's public interfaces; they are separate assignments.
+integrations consume Amplifier Reach's public interfaces; they are separate assignments.
 
 Read [the vision](docs/VISION.md), [contracts](contracts/README.md), relevant code,
 and existing work before changing behavior. We apply the
@@ -39,15 +39,15 @@ working agreements, not approval forms. Converge is guidance, not a dependency.
 - Direct control must work without an AI provider. Optional intelligence uses
   Amplifier Agent over the same ordinary operations. Never hide a paid call inside
   a direct operation.
-- Keep target identity, input semantics, automatic activity yield, sticky Stop,
-  and uncertain-outcome readback intact. No creator-only resource permissions.
+- Keep target identity, input semantics, automatic activity yield, transient interruption,
+  and uncertain-outcome readback intact. No persistent stopped latch or human Resume. No creator-only resource permissions.
 - Errors should tell an agent what happened and how to continue. Preserve useful
   partial results; do not report a dispatch as an observed application result.
 
 ## Develop and verify
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md) for setup and checks. Installed help is
-the usage authority; use `reach --help` and the relevant capability help before
+the usage authority; use `amplifier-reach --help` and the relevant capability help before
 invocation. A supported calling host needs a successful operation through that
 host, not just a running helper or listed MCP tool.
 
