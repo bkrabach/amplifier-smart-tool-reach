@@ -26,7 +26,7 @@ Read capability help before preparing an optional browser or private desktop.
 
 Common library code lives in `common/`; native adapters and their packaging live
 under `platforms/<os>/`. Tests mirror those boundaries. Shared state, transport,
-Stop/Resume and model configuration belong in common code.
+Interruption and model configuration belong in common code.
 
 A change should include meaningful regression checks, updated help when needed,
 and relevant installed-platform results. Keep evidence and known limitations

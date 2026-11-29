@@ -86,3 +86,21 @@ def test_tls_pair_call_revoke_existing_connection(tmp_path):
         server.shutdown()
         server.server_close()
         engine.close()
+
+
+def test_brand_update_reuses_legacy_pairing_store(tmp_path, monkeypatch):
+    from amplifier_reach.state import state_directory
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.delenv("AMPLIFIER_REACH_STATE_DIR", raising=False)
+    monkeypatch.delenv("REACH_STATE_DIR", raising=False)
+    monkeypatch.setattr("amplifier_reach.state.sys.platform", "linux")
+    legacy = Store(tmp_path / "reach")
+    device_id = legacy.get("device_id")
+    linked = legacy.pair(legacy.new_pairing_code(), "existing caller")
+    (tmp_path / "amplifier-reach").mkdir()
+    assert state_directory() == legacy.path
+    current = Store()
+    assert current.get("device_id") == device_id
+    assert current.authenticate(linked["token"]) == linked["link_id"]
+    monkeypatch.setenv("AMPLIFIER_REACH_STATE_DIR", str(tmp_path / "chosen"))
+    assert state_directory() == tmp_path / "chosen"

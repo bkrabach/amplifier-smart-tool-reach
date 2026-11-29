@@ -32,7 +32,7 @@ observations from intended contracts.
 
 | Platform | Download | Open |
 | --- | --- | --- |
-| macOS Apple silicon / Intel | `amplifier-reach-<version>-macos-arm64.dmg` / `amplifier-reach-<version>-macos-x86_64.dmg` | Copy **Amplifier Amplifier Reach.app** into Applications and open it. |
+| macOS Apple silicon / Intel | `amplifier-reach-<version>-macos-arm64.dmg` / `amplifier-reach-<version>-macos-x86_64.dmg` | Copy **Amplifier Reach.app** into Applications and open it. |
 | Windows x64 / ARM64 | `amplifier-reach-windows-x86_64.zip` / `amplifier-reach-windows-arm64.zip` | Extract the whole folder, then open `amplifier-reach.exe`. WSL is optional. |
 | Linux x64 / ARM64 | `amplifier-reach-linux-x86_64.tar.gz` / `amplifier-reach-linux-aarch64.tar.gz` | Extract the whole folder, then run `amplifier-reach`. |
 

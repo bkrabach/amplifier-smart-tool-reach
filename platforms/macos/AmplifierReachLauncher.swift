@@ -167,7 +167,7 @@ final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
             let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
             let current = base.appendingPathComponent("Amplifier Reach")
             let legacy = base.appendingPathComponent("Reach")
-            root = !FileManager.default.fileExists(atPath:current.path) && FileManager.default.fileExists(atPath:legacy.appendingPathComponent("reach.sqlite3").path) ? legacy : current
+            root = !FileManager.default.fileExists(atPath:current.appendingPathComponent("reach.sqlite3").path) && FileManager.default.fileExists(atPath:legacy.appendingPathComponent("reach.sqlite3").path) ? legacy : current
         }
         var state = "idle"
         if server?.isRunning == true,

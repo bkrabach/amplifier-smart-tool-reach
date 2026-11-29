@@ -133,14 +133,19 @@ def run(args):
         record("installed_native_keyboard", {"value": "Packaged native ✓", "delivery": "native-hid"})
         shot = call("desktop.observe", {"target": target, "screenshot": True})["screenshot"]
         record("installed_window_capture", {k: v for k, v in shot.items() if k != "base64"})
-        stopped = call("control.stop", {"scope": target["id"]})
+        old = call("desktop.observe", {"target": target, "screenshot": False})["work"]
+        call("control.stop", {"scope": target["id"]})
         status = call("control.status", {"scope": target["id"]})
-        assert status["stopped"] is True
-        record("installed_stop_status", status)
-        call("control.resume", {"scope": target["id"], "generation": stopped.get("generation")})
-        resumed = call("control.status", {"scope": target["id"]})
-        assert resumed["stopped"] is False
-        record("installed_scoped_resume", resumed)
+        assert status["stopped"] is False
+        record("installed_interruption_without_persistent_lock", status)
+        fresh = call("desktop.observe", {"target": target, "screenshot": False})
+        assert fresh["work"] != old
+        field = node(target, identifier="reach-entry-A")
+        result = call("desktop.action", {"target": target, "action": "set_value",
+                      "params": {"ref": field["ref"], "text": "Fresh work without Resume"},
+                      "work": fresh["work"]})
+        assert node(target, identifier="reach-entry-A")["value"] == "Fresh work without Resume"
+        record("installed_fresh_input_without_resume", {"request_id": result["request_id"]})
         report["passed"] = True
     except BaseException as error:
         report.update(passed=False, error=str(error))

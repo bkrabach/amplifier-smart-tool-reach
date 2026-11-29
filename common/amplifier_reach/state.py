@@ -35,7 +35,7 @@ def state_directory():
         current, legacy = base / "amplifier-reach", base / "reach"
     # Keep identity, pairings and certificates where an existing installation
     # wrote them. Do not copy a live database or create two authorities.
-    return legacy if not current.exists() and (legacy / "reach.sqlite3").exists() else current
+    return legacy if not (current / "reach.sqlite3").exists() and (legacy / "reach.sqlite3").exists() else current
 
 
 def digest(value):

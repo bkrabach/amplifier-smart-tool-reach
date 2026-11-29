@@ -40,9 +40,9 @@ verified by native hit testing on that exact window, then verify foreground agai
 It never types an activation key into an unrelated application.
 
 `set_cancel_event()` makes native sequences and UIA helper waits cancellable.
-`release_inputs()` releases Amplifier Reach's held keys/buttons. Durable Stop/Resume,
+`release_inputs()` releases Amplifier Reach's held keys/buttons. Interruption,
 automatic waiting and retry after re-observation are common-engine behavior.
-Calling the raw adapter does not itself create a durable Stop store.
+Calling the raw adapter does not itself create an interruption epoch.
 
 Window capture uses PrintWindow and includes physical bounds, pixel dimensions
 and origin. Some applications do not render through that API; a successful bitmap
@@ -84,6 +84,6 @@ tailscale serve --tcp=7332 off
 ```
 
 `tests/windows/binary_smoke.py` exercises the downloadable executable, its visible
-dashboard, TLS pairing, native UIA/PNG, activity retry, and Stop across restart.
+dashboard, TLS pairing, native UIA/PNG, activity retry, and stale-work rejection across restart.
 Its optional WSL check calls the outer Windows helper over the configured route;
 WSL is a caller in that test, never a dependency of the Windows adapter.

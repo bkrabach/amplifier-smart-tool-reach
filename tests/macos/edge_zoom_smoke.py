@@ -156,13 +156,14 @@ def main():
 
         def key(value):
             before = ratio()
+            work = engine.call("desktop.observe", {"target": target, "screenshot": False})["work"]
             try:
                 receipt = engine.call(
                     "desktop.action",
-                    {"target": target, "action": "keys", "params": {"keys": value}, "wait_seconds": 30},
+                    {"target": target, "action": "keys", "params": {"keys": value}, "wait_seconds": 30, "work": work},
                 )
             except AmplifierReachError as error:
-                if error.code != "stopped":
+                if error.code != "human_requested":
                     # Observe an uncertain result without replaying the key.
                     failure = {"keys": value, "ratio_before": before, "error": str(error)}
                     try:
@@ -254,30 +255,23 @@ def main():
                 raise RuntimeError("The desktop stayed active; initial keyboard reset did not run")
             baseline = ratio()
             device_id = engine.call("system.info")["device_id"]
-            stop = engine.call("control.stop", {"scope": target["id"]})
-            if engine is not None:
-                engine.close()
+            old_work = engine.call("desktop.observe", {"target": target, "screenshot": False})["work"]
+            interrupted = engine.call("control.stop", {"scope": target["id"]})
+            engine.close()
             engine = PackagedEngine(args.binary.resolve(), state, args.revision)
             status = engine.call("control.status", {"scope": target["id"]})
-            assert status["stopped"] is True and status["scope"] == target["id"]
-            assert status["generation"] == stop["generation"]
+            assert status["stopped"] is False and status["scope"] == target["id"]
+            assert status["generation"] == interrupted["generation"]
             assert engine.call("system.info")["device_id"] == device_id
-            report["stop_persistence"] = {
-                "before_restart": stop,
-                "after_restart": status,
-                "device_identity_preserved": True,
-            }
             try:
-                key("cmd+=")
+                engine.call("desktop.action", {"target": target, "action": "keys",
+                            "params": {"keys": "cmd+="}, "work": old_work})
             except AmplifierReachError as error:
-                assert error.code == "stopped", error.code
+                assert error.code == "human_requested", error.code
             else:
-                raise AssertionError("Explicit Stop allowed native input")
+                raise AssertionError("Old helper work permitted native input")
             assert ratio() == baseline
-            checks.append("explicit_stop_survives_engine_restart_and_blocks_native_input")
-            engine.call("control.resume", {"scope": target["id"], "generation": stop["generation"]})
-            assert engine.call("control.status", {"scope": target["id"]})["stopped"] is False
-            checks.append("scoped_resume_clears_only_requested_stop")
+            checks.append("interruption_and_restart_fence_old_input_without_resume_lock")
             engine.call("control.activity", {"scope": target["id"]})
             assert key("cmd+=") is False
             assert ratio() == baseline

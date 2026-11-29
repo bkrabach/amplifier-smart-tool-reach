@@ -78,6 +78,6 @@ def open_local_dashboard(state_dir=None):
         or connection["device_id"] != info.get("device_id")
     ):
         raise AmplifierReachError(
-            "device_identity_changed", "The local Amplifier Reach connection changed. Quit and reopen AmplifierReach."
+            "device_identity_changed", "The local Amplifier Reach connection changed. Quit and reopen Amplifier Reach."
         )
     return open_dashboard(connection)

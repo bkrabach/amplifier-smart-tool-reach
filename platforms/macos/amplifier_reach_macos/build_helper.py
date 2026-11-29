@@ -31,8 +31,8 @@ def build(output: Path, *, identity: str | None = None, universal: bool = False)
                 "CFBundleDisplayName": "Amplifier Reach Control",
                 "CFBundleExecutable": "amplifier-reach-macos-helper",
                 "CFBundlePackageType": "APPL",
-                "CFBundleShortVersionString": "0.1.3",
-                "CFBundleVersion": "0.1.3",
+                "CFBundleShortVersionString": "0.2.0",
+                "CFBundleVersion": "0.2.0",
                 "LSUIElement": True,
                 "LSMinimumSystemVersion": "13.0",
                 "NSHighResolutionCapable": True,
@@ -45,7 +45,7 @@ def build(output: Path, *, identity: str | None = None, universal: bool = False)
     if universal:
         pieces = []
         for arch in ("arm64", "x86_64"):
-            piece = output / f"reach-macos-helper-{arch}"
+            piece = output / f"amplifier-reach-macos-helper-{arch}"
             subprocess.run(command[:-1] + [str(piece), "-target", f"{arch}-apple-macos13.0"], check=True)
             pieces.append(piece)
         subprocess.run(

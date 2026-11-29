@@ -89,8 +89,12 @@ class AmplifierReach:
     async def acall(self, method, params=None, *, request_id=None):
         return await asyncio.to_thread(self.call, method, params, request_id=request_id)
 
-    def stop(self, scope="device"):
+    def interrupt(self, scope="device"):
         return self.call("control.stop", {"scope": scope})
+
+    def stop(self, scope="device"):
+        """Compatibility spelling for interrupt."""
+        return self.interrupt(scope)
 
     def begin(self, target, *, route="browser", task=None, screenshot=True):
         """Observe the target and obtain a reference for cancellable related calls."""

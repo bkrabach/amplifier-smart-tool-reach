@@ -30,7 +30,7 @@ event's `dispatched` result is not proof of the app's final effect: observe it.
 
 The helper watches physical input, ignores its tagged events, and releases held
 input when cancelled. `set_cancel_event()` and `release_inputs()` connect a host's
-Stop to an in-flight action. The common Amplifier Reach controller owns durable Stop and
+Stop to an in-flight action. The common Amplifier Reach controller owns interruption and
 automatic idle continuation. `activity()` reports app idle plus desktop idle;
 native foreground operations need the latter. The helper independently yields
 when the desktop was active within the last second or physical input is still

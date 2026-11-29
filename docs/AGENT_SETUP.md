@@ -144,8 +144,7 @@ Both transports expose ordinary operation and interruption tools:
 | --- | --- |
 | `amplifier_reach_methods` | List ordinary operations and the selected device's capabilities. |
 | `amplifier_reach_call` | Call one operation with its parameters and optional request ID. |
-| `amplifier_reach_stop` | Stop the selected scope (device by default). |
-| `amplifier_reach_resume` | Compatibility no-op; new work needs no Resume. |
+| `amplifier_reach_interrupt` | Cancel current/queued work in the selected scope (device by default). |
 
 For a new `amplifier_reach_call`, omit `request_id`; Amplifier Reach generates a unique ID. Reuse a
 returned ID only to recover that same operation after a lost reply. Fixed labels

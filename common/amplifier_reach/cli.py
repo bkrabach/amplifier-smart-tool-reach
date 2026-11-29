@@ -41,7 +41,7 @@ def main(argv=None):
     ))
     parser.add_argument("-V", "--version", action="version", version=__version__)
     parser.add_argument("--state-dir")
-    parser.add_argument("--device", default=os.getenv("AMPLIFIER_REACH_DEVICE", "default"))
+    parser.add_argument("--device", default=os.getenv("AMPLIFIER_REACH_DEVICE", os.getenv("REACH_DEVICE", "default")))
     sub = parser.add_subparsers(dest="command", required=True)
     def command_parser(name, **kwargs):
         return _help(sub.add_parser(name, add_help=False, **kwargs), name)

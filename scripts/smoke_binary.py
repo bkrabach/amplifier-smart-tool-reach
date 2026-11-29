@@ -157,8 +157,7 @@ def main():
             assert {tool["name"] for tool in mcp("tools/list")["tools"]} == {
                 "amplifier_reach_call",
                 "amplifier_reach_methods",
-                "amplifier_reach_stop",
-                "amplifier_reach_resume",
+                "amplifier_reach_interrupt",
             }
             assert mcp_call("system.info")["device_id"] == info["device_id"]
             page = call("browser.open")["result"]["target"]
@@ -189,10 +188,9 @@ def main():
             stop()
             connection = start()
             assert call("system.info")["device_id"] == info["device_id"]
-            stopped = call("control.status")
-            assert stopped["stopped"]
-            assert call("browser.open")["error"]["code"] == "stopped"
-            call("control.resume", {"generation": stopped["generation"]})
+            interrupted = call("control.status")
+            assert interrupted["stopped"] is False
+            assert interrupted["generation"] > 0
             page = call("browser.open")["result"]["target"]
             call("browser.close", {"target": page})
             report = {
@@ -206,9 +204,8 @@ def main():
                     "observed_form_effect",
                     "screenshot",
                     "device_identity_after_restart",
-                    "durable_stop",
-                    "stop_rejects_input",
-                    "explicit_resume",
+                    "interruption_epoch_after_restart",
+                    "fresh_work_without_resume",
                 ],
             }
         finally:

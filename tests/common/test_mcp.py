@@ -73,7 +73,7 @@ def test_http_initialize_discover_call_stop_and_restart_session(endpoint):
     ready = http.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"})
     assert ready.status_code == 202 and ready.content == b""
     listed = rpc(http, "tools/list").json()["result"]["tools"]
-    assert {x["name"] for x in listed} == {"amplifier_reach_call", "amplifier_reach_methods", "amplifier_reach_stop", "amplifier_reach_resume"}
+    assert {x["name"] for x in listed} == {"amplifier_reach_call", "amplifier_reach_methods", "amplifier_reach_interrupt"}
     info = value(rpc(http, "tools/call", {"name": "amplifier_reach_call", "arguments": {"method": "system.info"}}))
     assert info["device_id"] == link["device_id"]
     assert (
@@ -195,7 +195,7 @@ def test_http_cli_starts_for_saved_device_without_exposing_credentials(endpoint,
             # Preserve the real module entry point, but capture the child's stack
             # if startup crosses the old test's threshold. No product timeout changes.
             "import faulthandler, runpy; faulthandler.dump_traceback_later(15); "
-            "runpy.run_module('amplifier-reach', run_name='__main__')",
+            "runpy.run_module('amplifier_reach', run_name='__main__')",
             "--state-dir",
             str(state),
             "--device",
@@ -412,7 +412,7 @@ async def test_official_sdk_http_client_initialize_list_call_and_image(endpoint)
                 initialized = await asyncio.wait_for(session.initialize(), 10)
                 assert initialized.server_info.name == "amplifier-reach"
                 listed = await session.list_tools()
-                assert len(listed.tools) == 4
+                assert {tool.name for tool in listed.tools} == {"amplifier_reach_call", "amplifier_reach_methods", "amplifier_reach_interrupt"}
                 result = await session.call_tool("amplifier_reach_call", {"method": "system.info"})
                 assert not result.is_error
                 assert json.loads(result.content[0].text)["device_id"] == link["device_id"]

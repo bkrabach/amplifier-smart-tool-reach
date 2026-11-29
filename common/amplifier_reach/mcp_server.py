@@ -35,15 +35,11 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
-        "name": "amplifier_reach_stop",
+        "name": "amplifier_reach_interrupt",
         "description": "Cancel current work in the selected scope and release held input. Reports human_requested; future work is not locked out.",
         "inputSchema": {"type": "object", "properties": {"scope": {"type": "string"}}},
     },
-    {
-        "name": "amplifier_reach_resume",
-        "description": "Deprecated compatibility operation. New work never requires Resume.",
-        "inputSchema": {"type": "object", "properties": {"scope": {"type": "string"}}},
-    },
+
 ]
 
 
@@ -111,6 +107,13 @@ def dispatch(client, message, *, supported_versions=PROTOCOL_VERSIONS):
         result = {}
     elif method == "tools/call":
         name = params.get("name")
+        if not isinstance(name, str):
+            return rpc_error(-32602, "Tool name must be a string.", request_id)
+        # Existing saved callers keep working; discovery promotes one current interface.
+        aliases = {"reach_call": "amplifier_reach_call", "reach_methods": "amplifier_reach_methods",
+                   "reach_stop": "amplifier_reach_interrupt", "amplifier_reach_stop": "amplifier_reach_interrupt"}
+        legacy_resume = name in {"reach_resume", "amplifier_reach_resume"}
+        name = "amplifier_reach_interrupt" if legacy_resume else aliases.get(name, name) if isinstance(name, str) else name
         tool = next((tool for tool in TOOLS if tool["name"] == name), None)
         if tool is None:
             return rpc_error(-32602, "Unknown Amplifier Reach tool.", request_id)
@@ -135,7 +138,7 @@ def dispatch(client, message, *, supported_versions=PROTOCOL_VERSIONS):
                 value = client.call(
                     arguments["method"], arguments.get("params"), request_id=arguments.get("request_id")
                 )
-            elif name == "amplifier_reach_stop":
+            elif name == "amplifier_reach_interrupt" and not legacy_resume:
                 value = client.call("control.stop", {"scope": arguments.get("scope", "device")})
             else:
                 scope = arguments.get("scope", "device")
