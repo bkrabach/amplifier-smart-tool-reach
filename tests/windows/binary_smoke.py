@@ -332,7 +332,7 @@ def main():
         fresh = call(
             "control.wait_ready",
             {"target": target, "route": "desktop", "work": observed["work"], "wait_seconds": 5},
-        )["observation"]
+        )
         set_value("new observed work", work=fresh["work"])
         wait_for(lambda: text() == "new observed work", "fresh input without Resume")
         before_restart = call("desktop.observe", {"target": target})["work"]
