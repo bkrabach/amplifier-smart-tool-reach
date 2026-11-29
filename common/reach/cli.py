@@ -164,7 +164,8 @@ def main(argv=None):
                 )
             elif args.command == "decide":
                 result = asyncio.run(client.decide(json.loads(args.request), config=json.loads(args.config)))
-        print(json.dumps(result, ensure_ascii=False, default=str))
+        # JSON escapes preserve Unicode titles through redirected Windows code pages.
+        print(json.dumps(result, default=str))
         if args.command in {"perform", "decide"}:
             return 0 if result.get("status") in {"completed", "answered"} else 1
         return 0

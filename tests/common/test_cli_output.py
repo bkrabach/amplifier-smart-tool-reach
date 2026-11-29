@@ -1,0 +1,75 @@
+"""CLI JSON remains writable and lossless through Windows redirected streams."""
+
+import json
+import threading
+from contextlib import redirect_stderr, redirect_stdout
+
+import pytest
+from reach.cli import main
+from reach.client import Reach
+from reach.engine import Engine
+from reach.errors import ReachError
+from reach.server import make_server
+
+TITLE = "Window\u200b — café 日本語 🧪"
+
+
+@pytest.fixture
+def title_helper(tmp_path):
+    class Backend:
+        fail = False
+
+        def targets(self):
+            if self.fail:
+                raise ReachError("target_unavailable", "Cannot read " + TITLE, details={"title": TITLE})
+            return [{"id": "owned-fixture", "kind": "window", "title": TITLE}]
+
+        def release_inputs(self):
+            pass
+
+    engine = Engine(tmp_path / "target", backend=Backend())
+    server = make_server(engine, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    state = tmp_path / "caller"
+    try:
+        Reach.pair(
+            f"http://127.0.0.1:{server.server_port}",
+            engine.store.new_pairing_code(),
+            state_dir=state,
+        )
+        yield state, engine.backend
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        engine.close()
+        assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("encoding", ["ascii", "cp1252"])
+def test_desktop_titles_round_trip_through_redirected_cli(title_helper, tmp_path, encoding):
+    state, _ = title_helper
+    output = tmp_path / "targets.json"
+    with output.open("w", encoding=encoding, errors="strict") as stream, redirect_stdout(stream):
+        status = main(["--state-dir", str(state), "call", "desktop.targets"])
+    assert status == 0
+    raw = output.read_bytes()
+    assert raw.isascii() and b"\\u200b" in raw
+    assert json.loads(raw.decode(encoding)) == [{"id": "owned-fixture", "kind": "window", "title": TITLE}]
+
+
+@pytest.mark.parametrize("encoding", ["ascii", "cp1252"])
+def test_non_ascii_errors_remain_structured_on_redirected_stderr(title_helper, tmp_path, encoding):
+    state, backend = title_helper
+    backend.fail = True
+    output = tmp_path / "error.json"
+    with output.open("w", encoding=encoding, errors="strict") as stream, redirect_stderr(stream):
+        status = main(["--state-dir", str(state), "call", "desktop.targets"])
+    assert status == 1
+    raw = output.read_bytes()
+    assert raw.isascii()
+    result = json.loads(raw.decode(encoding))["error"]
+    assert result["code"] == "target_unavailable"
+    assert result["message"] == "Cannot read " + TITLE
+    assert result["details"]["title"] == TITLE
