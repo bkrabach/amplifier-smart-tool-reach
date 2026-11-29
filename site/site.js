@@ -39,30 +39,4 @@
       status.textContent = 'Code selected. Use your keyboard copy shortcut.';
     }
   });
-  const downloads = [...document.querySelectorAll('[data-release-asset]')];
-  const releaseBase = 'https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/';
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
-  fetch('https://api.github.com/repos/bkrabach/amplifier-smart-tool-reach/releases/latest', {
-    headers: { Accept: 'application/vnd.github+json' },
-    credentials: 'omit',
-    signal: controller.signal,
-  }).then(response => {
-    if (!response.ok) throw new Error('Release metadata unavailable');
-    return response.json();
-  }).then(release => {
-    if (release.draft || release.prerelease || !Array.isArray(release.assets)) return;
-    downloads.forEach(link => {
-      const asset = release.assets.find(candidate => candidate.name === link.dataset.releaseAsset);
-      if (!asset || typeof asset.browser_download_url !== 'string') return;
-      const url = new URL(asset.browser_download_url);
-      if (!url.href.startsWith(releaseBase) || url.search || url.hash) return;
-      const path = url.pathname.split('/');
-      if (path.length !== 7 || decodeURIComponent(path[6]) !== link.dataset.releaseAsset) return;
-      link.href = url.href;
-      link.dataset.downloadAvailable = 'true';
-    });
-  }).catch(() => {
-    // The static release-page links remain usable without metadata or JavaScript.
-  }).finally(() => clearTimeout(timeout));
 })();
