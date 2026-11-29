@@ -6,9 +6,9 @@ import socket
 import ssl
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 from reach.errors import ReachError
 
@@ -49,6 +49,8 @@ def certificate(state_dir):
 
 def tls_context(url, fingerprint=None):
     parsed = urlsplit(url)
+    if not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
+        raise ReachError("invalid_url", "Use a helper URL without credentials, query or fragment.")
     if parsed.scheme == "http":
         if parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
             raise ReachError(
@@ -77,6 +79,14 @@ def tls_context(url, fingerprint=None):
     return context
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ReachError(
+            "redirect_rejected",
+            "The helper redirected this request. Verify its endpoint before changing the saved connection.",
+        )
+
+
 def request(url, path, body=None, token=None, fingerprint=None, timeout=180):
     headers = {"Accept": "application/json"}
     if token:
@@ -87,7 +97,10 @@ def request(url, path, body=None, token=None, fingerprint=None, timeout=180):
         url.rstrip("/") + path, data=json.dumps(body).encode() if body is not None else None, headers=headers
     )
     try:
-        with urlopen(req, context=tls_context(url, fingerprint), timeout=timeout) as response:
+        handlers = [HTTPSHandler(context=tls_context(url, fingerprint)), NoRedirect()]
+        if fingerprint or urlsplit(url).hostname in {"localhost", "127.0.0.1", "::1"}:
+            handlers.append(ProxyHandler({}))
+        with build_opener(*handlers).open(req, timeout=timeout) as response:
             result = json.load(response)
     except HTTPError as error:
         try:
@@ -96,6 +109,12 @@ def request(url, path, body=None, token=None, fingerprint=None, timeout=180):
             raise ReachError(
                 "http_error", f"Reach returned HTTP {error.code}. Check the helper URL and link."
             ) from error
+    except (URLError, TimeoutError, OSError) as error:
+        raise ReachError(
+            "connection_failed",
+            "Could not reach the helper through its saved route. Check that it is running, the route is reachable and its certificate is trusted.",
+            details={"cause": str(error), "effect": "unknown" if body is not None else "none"},
+        ) from error
     if isinstance(result, dict) and "error" in result:
         value = result["error"]
         raise ReachError(value.get("code", "remote_error"), value["message"], details=value.get("details"))

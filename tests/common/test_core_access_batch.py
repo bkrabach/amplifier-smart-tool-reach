@@ -1,0 +1,362 @@
+import base64
+import concurrent.futures
+import json
+import sqlite3
+import sys
+import threading
+import time
+
+import httpx
+import pytest
+from reach.client import Reach
+from reach.engine import Engine
+from reach.errors import ReachError
+from reach.server import make_server
+from reach.state import Store
+from reach.transport import request
+
+
+class Native:
+    def __init__(self):
+        self.effects = []
+        self.entered = threading.Event()
+        self.released = threading.Event()
+        self.hold = False
+
+    def set_cancel_event(self, event):
+        self.cancel = event
+
+    def activity(self, target):
+        return {"idle_seconds": 100}
+
+    def observe(self, target, screenshot=True):
+        return {"target": target, "effects": list(self.effects)}
+
+    def release_inputs(self):
+        self.released.set()
+
+    def action(self, target, action, params):
+        self.effects.append(params.get("text", action))
+        self.entered.set()
+        if self.hold:
+            assert self.cancel.wait(2)
+            assert self.released.wait(2)
+            raise RuntimeError("Input interrupted after one event")
+        return {"delivered": True}
+
+
+class Browser:
+    async def targets(self):
+        return [{"id": "page", "kind": "browser"}]
+
+    async def capabilities(self):
+        return {"available": True}
+
+    async def observe(self, target, screenshot=True):
+        return {"target": target}
+
+    async def close(self):
+        pass
+
+
+def test_existing_links_migrate_full_and_pairing_cannot_expand_scope(tmp_path):
+    db = sqlite3.connect(tmp_path / "reach.sqlite3")
+    db.execute("CREATE TABLE links (id TEXT PRIMARY KEY, name TEXT, token_hash TEXT, created REAL)")
+    db.execute("INSERT INTO links VALUES ('old','trusted','hash',0)")
+    db.commit()
+    db.close()
+    store = Store(tmp_path)
+    assert store.link_mode("old") == "full-computer"
+    code = store.new_pairing_code(mode="browser-only")
+    with pytest.raises(ReachError) as denied:
+        store.pair(code, "caller", mode="full-computer")
+    assert denied.value.code == "access_denied"
+    link = store.pair(code, "caller")
+    assert store.link_mode(link["link_id"]) == "browser-only"
+    assert link["access_mode"] == "browser-only"
+
+
+def test_browser_mode_blocks_every_full_route_and_batch_preflights(tmp_path):
+    engine = Engine(tmp_path / "state")
+    engine.browser = Browser()
+    link = engine.store.pair(engine.store.new_pairing_code(mode="browser-only"), "browser")
+    client = engine.for_link(link["link_id"])
+    path = tmp_path / "must-not-exist"
+    try:
+        assert client.call("system.info")["access_mode"] == "browser-only"
+        assert client.call("system.capabilities")["native"]["available"] is False
+        assert engine.backend is None
+        for method in (
+            "desktop.targets",
+            "files.read",
+            "files.write",
+            "process.run",
+            "environment.create",
+            "links.list",
+            "links.revoke",
+        ):
+            with pytest.raises(ReachError) as denied:
+                client.call(method, {"path": str(path), "access_mode": "full-computer"})
+            assert denied.value.code == "access_denied"
+        with pytest.raises(ReachError):
+            client.call("browser.open", {"executable_path": sys.executable})
+        with pytest.raises(ReachError):
+            client.call(
+                "operations.batch",
+                {"steps": [{"method": "files.write", "params": {"path": str(path), "base64": "eA=="}}]},
+            )
+        assert not path.exists()
+        interrupted = client.call("control.stop")
+        assert interrupted["scope"] == "browser"
+        assert engine.store.status("device")["generation"] == 0
+        with pytest.raises(ReachError):
+            client.call("control.stop", {"scope": "native-window"})
+        assert engine.store.status("native-window")["generation"] == 0
+        engine.store.revoke(link["link_id"])
+        with pytest.raises(ReachError) as revoked:
+            client.call("system.info")
+        assert revoked.value.code == "unauthorized"
+    finally:
+        engine.close()
+
+
+def test_late_work_and_queued_input_cancel_but_fresh_observed_work_runs(tmp_path):
+    native = Native()
+    native.hold = True
+    engine = Engine(tmp_path, native, idle_seconds=0.01)
+    target = {"id": "window"}
+    old = engine.call("desktop.observe", {"target": target})["work"]
+    action = {"target": target, "action": "type", "params": {"text": "old"}, "work": old}
+    try:
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            active = pool.submit(engine.call, "desktop.action", action)
+            assert native.entered.wait(2)
+            queued = pool.submit(engine.call, "desktop.action", {**action, "params": {"text": "queued"}})
+            engine.call("control.stop", {"scope": "window"})
+            for future in (active, queued):
+                with pytest.raises(ReachError) as cancelled:
+                    future.result(timeout=2)
+                assert cancelled.value.code == "human_requested"
+            assert native.effects == ["old"]
+            assert native.released.is_set()
+        with pytest.raises(ReachError) as late:
+            engine.call("desktop.action", action)
+        assert late.value.code == "human_requested"
+        native.hold = False
+        fresh = engine.call("control.begin", {"route": "desktop", "target": target})["work"]
+        result = engine.call("desktop.action", {**action, "work": fresh, "params": {"text": "new"}})
+        # Waiting for recent Stop activity returns fresh observation, never stale input.
+        if result["result"].get("status") == "not_started":
+            engine.call(
+                "desktop.action", {**action, "work": result["result"]["work"], "params": {"text": "new"}}
+            )
+        assert native.effects == ["old", "new"]
+        assert engine.call("control.status")["activity"] == []
+    finally:
+        engine.close()
+    restarted = Engine(tmp_path, native, idle_seconds=0)
+    try:
+        with pytest.raises(ReachError):
+            restarted.call("desktop.action", {**action, "work": fresh})
+        latest = restarted.call("desktop.observe", {"target": target})["work"]
+        restarted.call("desktop.action", {**action, "work": latest, "params": {"text": "restart"}})
+        assert native.effects[-1] == "restart"
+    finally:
+        restarted.close()
+
+
+def test_batch_preserves_partial_result_skips_later_effects_and_does_not_replay(tmp_path):
+    engine = Engine(tmp_path / "state")
+    written, skipped = tmp_path / "written", tmp_path / "skipped"
+    steps = [
+        {"method": "files.write", "params": {"path": str(written), "base64": "eA=="}},
+        {"method": "files.read", "params": {"path": str(tmp_path / "missing")}},
+        {"method": "files.write", "params": {"path": str(skipped), "base64": "eA=="}},
+    ]
+    try:
+        result = engine.call("operations.batch", {"steps": steps}, request_id="batch")
+        assert result["status"] == "partial"
+        assert result["steps"][0]["status"] == "complete"
+        assert result["steps"][1]["status"] == "failed"
+        assert result["steps"][2]["status"] == "not_started"
+        assert not skipped.exists()
+        written.write_text("changed after batch")
+        assert engine.call("operations.batch", {"steps": steps}, request_id="batch") == result
+        assert written.read_text() == "changed after batch"
+        assert engine.call("operations.get", {"request_id": "batch"})["result"] == result
+        with pytest.raises(ReachError):
+            engine.call("operations.get", {"request_id": "batch"}, access_mode="browser-only")
+    finally:
+        engine.close()
+
+
+def test_new_native_input_waits_for_interrupt_release_acknowledgement(tmp_path):
+    class SlowRelease(Native):
+        def __init__(self):
+            super().__init__()
+            self.release_entered = threading.Event()
+            self.allow_release = threading.Event()
+
+        def release_inputs(self):
+            self.release_entered.set()
+            assert self.allow_release.wait(2)
+
+    native = SlowRelease()
+    engine = Engine(tmp_path, native, idle_seconds=0)
+    try:
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            stop = pool.submit(engine.call, "control.stop")
+            assert native.release_entered.wait(1)
+            target = {"id": "window"}
+            work = engine.call("desktop.observe", {"target": target})["work"]
+            action = pool.submit(
+                engine.call, "desktop.action", {"target": target, "action": "type", "work": work}
+            )
+            assert not native.entered.wait(0.05)
+            assert not action.done()
+            native.allow_release.set()
+            stop.result(timeout=1)
+            assert action.result(timeout=1)["result"]["delivered"]
+    finally:
+        native.allow_release.set()
+        engine.close()
+
+
+def test_interrupted_batch_preserves_uncertain_step_and_skips_queued_input(tmp_path):
+    native = Native()
+    native.hold = True
+    engine = Engine(tmp_path, native, idle_seconds=0)
+    target = {"id": "window"}
+    try:
+        work = engine.call("desktop.observe", {"target": target})["work"]
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            batch = pool.submit(
+                engine.call,
+                "operations.batch",
+                {
+                    "work": work,
+                    "steps": [
+                        {
+                            "method": "desktop.action",
+                            "params": {"target": target, "action": "type", "params": {"text": text}},
+                        }
+                        for text in ("first", "must not run")
+                    ],
+                },
+            )
+            assert native.entered.wait(1)
+            engine.call("control.stop")
+            result = batch.result(timeout=2)
+            assert result["status"] == "partial"
+            assert result["steps"][0]["status"] == "uncertain"
+            assert result["steps"][0]["error"]["code"] == "human_requested"
+            assert result["steps"][1]["status"] == "not_started"
+            assert native.effects == ["first"]
+    finally:
+        engine.close()
+
+
+def test_process_stop_terminates_owned_child_and_reports_uncertain_effect(tmp_path):
+    engine = Engine(tmp_path)
+    try:
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            future = pool.submit(
+                engine.call, "process.run", {"argv": [sys.executable, "-c", "import time;time.sleep(30)"]}
+            )
+            for _ in range(100):
+                active = engine.call("control.status")["activity"]
+                if active and active[0].get("pid"):
+                    break
+                time.sleep(0.01)
+            else:
+                pytest.fail("owned process did not start")
+            engine.call("control.stop")
+            with pytest.raises(ReachError) as cancelled:
+                future.result(timeout=2)
+            assert cancelled.value.code == "human_requested"
+            assert cancelled.value.details["effect"] == "unknown"
+    finally:
+        engine.close()
+
+
+def test_http_and_mcp_enforce_mode_host_origin_and_no_proxy(tmp_path, monkeypatch):
+    engine = Engine(tmp_path / "target")
+    engine.browser = Browser()
+    server = make_server(engine, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    link = engine.store.pair(engine.store.new_pairing_code(mode="browser-only"), "narrow")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.setenv("no_proxy", "")
+    try:
+        assert (
+            request(url, "/call", {"method": "system.info"}, token=link["token"])["access_mode"]
+            == "browser-only"
+        )
+        with httpx.Client(
+            base_url=url, headers={"Authorization": "Bearer " + link["token"]}, trust_env=False
+        ) as client:
+            assert (
+                client.post(
+                    "/call",
+                    json={
+                        "method": "files.list",
+                        "params": {"path": str(tmp_path)},
+                        "access_mode": "full-computer",
+                    },
+                ).status_code
+                == 403
+            )
+            for path in ("/health", "/", "/mcp"):
+                assert (
+                    client.get(path, headers={"Host": f"attacker.example:{server.server_port}"}).status_code
+                    == 403
+                )
+            assert client.post("/pairing", json={"access_mode": "full-computer"}).status_code == 403
+            assert (
+                client.post(
+                    "/call", json={"method": "system.info"}, headers={"Origin": url + "/bad"}
+                ).status_code
+                == 403
+            )
+            reply = client.post(
+                "/mcp",
+                headers={"Accept": "application/json, text/event-stream"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "reach_call",
+                        "arguments": {"method": "files.read", "params": {"path": str(tmp_path)}},
+                    },
+                },
+            )
+            assert reply.json()["result"]["isError"]
+            assert "access_denied" in reply.json()["result"]["content"][0]["text"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+        engine.close()
+
+
+def test_library_default_device_and_absolute_write_receipt(tmp_path, monkeypatch):
+    monkeypatch.setenv("REACH_DEVICE", "chosen")
+    (tmp_path / "connections.json").write_text(
+        json.dumps({"chosen": {"url": "http://localhost:1234", "token": "selected"}})
+    )
+    assert Reach(state_dir=tmp_path).token == "selected"
+    engine = Engine(tmp_path / "state")
+    monkeypatch.chdir(tmp_path)
+    try:
+        result = engine.call(
+            "files.write", {"path": "relative.txt", "base64": base64.b64encode(b"test").decode()}
+        )
+        assert result["result"]["path"] == str(tmp_path / "relative.txt")
+        with pytest.raises(ReachError) as missing:
+            engine.call("files.read", {"path": "missing"})
+        assert missing.value.code == "filesystem_error"
+    finally:
+        engine.close()

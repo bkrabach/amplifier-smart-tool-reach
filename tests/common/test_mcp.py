@@ -76,12 +76,15 @@ def test_http_initialize_discover_call_stop_and_restart_session(endpoint):
     assert {x["name"] for x in listed} == {"reach_call", "reach_methods", "reach_stop", "reach_resume"}
     info = value(rpc(http, "tools/call", {"name": "reach_call", "arguments": {"method": "system.info"}}))
     assert info["device_id"] == link["device_id"]
-    assert value(rpc(http, "tools/call", {"name": "reach_stop", "arguments": {"scope": "test-window"}}))[
-        "stopped"
-    ]
-    # A new initialize is connection setup, never permission to clear a Stop.
+    assert (
+        value(rpc(http, "tools/call", {"name": "reach_stop", "arguments": {"scope": "test-window"}}))[
+            "reason"
+        ]
+        == "human_requested"
+    )
+    # Reconnection retains cancellation epochs but never a persistent lock.
     rpc(http, "initialize", {"protocolVersion": "2025-03-26"})
-    assert engine.store.status("test-window")["stopped"]
+    assert not engine.store.status("test-window")["stopped"]
     result = value(rpc(http, "tools/call", {"name": "reach_resume", "arguments": {"scope": "test-window"}}))
     assert not result["stopped"]
     unknown = rpc(http, "tools/list", headers={"Mcp-Session-Id": "foreign-session"})

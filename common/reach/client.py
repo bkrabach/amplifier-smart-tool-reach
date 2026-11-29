@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import uuid
 from pathlib import Path
 
@@ -11,7 +12,8 @@ from reach.transport import request
 
 
 class Reach:
-    def __init__(self, url=None, *, token=None, fingerprint=None, state_dir=None, device="default"):
+    def __init__(self, url=None, *, token=None, fingerprint=None, state_dir=None, device=None):
+        device = device if device is not None else os.getenv("REACH_DEVICE", "default")
         self.state_dir = Path(state_dir or state_directory())
         config_path = self.state_dir / "connections.json"
         config = json.loads(config_path.read_text()).get(device, {}) if config_path.exists() else {}
@@ -22,11 +24,26 @@ class Reach:
         self.token = token or config.get("token")
         self.fingerprint = fingerprint or config.get("fingerprint")
         self.device_id = config.get("device_id")
+        self.access_mode = config.get("access_mode", "full-computer")
         self.timeout = 180
 
     @classmethod
-    def pair(cls, url, code, *, fingerprint=None, name="Reach caller", device="default", state_dir=None):
-        response = request(url, "/pair", {"code": code, "name": name}, fingerprint=fingerprint)
+    def pair(
+        cls,
+        url,
+        code,
+        *,
+        fingerprint=None,
+        name="Reach caller",
+        device=None,
+        state_dir=None,
+        access_mode=None,
+    ):
+        device = device if device is not None else os.getenv("REACH_DEVICE", "default")
+        body = {"code": code, "name": name}
+        if access_mode is not None:
+            body["access_mode"] = access_mode
+        response = request(url, "/pair", body, fingerprint=fingerprint)
         root = Path(state_dir or state_directory())
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = root / "connections.json"
@@ -37,6 +54,7 @@ class Reach:
             "fingerprint": fingerprint,
             "device_id": response["device_id"],
             "link_id": response["link_id"],
+            "access_mode": response.get("access_mode", "full-computer"),
         }
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(config, indent=2))
@@ -73,6 +91,30 @@ class Reach:
 
     def stop(self, scope="device"):
         return self.call("control.stop", {"scope": scope})
+
+    def begin(self, target, *, route="browser", task=None, screenshot=True):
+        """Observe the target and obtain a reference for cancellable related calls."""
+        params = {"target": target, "route": route, "screenshot": screenshot}
+        if task is not None:
+            params["task"] = task
+        return self.call("control.begin", params)
+
+    def batch(self, steps, *, work=None, task=None, request_id=None):
+        """Execute ordered ordinary calls; stop at the first non-completion.
+
+        Receipts distinguish completed, uncertain and unstarted steps. Reusing
+        request_id reads the durable result and never replays completed input.
+        Supply work from begin/observe to fence late submissions after Stop.
+        """
+        params = {"steps": list(steps)}
+        if work is not None:
+            params["work"] = work
+        if task is not None:
+            params["task"] = task
+        return self.call("operations.batch", params, request_id=request_id)
+
+    async def abatch(self, steps, **kwargs):
+        return await asyncio.to_thread(self.batch, steps, **kwargs)
 
     def resume(self, scope="device"):
         state = self.call("control.status", {"scope": scope})

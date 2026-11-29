@@ -5,7 +5,6 @@ import secrets
 import sys
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from reach import __version__
 from reach.catalog import methods
@@ -19,7 +18,7 @@ MAX_BODY = 96 * 1024 * 1024
 TOOLS = [
     {
         "name": "reach_call",
-        "description": "Call an ordinary Reach operation. Use reach_methods to discover arguments. Human activity yields automatically; do not Resume an explicit Stop without the user's intent.",
+        "description": "Call an ordinary Reach operation. Human activity yields automatically. Stop cancels current work; fresh work can proceed after idle and observation without Resume.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -37,12 +36,12 @@ TOOLS = [
     },
     {
         "name": "reach_stop",
-        "description": "Persist an explicit Stop for the selected scope.",
+        "description": "Cancel current work in the selected scope and release held input. Reports human_requested; future work is not locked out.",
         "inputSchema": {"type": "object", "properties": {"scope": {"type": "string"}}},
     },
     {
         "name": "reach_resume",
-        "description": "Deliver the user's deliberate go-ahead/Resume to the selected scope. Reads its current Stop generation. Ordinary activity requires no approval or Resume.",
+        "description": "Deprecated compatibility operation. New work never requires Resume.",
         "inputSchema": {"type": "object", "properties": {"scope": {"type": "string"}}},
     },
 ]
@@ -178,24 +177,13 @@ def handle_http(handler, client, authenticate):
     Authentication is checked on every request, including discovery. A caller's
     device selection belongs to the adapter, never to a supplied HTTP session id.
     """
-    origin = handler.headers.get("Origin")
-    scheme = "https" if handler.server.fingerprint else "http"
-    if origin:
-        try:
-            parsed = urlsplit(origin)
-        except ValueError:
-            handler.reply(403, rpc_error(-32000, "Invalid Origin header."))
-            return
-        if (
-            parsed.scheme != scheme
-            or parsed.netloc != handler.headers.get("Host")
-            or parsed.username is not None
-            or parsed.path
-            or parsed.query
-            or parsed.fragment
-        ):
-            handler.reply(403, rpc_error(-32000, "Origin is not this Reach endpoint."))
-            return
+    from reach.server import validate_request
+
+    try:
+        validate_request(handler)
+    except ReachError as error:
+        handler.reply(403, rpc_error(-32000, str(error)))
+        return
     header = handler.headers.get("Authorization", "")
     token = header[7:] if header.startswith("Bearer ") else ""
     if not token or not authenticate(token):

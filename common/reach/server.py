@@ -15,6 +15,45 @@ from reach.errors import ReachError
 from reach.transport import certificate
 
 
+def validate_request(handler):
+    """Reject ambiguous authorities and cross-origin browser requests before auth."""
+    hosts = handler.headers.get_all("Host", [])
+    if len(hosts) != 1:
+        raise ReachError("host_rejected", "Supply the Reach endpoint's Host header.")
+    scheme = "https" if handler.server.fingerprint else "http"
+    try:
+        parsed = urlsplit(f"{scheme}://{hosts[0]}")
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        raise ReachError("host_rejected", "Invalid Reach Host header.") from None
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or port != handler.server.server_port
+    ):
+        raise ReachError("host_rejected", "Host is not this Reach endpoint.")
+    if scheme == "http" and parsed.hostname.lower() not in {"localhost", "127.0.0.1", "::1"}:
+        raise ReachError("host_rejected", "Local Reach requests must use a loopback host.")
+    origins = handler.headers.get_all("Origin", [])
+    if len(origins) > 1:
+        raise ReachError("origin_rejected", "Supply a single Origin header.")
+    if origins:
+        try:
+            origin = urlsplit(origins[0])
+            same = (
+                origin.scheme,
+                origin.hostname,
+                origin.port or (443 if origin.scheme == "https" else 80),
+            ) == (scheme, parsed.hostname, port)
+        except ValueError:
+            same = False
+        if not same or origin.username is not None or origin.path or origin.query or origin.fragment:
+            raise ReachError("origin_rejected", "Open the Reach helper directly to send requests.")
+
+
 def json_reply(handler, status, body, content_type="application/json", *, headers=None):
     data = b"" if body is None else json.dumps(body).encode() if content_type == "application/json" else body
     handler.send_response(status)
@@ -46,9 +85,24 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
 
         reply = json_reply
 
+        def boundary(self):
+            try:
+                validate_request(self)
+                return True
+            except ReachError as error:
+                self.reply(403, {"error": error.as_dict()})
+                return False
+
+        def mcp(self):
+            header = self.headers.get("Authorization", "")
+            link_id = engine.store.authenticate(header[7:]) if header.startswith("Bearer ") else None
+            handle_http(self, engine.for_link(link_id), engine.store.authenticate)
+
         def do_GET(self):
+            if not self.boundary():
+                return
             if self.path == "/mcp":
-                handle_http(self, engine, engine.store.authenticate)
+                self.mcp()
                 return
             if self.path == "/health":
                 self.reply(200, engine.call("system.info"))
@@ -60,36 +114,70 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
                 self.reply(404, {"error": {"code": "not_found", "message": "Unknown Reach endpoint."}})
 
         def do_DELETE(self):
+            if not self.boundary():
+                return
             if self.path == "/mcp":
-                handle_http(self, engine, engine.store.authenticate)
+                self.mcp()
             else:
                 self.reply(404, {"error": {"code": "not_found", "message": "Unknown Reach endpoint."}})
 
         def do_POST(self):
+            if not self.boundary():
+                return
             if self.path == "/mcp":
-                handle_http(self, engine, engine.store.authenticate)
+                self.mcp()
                 return
             try:
-                origin = self.headers.get("Origin")
-                if origin and urlsplit(origin).netloc != self.headers.get("Host"):
-                    raise ReachError("origin_rejected", "Open the Reach helper directly to send requests.")
+                if (
+                    self.headers.get("Transfer-Encoding")
+                    or len(self.headers.get_all("Content-Length", [])) != 1
+                ):
+                    raise ReachError(
+                        "invalid_request", "Supply one Content-Length; chunked bodies are unsupported."
+                    )
+                if self.headers.get_content_type() != "application/json":
+                    raise ReachError("invalid_request", "Send an application/json request body.")
                 length = int(self.headers.get("Content-Length", "0"))
                 if length <= 0 or length > 96 * 1024 * 1024:
                     raise ReachError("invalid_request", "Request body must contain JSON smaller than 96 MiB.")
                 body = json.loads(self.rfile.read(length))
                 if self.path == "/pair":
-                    result = engine.store.pair(body["code"], body.get("name", "Reach caller"))
+                    result = engine.store.pair(
+                        body["code"], body.get("name", "Reach caller"), mode=body.get("access_mode")
+                    )
+                elif self.path == "/browser-extension/exchange":
+                    if tls or self.client_address[0] not in {"127.0.0.1", "::1"}:
+                        raise ReachError(
+                            "access_denied", "The browser companion connects through the local helper only."
+                        )
+                    broker = engine.browsers().extension
+                    header = self.headers.get("Authorization", "")
+                    if not header.startswith("Bearer ") or not broker.authorize(header[7:]):
+                        raise ReachError(
+                            "unauthorized", "The browser companion connection is not authorized."
+                        )
+                    result = broker.exchange(body)
                 else:
                     header = self.headers.get("Authorization", "")
                     token = header.removeprefix("Bearer ") if header.startswith("Bearer ") else ""
-                    if not token or not engine.store.authenticate(token):
+                    link_id = engine.store.authenticate(token) if token else None
+                    if not link_id:
                         raise ReachError(
                             "unauthorized", "This link is missing or revoked. Pair with the target again."
                         )
                     if self.path == "/pairing":
-                        result = {"code": engine.store.new_pairing_code(), "expires_in": 300}
+                        mode = body.get("access_mode", engine.store.link_mode(link_id))
+                        if engine.store.link_mode(link_id) == "browser-only" and mode != "browser-only":
+                            raise ReachError(
+                                "access_denied", "This connection can create only browser-only pairings."
+                            )
+                        result = {
+                            "code": engine.store.new_pairing_code(mode=mode),
+                            "expires_in": 300,
+                            "access_mode": mode,
+                        }
                     elif self.path == "/call":
-                        result = engine.call(
+                        result = engine.for_link(link_id).call(
                             body["method"], body.get("params"), request_id=body.get("request_id")
                         )
                     else:
@@ -97,7 +185,9 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
                 self.reply(200, result)
             except ReachError as error:
                 self.reply(
-                    403 if error.code in {"unauthorized", "origin_rejected"} else 409,
+                    403
+                    if error.code in {"unauthorized", "origin_rejected", "host_rejected", "access_denied"}
+                    else 409,
                     {"error": error.as_dict()},
                 )
             except (KeyError, TypeError, ValueError) as error:
@@ -108,7 +198,13 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
                     {"error": {"code": getattr(error, "code", "operation_failed"), "message": str(error)}},
                 )
 
-    return bind_server(Handler, host, port, tls=tls, state_dir=engine.store.path)
+    server = bind_server(Handler, host, port, tls=tls, state_dir=engine.store.path)
+    if not tls and host in {"127.0.0.1", "localhost", "::1"}:
+        browser = engine.browsers()
+        if hasattr(browser, "extension"):
+            address = "[::1]" if host == "::1" else "127.0.0.1"
+            browser.extension.configure_url(f"http://{address}:{server.server_port}")
+    return server
 
 
 class ReachHTTPServer(ThreadingHTTPServer):
@@ -156,6 +252,9 @@ def serve(host="127.0.0.1", port=7331, state_dir=None, tls=False, open_browser=F
     local.update(url=f"{scheme}://127.0.0.1:{server.server_port}", fingerprint=server.fingerprint)
     local_path.write_text(json.dumps(local))
     local_path.chmod(0o600)
+    from reach.indicator import start_native_indicator
+
+    indicator_process = start_native_indicator(engine.store.path)
     code = engine.store.new_pairing_code()
     endpoint = secondary or server
     remote_scheme = "https" if (tls or remote) else "http"
@@ -188,6 +287,12 @@ def serve(host="127.0.0.1", port=7331, state_dir=None, tls=False, open_browser=F
     except KeyboardInterrupt:
         pass
     finally:
+        if (
+            indicator_process is not None
+            and hasattr(indicator_process, "poll")
+            and indicator_process.poll() is None
+        ):
+            indicator_process.terminate()
         if secondary:
             secondary.shutdown()
             secondary.server_close()

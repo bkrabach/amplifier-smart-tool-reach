@@ -70,15 +70,16 @@ def test_queued_action_does_not_cross_a_stop_and_restart(tmp_path):
         assert native.waiting.wait(2)
         stopped = engine.call("control.stop", {"scope": "busy"})
         native.busy = False
-        with pytest.raises(ReachError, match="stopped"):
+        with pytest.raises(ReachError, match="cancelled"):
             waiting.result(timeout=1)
     engine.close()
     replacement = Engine(tmp_path, native, idle_seconds=0.02)
     try:
-        with pytest.raises(ReachError, match="stopped"):
-            replacement.call("desktop.action", {"target": {"id": "busy"}, "action": "type"})
-        replacement.call("control.resume", {"scope": "busy", "generation": stopped["generation"]})
-        replacement.call("desktop.action", {"target": {"id": "busy"}, "action": "type"})
+        observation = replacement.call("desktop.observe", {"target": {"id": "busy"}})
+        assert replacement.call("control.status", {"scope": "busy"})["generation"] == stopped["generation"]
+        replacement.call(
+            "desktop.action", {"target": {"id": "busy"}, "action": "type", "work": observation["work"]}
+        )
         assert native.effects == ["busy"]
     finally:
         replacement.close()
@@ -167,8 +168,8 @@ def test_browser_readiness_wait_is_nonmutating_and_stop_does_not_wait_for_it(tmp
                 },
             )
             assert waiting.wait(1)
-            assert engine.call("control.stop", {"scope": "page"})["stopped"] is True
-            with pytest.raises(ReachError, match="stopped"):
+            assert engine.call("control.stop", {"scope": "page"})["reason"] == "human_requested"
+            with pytest.raises(ReachError, match="cancelled"):
                 ready.result(timeout=1)
     finally:
         engine.close()
@@ -187,8 +188,8 @@ def test_viewer_activity_echo_avoids_self_pause_but_never_bypasses_new_activity_
         assert native.effects == ["busy"]
         current = engine.call("control.activity", {"scope": "busy"})["activity"]
         engine.call("control.stop", {"scope": "busy"})
-        with pytest.raises(ReachError, match="stopped"):
-            engine.call("desktop.action", {**params, "viewer_activity": current})
+        refreshed = engine.call("desktop.action", {**params, "viewer_activity": current})
+        assert refreshed["result"]["status"] == "not_started"
         assert native.effects == ["busy"]
     finally:
         engine.close()

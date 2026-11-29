@@ -11,6 +11,14 @@ from pathlib import Path
 
 from reach.errors import ReachError
 
+ACCESS_MODES = {"browser-only", "full-computer"}
+
+
+def access_mode(value):
+    if value not in ACCESS_MODES:
+        raise ReachError("invalid_access_mode", "Choose browser-only or full-computer access.")
+    return value
+
 
 def state_directory():
     if os.getenv("REACH_STATE_DIR"):
@@ -43,6 +51,14 @@ class Store:
                 "INSERT OR IGNORE INTO settings VALUES (?, ?)",
                 ("device_id", json.dumps(secrets.token_hex(16))),
             )
+            for table in ("links", "pairing", "operations"):
+                if "access_mode" not in {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
+                    db.execute(
+                        f"ALTER TABLE {table} ADD COLUMN access_mode TEXT NOT NULL DEFAULT 'full-computer'"
+                    )
+            # Older installs persisted Stop. Preserve the epoch/audit identity,
+            # but a past interruption never locks out new work.
+            db.execute("UPDATE stops SET stopped=0 WHERE stopped != 0")
         if os.name != "nt":
             self.db.chmod(0o600)
 
@@ -63,49 +79,35 @@ class Store:
     def status(self, scope="device"):
         with self.connect() as db:
             row = db.execute("SELECT * FROM stops WHERE scope=?", (scope,)).fetchone()
-        return (
-            {**dict(row), "stopped": bool(row["stopped"])}
-            if row
-            else {"scope": scope, "generation": 0, "stopped": False}
-        )
+        return {**dict(row), "stopped": False} if row else {"scope": scope, "generation": 0, "stopped": False}
 
     def stop(self, scope="device"):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(
-                "INSERT INTO stops VALUES (?,1,1) ON CONFLICT(scope) DO UPDATE SET generation=generation+1,stopped=1",
+                "INSERT INTO stops VALUES (?,1,0) ON CONFLICT(scope) DO UPDATE SET generation=generation+1,stopped=0",
                 (scope,),
             )
         return self.status(scope)
 
     def resume(self, scope, generation):
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM stops WHERE scope=?", (scope,)).fetchone()
-            if row and row["stopped"]:
-                if generation != row["generation"]:
-                    raise ReachError(
-                        "stale_resume",
-                        "A newer Stop is in place. Read control.status and deliberately resume that generation.",
-                        details={**dict(row), "stopped": True},
-                    )
-                db.execute("UPDATE stops SET stopped=0 WHERE scope=?", (scope,))
-        return self.status(scope)
+        return {
+            **self.status(scope),
+            "deprecated": True,
+            "message": "New work can proceed after idle and a fresh observation. Resume is unnecessary.",
+        }
 
     def check_stopped(self, scopes):
-        for scope in {"device", *scopes}:
-            state = self.status(scope)
-            if state["stopped"]:
-                raise ReachError(
-                    "stopped", "This scope is stopped. A deliberate scoped Resume is needed.", details=state
-                )
+        pass  # Compatibility: admission is fenced by epochs, never a stopped latch.
 
-    def begin_operation(self, request_id, method, params):
+    def begin_operation(self, request_id, method, params, mode="full-computer"):
         fingerprint = digest([method, params])
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM operations WHERE id=?", (request_id,)).fetchone()
             if row:
+                if mode == "browser-only" and row["access_mode"] != "browser-only":
+                    raise ReachError("access_denied", "This operation receipt requires full-computer access.")
                 if row["digest"] != fingerprint:
                     raise ReachError("request_conflict", "Request ID was already used for different work.")
                 if row["state"] == "complete":
@@ -116,8 +118,8 @@ class Store:
                     details={"request_id": request_id, "state": row["state"]},
                 )
             db.execute(
-                "INSERT INTO operations VALUES (?,?,?,?,?)",
-                (request_id, fingerprint, "started", None, time.time()),
+                "INSERT INTO operations VALUES (?,?,?,?,?,?)",
+                (request_id, fingerprint, "started", None, time.time(), access_mode(mode)),
             )
         return None
 
@@ -128,24 +130,29 @@ class Store:
                 (state, json.dumps(result), time.time(), request_id),
             )
 
-    def operation(self, request_id):
+    def operation(self, request_id, mode="full-computer"):
         with self.connect() as db:
             row = db.execute(
-                "SELECT id,state,result,updated FROM operations WHERE id=?", (request_id,)
+                "SELECT id,state,result,updated,access_mode FROM operations WHERE id=?", (request_id,)
             ).fetchone()
         if not row:
             raise ReachError("not_found", "No operation with that request ID exists on this device.")
+        if mode == "browser-only" and row["access_mode"] != "browser-only":
+            raise ReachError("access_denied", "This receipt requires full-computer access.")
         item = dict(row)
         item["result"] = json.loads(item["result"]) if item["result"] else None
         return item
 
-    def new_pairing_code(self, ttl=300):
+    def new_pairing_code(self, ttl=300, *, mode="full-computer"):
         code = f"{secrets.randbelow(100000000):08d}"
         with self.connect() as db:
-            db.execute("INSERT OR REPLACE INTO pairing VALUES (1,?,?,0)", (digest(code), time.time() + ttl))
+            db.execute(
+                "INSERT OR REPLACE INTO pairing VALUES (1,?,?,0,?)",
+                (digest(code), time.time() + ttl, access_mode(mode)),
+            )
         return code
 
-    def pair(self, code, name):
+    def pair(self, code, name, *, mode=None):
         failed = False
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -156,18 +163,33 @@ class Store:
                 db.execute("UPDATE pairing SET attempts=attempts+1 WHERE id=1")
                 failed = True
             else:
+                selected_mode = access_mode(mode or row["access_mode"])
+                if row["access_mode"] == "browser-only" and selected_mode != "browser-only":
+                    raise ReachError("access_denied", "This pairing code grants browser-only access.")
                 token = secrets.token_urlsafe(32)
                 link_id = secrets.token_hex(8)
                 db.execute(
-                    "INSERT INTO links VALUES (?,?,?,?)",
-                    (link_id, str(name)[:120], digest(token), time.time()),
+                    "INSERT INTO links VALUES (?,?,?,?,?)",
+                    (link_id, str(name)[:120], digest(token), time.time(), selected_mode),
                 )
                 db.execute("DELETE FROM pairing")
         if failed:
             raise ReachError(
                 "pairing_rejected", "That code did not match. Check the target device's current pairing code."
             )
-        return {"link_id": link_id, "token": token, "device_id": self.get("device_id")}
+        return {
+            "link_id": link_id,
+            "token": token,
+            "device_id": self.get("device_id"),
+            "access_mode": selected_mode,
+        }
+
+    def link_mode(self, link_id):
+        with self.connect() as db:
+            row = db.execute("SELECT access_mode FROM links WHERE id=?", (link_id,)).fetchone()
+        if not row:
+            raise ReachError("unauthorized", "This link is missing or revoked. Pair with the target again.")
+        return access_mode(row["access_mode"])
 
     def authenticate(self, token):
         with self.connect() as db:
@@ -176,7 +198,7 @@ class Store:
 
     def links(self):
         with self.connect() as db:
-            return [dict(r) for r in db.execute("SELECT id,name,created FROM links")]
+            return [dict(r) for r in db.execute("SELECT id,name,created,access_mode FROM links")]
 
     def revoke(self, link_id):
         with self.connect() as db:

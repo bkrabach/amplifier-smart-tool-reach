@@ -16,6 +16,7 @@ from pathlib import Path
 from reach import __version__
 from reach.errors import ReachError
 from reach.state import Store
+from reach.state import access_mode as validate_access_mode
 
 READ_ACTIONS = {"clipboard.read", "query", "evaluate", "eval", "read", "text", "screenshot", "get_zoom"}
 
@@ -30,8 +31,13 @@ class Engine:
         self._locks = {}
         self._activity = {}
         self._cancel = threading.Event()
+        self._release_lock = asyncio.Lock()
+        self._input_cleanup_needed = False
         self._native_scopes = set()
         self._browser_stop_snapshot = ContextVar("reach_browser_stop_snapshot", default=None)
+        self._incarnation = uuid.uuid4().hex
+        self._running = {}
+        self.indicator = None
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, name="reach-control", daemon=True)
         self._thread.start()
@@ -73,15 +79,97 @@ class Engine:
             self.environments = DesktopManager(self.store.path)
         return self.environments
 
-    def call(self, method, params=None, *, request_id=None):
+    def call(self, method, params=None, *, request_id=None, access_mode="full-computer"):
         return asyncio.run_coroutine_threadsafe(
-            self.acall(method, params, request_id=request_id), self._loop
+            self.acall(method, params, request_id=request_id, access_mode=access_mode), self._loop
         ).result()
+
+    def for_link(self, link_id):
+        return LinkedEngine(self, link_id)
+
+    def _indicate(self, method, *args):
+        try:
+            if self.indicator is None:
+                from reach.indicator import Indicator
+
+                self.indicator = Indicator(self.store.path)
+            getattr(self.indicator, method)(*args)
+        except Exception:
+            pass  # A display failure cannot change the truth of an input receipt.
+
+    def _work(self, scopes):
+        return {
+            "incarnation": self._incarnation,
+            "generations": {scope: self.store.status(scope)["generation"] for scope in {"device", *scopes}},
+        }
+
+    def _snapshot(self, scopes, work=None):
+        if work is None:
+            return self._work(scopes)["generations"]
+        if not isinstance(work, dict) or not isinstance(work.get("generations"), dict):
+            raise ReachError("invalid_request", "Use the work reference returned by a fresh observation.")
+        if work.get("incarnation") != self._incarnation:
+            raise ReachError(
+                "human_requested",
+                "The earlier work is no longer active. Observe again before new work.",
+                details={"effect": "none", "reobserve": True},
+            )
+        snapshot = work["generations"]
+        if not {"device", *scopes} <= snapshot.keys() or any(type(v) is not int for v in snapshot.values()):
+            raise ReachError(
+                "invalid_request", "The observation does not cover the selected target. Observe it again."
+            )
+        self._check_control(scopes, snapshot)
+        return snapshot
+
+    @staticmethod
+    def _authorize(method, params, mode):
+        validate_access_mode(mode)
+        if mode == "full-computer":
+            return
+        allowed = (method.startswith("browser.") and method != "browser.extension.setup") or method in {
+            "system.info",
+            "system.capabilities",
+            "system.connection",
+            "control.status",
+            "control.stop",
+            "control.resume",
+            "control.activity",
+            "control.wait_ready",
+            "control.begin",
+            "operations.get",
+            "operations.batch",
+        }
+        if not allowed or (
+            method in {"control.wait_ready", "control.begin"} and params.get("route") != "browser"
+        ):
+            raise ReachError(
+                "access_denied",
+                "This connection has browser-only access. Full-computer access is required for this operation.",
+            )
+        if method == "browser.open" and params.get("executable_path"):
+            raise ReachError(
+                "access_denied",
+                "A custom executable requires full-computer access. Select an installed browser channel instead.",
+            )
 
     async def _invoke(self, function, *args, **kwargs):
         if inspect.iscoroutinefunction(function):
             return await function(*args, **kwargs)
         return await asyncio.to_thread(function, *args, **kwargs)
+
+    async def _release_inputs(self):
+        async with self._release_lock:
+            self._input_cleanup_needed = True
+            try:
+                await self._invoke(self.native().release_inputs)
+            except Exception as error:
+                raise ReachError(
+                    "input_cleanup_failed",
+                    "Held input could not be released. Retry cleanup before sending more native input.",
+                    details={"effect": "unknown"},
+                ) from error
+            self._input_cleanup_needed = False
 
     async def _target(self, target, native=False):
         if isinstance(target, dict):
@@ -99,13 +187,13 @@ class Engine:
         return match
 
     def _check_control(self, scopes, snapshot=None):
-        self.store.check_stopped(scopes)
         if snapshot and any(
             self.store.status(scope)["generation"] != generation for scope, generation in snapshot.items()
         ):
             raise ReachError(
-                "cancelled",
+                "human_requested",
                 "This request was cancelled by a Stop. Observe current state before submitting new work.",
+                details={"effect": "none", "reobserve": True},
             )
 
     async def _wait_ready(
@@ -132,6 +220,8 @@ class Engine:
             if viewer_activity is not None and viewer_activity == reported:
                 reported = 0
             activity_age = time.monotonic() - max(reported, self._activity.get("device", 0))
+            if not native:
+                activity_age = min(activity_age, time.monotonic() - self._activity.get("browser", 0))
             idle = activity_age
             if native:
                 backend = self.native()
@@ -151,6 +241,7 @@ class Engine:
             if idle >= self.idle_seconds:
                 return waited
             waited = True
+            self._indicate("update", "waiting")
             if time.monotonic() - start >= wait_seconds:
                 raise ReachError(
                     "yielded",
@@ -165,14 +256,90 @@ class Engine:
                 )
             await asyncio.sleep(min(0.2, self.idle_seconds))
 
-    async def acall(self, method, params=None, *, request_id=None):
+    async def acall(self, method, params=None, *, request_id=None, access_mode="full-computer"):
+        if not isinstance(method, str) or not method or (params is not None and not isinstance(params, dict)):
+            raise ReachError("invalid_request", "Supply a method name and an object of parameters.")
+        if request_id is not None and (not isinstance(request_id, str) or not request_id):
+            raise ReachError("invalid_request", "A request ID must be a nonempty string.")
+        params = dict(params or {})
+        self._authorize(method, params, access_mode)
+        request_id = request_id or uuid.uuid4().hex
+        active = method.endswith(".action") or method in {"process.run", "control.wait_ready", "browser.open"}
+        if active:
+            target = params.get("target", {})
+            target = target if isinstance(target, dict) else {"id": target}
+            scopes = [str(target.get("id", "device"))]
+            if method.startswith("browser.") or params.get("route") == "browser":
+                scopes.append("browser")
+            if params.get("task"):
+                scopes.append("task:" + str(params["task"]))
+            self._running[request_id] = {
+                "operation": request_id,
+                "target": target,
+                "scopes": scopes,
+                "state": "waiting",
+            }
+            self._indicate("begin", target, request_id)
+        try:
+            return await self._execute(method, params, request_id=request_id, access_mode=access_mode)
+        except ReachError:
+            raise
+        except (FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError) as error:
+            raise ReachError(
+                "filesystem_error",
+                f"{error}. Check the path and the helper account's access.",
+                details={"effect": "none" if method in {"files.read", "files.list"} else "unknown"},
+            ) from error
+        except (KeyError, TypeError, ValueError) as error:
+            raise ReachError("invalid_request", f"Invalid {method} arguments: {error}") from error
+        finally:
+            if active:
+                self._running.pop(request_id, None)
+                self._indicate("end")
+
+    async def _execute(self, method, params=None, *, request_id=None, access_mode="full-computer"):
         """Execute a documented method; failed calls raise ReachError with a remedy."""
         params = dict(params or {})
         request_id = request_id or uuid.uuid4().hex
+        if access_mode == "browser-only" and method in {
+            "control.stop",
+            "control.status",
+            "control.activity",
+            "control.resume",
+        }:
+            scope = params.get("scope", "device")
+            if scope in {"device", "browser"}:
+                params["scope"] = "browser"
+            else:
+                targets = await self._invoke(self.browsers().targets)
+                if not any(str(t.get("id")) == scope for t in targets):
+                    raise ReachError(
+                        "access_denied", "This connection can interrupt or inspect browser targets only."
+                    )
+        raw_target = params.get("target", {})
+        raw_scope = (
+            str(raw_target.get("id", params.get("scope", "device")))
+            if isinstance(raw_target, dict)
+            else str(raw_target)
+        )
+        entry_scopes = [raw_scope]
+        if params.get("task"):
+            entry_scopes.append("task:" + str(params["task"]))
+        browser_route = method.startswith("browser.") or (
+            method in {"control.begin", "control.wait_ready"} and params.get("route") == "browser"
+        )
+        if browser_route:
+            entry_scopes.append("browser")
+        entry_snapshot = (
+            self._snapshot(entry_scopes, params.get("work"))
+            if method not in {"control.stop", "control.resume"}
+            else None
+        )
         if method == "system.info":
             identity = Path(__file__).parent / "build-info.json"
             return {
                 "name": "Reach",
+                "access_mode": access_mode,
                 "version": __version__,
                 "device_id": self.store.get("device_id"),
                 "platform": platform.system(),
@@ -182,15 +349,33 @@ class Engine:
             }
         if method == "system.capabilities":
             return {
-                "native": await self._invoke(self.native().capabilities),
+                "access_mode": access_mode,
+                "native": await self._invoke(self.native().capabilities)
+                if access_mode == "full-computer"
+                else {"available": False, "reason": "browser-only access"},
                 "browser": await self._invoke(self.browsers().capabilities),
-                "private_desktops": platform.system() == "Linux",
+                "private_desktops": access_mode == "full-computer" and platform.system() == "Linux",
                 "model_required": False,
             }
         if method == "system.connection":
             return self.store.get("connection", {})
         if method == "control.status":
-            return self.store.status(params.get("scope", "device"))
+            scope = params.get("scope", "device")
+            return {
+                **self.store.status(scope),
+                "activity": [
+                    dict(value)
+                    for value in self._running.values()
+                    if scope == "device" or scope in value["scopes"]
+                ],
+            }
+        if method == "control.begin":
+            route = params.get("route")
+            if route not in {"desktop", "browser"}:
+                raise ReachError("invalid_request", "Select route desktop or browser.")
+            return await self.acall(route + ".observe", params, access_mode=access_mode)
+        if method == "operations.batch":
+            return await self._batch(params, request_id, access_mode, entry_snapshot)
         if method == "control.wait_ready":
             route = params.get("route")
             if route not in {"desktop", "browser"}:
@@ -206,10 +391,10 @@ class Engine:
                     "invalid_request", "An idle readiness wait must be between 0 and 30 seconds."
                 )
             current = {scope: self.store.status(scope)["generation"] for scope in {"device", *scopes}}
-            snapshot = params.get("generations") or current
+            snapshot = params.get("generations") or entry_snapshot or current
             if (
                 not isinstance(snapshot, dict)
-                or snapshot.keys() != current.keys()
+                or not current.keys() <= snapshot.keys()
                 or any(isinstance(value, bool) or not isinstance(value, int) for value in snapshot.values())
             ):
                 raise ReachError("invalid_request", "Use the Stop generations from the yielded result.")
@@ -234,15 +419,22 @@ class Engine:
                 "effect": "none",
                 "target": target,
                 "observation": observation,
+                "work": self._work(scopes),
                 "message": "The target is idle. Choose a new action from this fresh observation; the earlier action was not replayed.",
             }
         if method == "control.stop":
             scope = params.get("scope", "device")
-            result = self.store.stop(scope)
+            result = {**self.store.stop(scope), "reason": "human_requested"}
+            self._activity[scope] = time.monotonic()
+            for value in self._running.values():
+                if scope == "device" or scope in value["scopes"]:
+                    value["state"] = "cancelling"
+                    value["reason"] = "human_requested"
+            self._indicate("update", "cancelling")
             if scope == "device" or scope in self._native_scopes:
                 self._cancel.set()
             if self.backend is not None and (scope == "device" or scope in self._native_scopes):
-                await self._invoke(self.backend.release_inputs)
+                await self._release_inputs()
             return result
         if method == "control.resume":
             result = self.store.resume(params.get("scope", "device"), params.get("generation"))
@@ -253,21 +445,26 @@ class Engine:
             if scope == "device" or scope in self._native_scopes:
                 self._cancel.set()
             if self.backend is not None and (scope == "device" or scope in self._native_scopes):
-                await self._invoke(self.backend.release_inputs)
+                await self._release_inputs()
             return {"yielding": scope, "activity": self._activity[scope]}
         if method == "operations.get":
-            return self.store.operation(params["request_id"])
+            return self.store.operation(params["request_id"], access_mode)
         if method == "links.list":
             return self.store.links()
         if method == "links.revoke":
             return self.store.revoke(params["link_id"])
+        if method == "browser.profiles":
+            return self.browsers().extension.profiles()
         if method in {"desktop.targets", "desktop.observe", "browser.targets", "browser.observe"}:
             native = method.startswith("desktop")
             backend = self.native() if native else self.browsers()
             if method.endswith("targets"):
                 return await self._invoke(backend.targets)
             target = await self._target(params.get("target"), native)
-            return await self._invoke(backend.observe, target, screenshot=params.get("screenshot", True))
+            snapshot = entry_snapshot
+            result = await self._invoke(backend.observe, target, screenshot=params.get("screenshot", True))
+            self._check_control([], snapshot)
+            return {**result, "work": {"incarnation": self._incarnation, "generations": snapshot}}
         if method == "environment.list":
             return await self._invoke(self.desktops().list)
         if method == "files.read":
@@ -285,7 +482,7 @@ class Engine:
 
         from reach.catalog import METHODS
 
-        if method not in METHODS:
+        if method not in METHODS and method != "browser.extension.setup":
             raise ReachError(
                 "unknown_method", f"Unknown method {method!r}. Run reach methods for the supported interface."
             )
@@ -301,7 +498,7 @@ class Engine:
         scopes = [scope]
         if params.get("task"):
             scopes.append("task:" + str(params["task"]))
-        snapshot = {s: self.store.status(s)["generation"] for s in {"device", *scopes}}
+        snapshot = entry_snapshot
         lock_scope = "native-input" if native else scope
         lock = self._locks.setdefault(lock_scope, asyncio.Lock())
         action = params.get("action", "")
@@ -328,11 +525,13 @@ class Engine:
                 await self._wait_ready(
                     target, scopes, native, action, arguments, 0, snapshot, params.get("viewer_activity")
                 )
-            replay = self.store.begin_operation(request_id, method, params)
+            replay = self.store.begin_operation(request_id, method, params, access_mode)
             if replay is not None:
                 return replay
             try:
-                if method.endswith("action") and waited:
+                if method.endswith("action") and (
+                    waited or (not params.get("work") and any(snapshot.values()))
+                ):
                     backend = self.native() if native else self.browsers()
                     observation = await self._invoke(backend.observe, target, screenshot=True)
                     self._check_control(scopes, snapshot)
@@ -342,28 +541,49 @@ class Engine:
                         "effect": "none",
                         "target": target,
                         "observation": observation,
+                        "work": {"incarnation": self._incarnation, "generations": snapshot},
                         "message": "Activity interrupted this action. Use this fresh view to choose the next action; no input was sent and no approval is needed.",
                     }
                 elif method == "desktop.action":
                     self._native_scopes = set(scopes)
+                    self._running[request_id]["state"] = "working"
+                    self._indicate("update", "working")
+                    # An interruption release can run independently of the
+                    # action lock. Wait for its acknowledgement before clearing
+                    # cancellation or admitting fresh input.
+                    async with self._release_lock:
+                        pass
+                    if self._input_cleanup_needed:
+                        await self._release_inputs()
                     self._check_control(scopes, snapshot)
                     self._cancel.clear()
                     result = await self._invoke(self.native().action, target, action, arguments)
                 elif method == "browser.action":
+                    self._running[request_id]["state"] = "working"
+                    self._indicate("update", "working")
                     token = self._browser_stop_snapshot.set(snapshot)
                     try:
                         result = await self._invoke(self.browsers().action, target, action, arguments)
                     finally:
                         self._browser_stop_snapshot.reset(token)
                 elif method == "browser.open":
-                    result = await self._invoke(self.browsers().open, **params)
+                    result = await self._invoke(
+                        self.browsers().open, **{k: v for k, v in params.items() if k not in {"work", "task"}}
+                    )
                 elif method == "browser.connect":
                     result = await self._invoke(self.browsers().connect, params["endpoint"])
+                elif method == "browser.extension.setup":
+                    from reach.setup import setup_extension
+
+                    result = await self._invoke(setup_extension, self.store.path)
                 elif method == "browser.close":
                     target = await self._target(params.get("target"))
                     result = await self._invoke(self.browsers().close, target)
                 elif method == "environment.create":
-                    result = await self._invoke(self.desktops().create, **params)
+                    result = await self._invoke(
+                        self.desktops().create,
+                        **{k: v for k, v in params.items() if k not in {"work", "task"}},
+                    )
                 elif method == "native.request_permissions":
                     backend = self.native()
                     if not hasattr(backend, "request_permissions"):
@@ -372,25 +592,13 @@ class Engine:
                 elif method == "environment.close":
                     result = await self._invoke(self.desktops().close, params["name"])
                 elif method == "files.write":
-                    path = Path(params["path"]).expanduser()
+                    path = Path(params["path"]).expanduser().resolve()
                     data = base64.b64decode(params["base64"], validate=True)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)
                     result = {"path": str(path), "bytes": len(data)}
                 elif method == "process.run":
-                    completed = await asyncio.to_thread(
-                        subprocess.run,
-                        params["argv"],
-                        cwd=params.get("cwd"),
-                        timeout=params.get("timeout", 60),
-                        capture_output=True,
-                        text=True,
-                    )
-                    result = {
-                        "returncode": completed.returncode,
-                        "stdout": completed.stdout,
-                        "stderr": completed.stderr,
-                    }
+                    result = await self._run_process(params, snapshot, request_id)
                 else:
                     raise ReachError(
                         "unknown_method",
@@ -401,10 +609,32 @@ class Engine:
                     "device_id": self.store.get("device_id"),
                     "result": result,
                 }
+                try:
+                    self._check_control(scopes, snapshot)
+                except ReachError as error:
+                    error.details.update(effect="unknown", request_id=request_id, partial_result=result)
+                    raise
                 self.store.finish_operation(request_id, receipt)
                 return receipt
             except BaseException as error:
-                self.store.finish_operation(request_id, {"message": str(error)}, "uncertain")
+                failure = (
+                    error.as_dict()
+                    if isinstance(error, ReachError)
+                    else {"code": getattr(error, "code", "operation_failed"), "message": str(error)}
+                )
+                self.store.finish_operation(request_id, {"error": failure}, "uncertain")
+                if any(self.store.status(s)["generation"] != n for s, n in snapshot.items()):
+                    details = {
+                        **getattr(error, "details", {}),
+                        "effect": "unknown",
+                        "request_id": request_id,
+                        "reobserve": True,
+                    }
+                    raise ReachError(
+                        "human_requested",
+                        "The person cancelled this work. Already delivered input may have taken effect; observe before a fresh attempt.",
+                        details=details,
+                    ) from error
                 if (
                     getattr(error, "code", None) == "user_active"
                     and getattr(error, "outcome", None) == "not_started"
@@ -422,7 +652,156 @@ class Engine:
                 raise
             finally:
                 if native:
-                    self._native_scopes.clear()
+                    try:
+                        await self._release_inputs()
+                    except ReachError as error:
+                        self.store.finish_operation(request_id, error.as_dict(), "uncertain")
+                        raise
+                    finally:
+                        self._native_scopes.clear()
+
+    async def _run_process(self, params, snapshot, request_id):
+        argv = params.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv):
+            raise ReachError(
+                "invalid_request", "Supply argv as a nonempty list of strings.", details={"effect": "none"}
+            )
+        timeout = float(params.get("timeout", 60))
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ReachError(
+                "invalid_request", "Process timeout must be positive and finite.", details={"effect": "none"}
+            )
+        self._check_control([], snapshot)
+        process = await asyncio.create_subprocess_exec(
+            *argv, cwd=params.get("cwd"), stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        self._running[request_id].update(state="working", pid=process.pid)
+        self._indicate("update", "working")
+        output = asyncio.create_task(process.communicate())
+        start = time.monotonic()
+        try:
+            while not output.done():
+                self._check_control([], snapshot)
+                if time.monotonic() - start >= timeout:
+                    raise ReachError(
+                        "process_timeout",
+                        "The process exceeded its I/O timeout. Inspect partial effects before retrying.",
+                        details={"effect": "unknown", "pid": process.pid},
+                    )
+                await asyncio.wait({output}, timeout=0.05)
+            stdout, stderr = output.result()
+            return {
+                "returncode": process.returncode,
+                "stdout": stdout.decode(errors="replace"),
+                "stderr": stderr.decode(errors="replace"),
+            }
+        finally:
+            if not output.done():
+                if process.returncode is None:
+                    try:
+                        process.terminate()
+                    except ProcessLookupError:
+                        pass
+                try:
+                    await asyncio.wait_for(asyncio.shield(output), timeout=1)
+                except asyncio.TimeoutError:
+                    if process.returncode is None:
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+                    try:
+                        await asyncio.wait_for(asyncio.shield(output), timeout=1)
+                    except asyncio.TimeoutError:
+                        # A detached descendant may retain inherited pipes.
+                        # Do not wait forever or kill unrelated descendants.
+                        output.cancel()
+                        await asyncio.gather(output, return_exceptions=True)
+
+    async def _batch(self, params, request_id, mode, snapshot):
+        steps = params.get("steps")
+        if not isinstance(steps, list) or not steps:
+            raise ReachError("invalid_request", "Supply a nonempty list of ordered steps.")
+        for step in steps:
+            if (
+                not isinstance(step, dict)
+                or not isinstance(step.get("method"), str)
+                or step["method"] == "operations.batch"
+            ):
+                raise ReachError(
+                    "invalid_request", "Each step needs a method and params; nested batches are unsupported."
+                )
+            self._authorize(step["method"], step.get("params", {}), mode)
+        # Include every affected target before executing the first step.
+        for step in steps:
+            target = step.get("params", {}).get("target", {})
+            scope = str(target.get("id", "device")) if isinstance(target, dict) else str(target)
+            if params.get("work") and scope not in snapshot:
+                raise ReachError(
+                    "invalid_request",
+                    "Observe every batch target before using its work reference.",
+                    details={"effect": "none"},
+                )
+            snapshot.setdefault(scope, self.store.status(scope)["generation"])
+            if step["method"].startswith("browser."):
+                snapshot.setdefault("browser", self.store.status("browser")["generation"])
+        if not params.get("work") and any(snapshot.values()):
+            raise ReachError(
+                "reobserve_required",
+                "Observe the target before starting a fresh batch after interruption.",
+                details={"effect": "none", "reobserve": True},
+            )
+        work = {"incarnation": self._incarnation, "generations": snapshot}
+        replay = self.store.begin_operation(request_id, "operations.batch", params, mode)
+        if replay is not None:
+            return replay
+        results, halted = [], False
+        for index, step in enumerate(steps):
+            if halted:
+                results.append({"index": index, "status": "not_started", "effect": "none"})
+                continue
+            try:
+                self._check_control([], snapshot)
+                result = await self.acall(
+                    step["method"],
+                    {**step.get("params", {}), "work": work},
+                    request_id=f"{request_id}:{index}",
+                    access_mode=mode,
+                )
+                nested = result.get("result", result) if isinstance(result, dict) else {}
+                halted = nested.get("status") == "not_started"
+                results.append(
+                    {"index": index, "status": "not_started" if halted else "complete", "result": result}
+                )
+            except Exception as error:
+                details = getattr(error, "details", {})
+                if details.get("effect") == "none":
+                    status = (
+                        "not_started"
+                        if getattr(error, "code", None)
+                        in {"human_requested", "yielded", "user_active", "reobserve_required"}
+                        else "failed"
+                    )
+                else:
+                    status = "uncertain"
+                results.append(
+                    {
+                        "index": index,
+                        "status": status,
+                        "error": error.as_dict()
+                        if isinstance(error, ReachError)
+                        else {"code": "operation_failed", "message": str(error)},
+                    }
+                )
+                halted = True
+        receipt = {
+            "request_id": request_id,
+            "device_id": self.store.get("device_id"),
+            "status": "partial" if halted else "complete",
+            "steps": results,
+        }
+        self.store.finish_operation(request_id, receipt)
+        return receipt
 
     def close(self):
         """Close the caller loop. Retained desktop processes remain available."""
@@ -434,3 +813,31 @@ class Engine:
             asyncio.run_coroutine_threadsafe(self.browser.close(), self._loop).result(timeout=15)
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=3)
+
+
+class LinkedEngine:
+    """A connection boundary whose mode is re-read, never accepted from callers."""
+
+    def __init__(self, engine, link_id):
+        self.engine, self.link_id = engine, link_id
+        self.state_dir = engine.store.path
+
+    def call(self, method, params=None, *, request_id=None):
+        return self.engine.call(
+            method, params, request_id=request_id, access_mode=self.engine.store.link_mode(self.link_id)
+        )
+
+    async def acall(self, method, params=None, *, request_id=None):
+        return await self.engine.acall(
+            method, params, request_id=request_id, access_mode=self.engine.store.link_mode(self.link_id)
+        )
+
+    async def perform(self, instruction, target, **kwargs):
+        from reach.intelligence import perform
+
+        return await perform(instruction, target, self.acall, state_dir=self.state_dir, **kwargs)
+
+    async def decide(self, request, **kwargs):
+        from reach.intelligence import decide
+
+        return await decide(request, state_dir=self.state_dir, **kwargs)

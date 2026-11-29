@@ -8,14 +8,12 @@ from reach.state import Store
 from reach.transport import request
 
 
-def test_stop_persists_and_stale_resume_does_not_clear_newer_stop(tmp_path):
+def test_interrupt_epoch_persists_without_lock_and_resume_is_harmless(tmp_path):
     store = Store(tmp_path)
     old = store.stop("window-a")
     current = Store(tmp_path).stop("window-a")
-    with pytest.raises(ReachError, match="newer Stop"):
-        store.resume("window-a", old["generation"])
-    assert Store(tmp_path).status("window-a")["stopped"] is True
-    store.resume("window-a", current["generation"])
+    assert current["generation"] > old["generation"]
+    assert store.resume("window-a", old["generation"])["generation"] == current["generation"]
     assert Store(tmp_path).status("window-a")["stopped"] is False
 
 
@@ -75,8 +73,8 @@ def test_tls_pair_call_revoke_existing_connection(tmp_path):
 
         assert control("control.status", scope="window-a")["stopped"] is False
         stopped = control("control.stop", scope="window-a")
-        assert stopped["stopped"] is True
-        assert control("control.status", scope="window-a")["stopped"] is True
+        assert stopped["reason"] == "human_requested"
+        assert control("control.status", scope="window-a")["stopped"] is False
         resumed = control("control.resume", scope="window-a", generation=stopped["generation"])
         assert resumed["stopped"] is False
         engine.store.revoke(linked["link_id"])
