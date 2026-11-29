@@ -1,7 +1,7 @@
 """Portable discovery/error checks; actual X11 acceptance is in test_x11."""
 
-import os
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +20,14 @@ def test_inventory_reports_failed_display_and_window_without_losing_successes(tm
         ],
     )
     backend = LinuxBackend(tmp_path)
+    # This portable fixture represents a Linux process; do not read the build
+    # host's /proc (which does not exist on macOS or Windows).
+    monkeypatch.setattr(
+        "amplifier_reach_linux.backend.Path",
+        lambda path: SimpleNamespace(read_text=lambda: "123 (fixture) S " + "0 " * 18 + "45678")
+        if str(path) == "/proc/123/stat"
+        else Path(path),
+    )
 
     def run(target, argv):
         if target["display"] == ":42":
@@ -28,11 +36,13 @@ def test_inventory_reports_failed_display_and_window_without_losing_successes(tm
             return "10\n11"
         if argv[-1] == "11":
             raise RuntimeError("Window disappeared")
-        return "Owned window" if argv[1] == "getwindowname" else str(os.getpid())
+        return "Owned window" if argv[1] == "getwindowname" else "123"
 
     monkeypatch.setattr(backend, "_run", run)
     targets = backend.targets()
-    assert len([t for t in targets if t["kind"] == "window"]) == 1
+    windows = [t for t in targets if t["kind"] == "window"]
+    assert len(windows) == 1
+    assert windows[0]["process_started"] == "45678"
     assert targets[0]["discovery"]["status"] == "partial"
     assert targets[0]["discovery"]["omissions"][0]["window_id"] == "11"
     assert targets[1]["discovery"]["omissions"][0]["remedy"] == "Check its DISPLAY and XAUTHORITY."
