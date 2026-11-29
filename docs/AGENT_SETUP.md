@@ -29,7 +29,7 @@ reach --device laptop call system.info
 reach --device laptop call system.capabilities
 ```
 
-Replace the address, code and fingerprint with the target's values. Use the
+Replace the address, code and fingerprint with the target's values. Select browser-only or full-computer access in the target Settings when issuing a code. Pairing cannot exceed that scope. Use the
 reachable LAN or Tailscale address. Pairing saves the link on the **caller**; run
 the agent with that same OS account and Reach state directory. Treat the pairing
 code and saved credentials as private. See [connection behavior](USAGE.md#connect-and-discover).
@@ -134,24 +134,23 @@ with JSON responses and no persistent MCP sessions or SSE stream. A protocol
 client sends `Accept: application/json, text/event-stream` and
 `Content-Type: application/json`; subsequent requests include its negotiated
 `MCP-Protocol-Version`. GET and DELETE return 405; stale session IDs return 404.
-Every request requires authentication. Reconnecting or initializing never clears
-Stop. Stdio also retains 2024-11-05 negotiation for existing callers.
+Every request requires authentication. Reconnecting never revives cancelled work. Stdio also retains 2024-11-05 negotiation for existing callers.
 
 ### Verify the connection
 
-Both transports expose four tools:
+Both transports expose ordinary operation and interruption tools:
 
 | Tool | Purpose |
 | --- | --- |
 | `reach_methods` | List ordinary operations and the selected device's capabilities. |
 | `reach_call` | Call one operation with its parameters and optional request ID. |
 | `reach_stop` | Stop the selected scope (device by default). |
-| `reach_resume` | Deliver a deliberate Resume to that scope. |
+| `reach_resume` | Compatibility no-op; new work needs no Resume. |
 
 For a new `reach_call`, omit `request_id`; Reach generates a unique ID. Reuse a
 returned ID only to recover that same operation after a lost reply. Fixed labels
 or counters reused across sessions retrieve earlier recorded results, even if
-their browser window has since closed. See [recovery semantics](USAGE.md#yield-stop-and-recovery).
+their browser window has since closed. See [recovery semantics](USAGE.md#native-control-and-coexistence).
 
 `perform` and `decide` are library/CLI capabilities; they are not separate MCP
 tools. The dashboard is opened locally by Reach, not embedded as an MCP App.
@@ -180,10 +179,9 @@ belong to the calling process, including the agent host if it launches the CLI.
 Select and retain an explicit browser or window target. Observe the requested
 effect; a successful input dispatch alone does not prove the task succeeded.
 Human activity yields conflicting work. Wait and observe again before choosing
-the next action; ordinary activity does not need a new approval. Keep an explicit
-Stop in place until the user deliberately resumes that scope. For an uncertain
+the next action; ordinary activity does not need a new approval. Interrupt cancels current and queued work. After idle, obtain a fresh observation and work reference for the next attempt; no human Resume is needed. For an uncertain
 action, inspect its receipt and current state before issuing different work.
-See [recovery semantics](USAGE.md#yield-stop-and-recovery).
+See [recovery semantics](USAGE.md#native-control-and-coexistence).
 
 | Symptom | Next step |
 | --- | --- |
@@ -195,3 +193,45 @@ See [recovery semantics](USAGE.md#yield-stop-and-recovery).
 | Host accepts only HTTP MCP or rejects local programs | Run the authenticated HTTP adapter on the caller and register its `/mcp` URL and secret-backed header. |
 | HTTP MCP returns 401 | Check the adapter token file or helper pairing; never put a device pairing code in the Bearer header. |
 | HTTPS MCP certificate is not trusted | Use a certificate trusted by that host, or use the loopback adapter over Reach's saved pinned connection. |
+
+## Install on behalf of a person
+
+Use existing access (SSH, remote shell or authorized native control) to inspect
+the target OS/architecture, download its complete release asset, extract it in a
+user-owned location and start it under the intended desktop account. Preserve an
+existing state directory when updating. Do not start a second helper on that state.
+For a machine without a signed-in desktop, use a headless browser or private Linux
+desktop; unattended login is not implemented.
+
+Call `system.capabilities` to discover missing prerequisites. Shared library
+`setup.setup(component)` and CLI `setup browser|extension|linux-desktop` implement
+setup once. Installer diagnostics go to stderr and the result to stdout. Agents
+can perform routine visible setup rather than delegating commands to the person.
+On macOS, `native.request_permissions` opens the exact native grant flow. OS consent
+and browser-managed policy may require the actual user; do not report a grant
+before the capability readback confirms it.
+
+For existing Edge profiles:
+
+1. Start the helper and run `amplifier-reach setup extension` on the target. It
+   returns the stable extension folder and registers the per-user native host.
+2. Open `edge://extensions` in the chosen profile, enable Developer mode, choose
+   Load unpacked and select that folder. An authorized native agent can do this;
+   no browser-store publication or unsupported preference-file edit is needed.
+3. Call `browser.profiles` and verify the connected profile identity. Inspect an
+   owned test tab through that profile without reloading it. Repeat only for the
+   other profiles selected for access.
+4. After updating staged files, reload the extension and verify reconnection.
+   Keep its fixed identity and private state; do not remove a personal profile.
+
+The companion's native host uses a separate browser-only credential, not the
+helper's full-computer credential. Its registration is per OS user. A browser
+policy that prohibits unpacked extensions is a real deployment constraint; a
+full-computer agent may use ordinary native browser input instead. Browser-only
+connections never gain that fallback.
+
+A successful setup ends with an operation through the actual intended calling
+host and an observed result. For example, have the agent open an owned test tab,
+enter a unique value, submit it, read the result and close its tab. Where native
+control is selected, exercise a native shortcut too. Keep credentials, device
+addresses and captured user content outside source control.

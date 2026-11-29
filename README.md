@@ -1,160 +1,104 @@
-# Reach
+# Amplifier Reach
 
-**Browsers and desktops, within reach.** A standalone Smart Tool for people,
-agents and scripts, locally or across devices.
+**Browser and computer control for people, agents and scripts.** Use this device,
+another device, or a private Linux desktop through one standalone Smart Tool.
 
-[Project site](https://bkrabach.github.io/amplifier-smart-tool-reach/) ·
+[Website](https://bkrabach.github.io/amplifier-smart-tool-reach/) ·
 [Downloads](https://github.com/bkrabach/amplifier-smart-tool-reach/releases) ·
-[Smart Tools catalog](https://microsoft.github.io/amplifier-smart-tools-catalog/tools/reach/) ·
-[Vision](docs/VISION.md) · [Contracts](contracts/README.md)
+[Agent setup](docs/AGENT_SETUP.md) · [Vision](docs/VISION.md) · [Contracts](contracts/README.md)
 
-Reach lets a capable agent control a browser or desktop directly, or delegate a
-task to Reach's own AI. Scripts and human callers use the same library and CLI.
-Run it on the machine you use, connect another device, or call out from a container
-or WSL. Linux can create a private desktop without a physical monitor.
+Amplifier Reach provides ordinary library, CLI and MCP operations for capable
+agents and scripts. Its optional intelligence uses Amplifier Agent to carry out
+natural-language tasks and fast typed decisions over those same operations.
+Direct control needs no model or AI account.
 
-| Your caller | Start here |
-| --- | --- |
-| An agent with MCP or command execution | [Connect your agent](docs/AGENT_SETUP.md) |
-| A Python application or script | [Library and API examples](docs/USAGE.md) |
-| A person setting up a device | Download below, then open Reach |
-
-Reach works independently of Amplifier Unified. Its optional AI runs through
-Amplifier Agent; ordinary control needs no model or AI account.
+- Work in existing signed-in Edge profiles or separate browsers. Inventory tabs,
+  capture live state and investigate network, console and performance issues
+  without silently refreshing valuable pages.
+- Control native apps on Windows, macOS and Ubuntu/Linux. Connect over local
+  access, LAN, Tailscale or an existing route; callers may run in WSL/containers.
+- Use a headless browser or create a private Linux desktop when no monitor is
+  attached. Prefer background operations so people can keep working.
+- Choose browser-only or full computer access for each connection. Human activity
+  yields conflicting input. Interrupt cancels current work; new attempts need no
+  human Resume.
 
 ## Install
 
-Download the package for your platform from this repository's **GitHub Releases**.
-The helper includes its Python dependencies.
+Download a complete package from this repository's GitHub Releases. Each includes
+its Python runtime and user-space dependencies. Release notes state the source,
+checks and actual platform coverage; [qualification](docs/QUALIFICATION.md) separates
+observations from intended contracts.
 
-| Platform | Build targets | Open Reach |
+| Platform | Download | Open |
 | --- | --- | --- |
-| macOS | Apple silicon: `reach-<version>-macos-arm64.dmg`; Intel: `reach-<version>-macos-x86_64.dmg` | Open the DMG, drag **Reach** to **Applications**, eject the disk image, then open Reach. |
-| Windows | x64: `reach-windows-x86_64.zip`; ARM64: `reach-windows-arm64.zip` | Extract the whole folder, then open `reach.exe`. WSL is optional. |
-| Linux | x64: `reach-linux-x86_64.tar.gz`; ARM64: `reach-linux-aarch64.tar.gz` | Extract the whole folder, then run `reach`. |
+| macOS Apple silicon / Intel | `amplifier-reach-<version>-macos-arm64.dmg` / `amplifier-reach-<version>-macos-x86_64.dmg` | Copy **Amplifier Reach.app** into Applications and open it. |
+| Windows x64 / ARM64 | `amplifier-reach-windows-x86_64.zip` / `amplifier-reach-windows-arm64.zip` | Extract the whole folder, then open `amplifier-reach.exe`. WSL is optional. |
+| Linux x64 / ARM64 | `amplifier-reach-linux-x86_64.tar.gz` / `amplifier-reach-linux-aarch64.tar.gz` | Extract the whole folder, then run `amplifier-reach`. |
 
-Download an asset listed for your selected release; `<version>` is its version
-number. Its notes identify which builds are available and what was tested on each
-architecture. Reach guides native
-screen access setup. Use **Workspace** to view windows or open a separate browser;
-use **Settings → Get pairing code** to connect an agent or another device.
+Open **Settings** to connect callers and chosen Edge profiles. An installing agent
+can prepare the device using its existing SSH/native access and drive visible
+setup controls. macOS exposes its required native grants; browser-only work can
+proceed while native setup is unfinished. [Agent setup](docs/AGENT_SETUP.md) covers
+local/remote installation, extension sideloading and a verified first operation.
 
-The [current qualification](docs/QUALIFICATION.md) links the published packages
-and their checks. The vision and contracts describe the product's intended
-behavior; they are not a claim that every environment has been tested.
+Microsoft Edge is preferred. If unavailable, separate browser sessions can use
+Playwright Chromium, explicitly reported as a fallback. Linux ARM64 may use
+Chromium. Existing signed-in profiles use the bundled companion extension; it
+attaches debugging only for capabilities that need it.
 
-From source:
+For Python development and scripts, use the locked source environment:
 
 ```sh
 git clone https://github.com/bkrabach/amplifier-smart-tool-reach.git
 cd amplifier-smart-tool-reach
 uv sync --frozen
-uv run --frozen reach serve --open --remote
+uv run --frozen amplifier-reach serve --open --remote
 ```
 
-This Git checkout is also the supported Python library installation. Run scripts
-with `uv run --frozen python your_script.py` from the checkout, or select its
-`.venv` interpreter in your application. It includes the tested Agent dependency
-revisions from `uv.lock`. General `pip install` and `uv tool install` resolution
-does not apply this lock and its dependency overrides, so those are not supported
-installation paths for this release. Update the checkout with `git pull
---ff-only`, then run `uv sync --frozen` again.
+Run Python scripts with that checkout's interpreter. General unconstrained pip
+resolution does not apply `uv.lock` or its dependency overrides and is not the
+qualified installation route. See [updating](docs/UPDATING.md) before replacing an
+existing helper.
 
-Microsoft Edge is the preferred browser on Windows, macOS and Linux x64. Install it
-on the **target device** from [Microsoft's download page](https://www.microsoft.com/edge/download).
-Reach detects an existing Edge installation and opens a separate profile for its
-work. If Edge is unavailable, Reach reports its use of Playwright Chromium.
-Linux ARM64 targets use this Chromium fallback; it is a different browser
-build, not Edge. See [browser selection](docs/USAGE.md#browser-selection) to require
-Edge explicitly or select a custom installation.
-
-Optional setup:
-
-```sh
-reach setup browser        # reuse installed Edge; otherwise install Chromium fallback
-reach setup linux-desktop  # X11 private desktop prerequisites on Ubuntu
-```
-
-For a Git installation, prefix these and subsequent CLI commands with
-`uv run --frozen`, or activate the checkout's `.venv` first.
-
-A signed-in desktop is needed for existing native apps. Private Linux sessions
-can run headlessly. Unattended unlock is outside the initial release.
-
-## Use ordinary tools
+## Use
 
 ```python
 from reach import Reach
 
-r = Reach()  # local helper or saved default connection
-opened = r.call("browser.open", {
-    "url": "https://example.com", "headless": True,
-})
-target = opened["result"]["target"]
+computer = Reach()  # private local credentials or saved default connection
+page = computer.call("browser.open", {"url": "https://example.com"})["result"]["target"]
 try:
-    page = r.call("browser.observe", {"target": target})
-    print(page)
+    print(computer.call("browser.observe", {"target": page}))
 finally:
-    r.call("browser.close", {"target": target})
+    computer.call("browser.close", {"target": page})
 ```
 
-Direct operations need no model. Run `reach --help`, `reach methods`, and
-`reach call --help` for the installed interface. Call the library when composing
-scripts. A mutation receipt distinguishes delivery from the application's effect;
-observe the result before claiming success or retrying uncertain work.
+Read `amplifier-reach --help`, a capability's `--help`, and `system.capabilities`
+for the installed interface. Scripts can compose ordered batches; CLI and MCP
+use the same operations. Returned receipts distinguish dispatch from application
+effects. Observe the result before claiming success or replaying uncertain work.
 
-## Add intelligence
+`perform()` delegates a task to Amplifier Agent. `decide()` returns predicates,
+choices and scores through configured Agent or native decision models. Images,
+context continuity, partial results and optional caller budgets are supported;
+there is no default total task-time/action/decision cap.
 
-`Reach.perform()` uses Amplifier Agent with your configured provider/model.
-`Reach.decide()` exposes typed predicates, choices and scores independently of a
-full task. Models can differ by purpose. Explicit model selection is honored;
-unsupported combinations and unknown costs are reported.
+## Documentation and contribution
 
-See [model configuration and runnable examples](docs/USAGE.md#models-on-the-caller)
-for both interfaces. Credentials and models belong on the calling machine; the
-target helper performs the requested device operations.
-
-## Agent integration
-
-The [agent setup guide](docs/AGENT_SETUP.md) covers local and remote connections,
-executable paths for each platform, MCP configuration and a first working call.
-The stdio and authenticated HTTP MCP adapters expose direct operations, discovery,
-Stop and scoped Resume.
-Natural-language tasks and decisions are available through the library and CLI.
-The optional [agent skill](skills/reach/SKILL.md) introduces the installed help;
-it does not install or connect a tool by itself.
-
-Human activity yields conflicting work automatically; unrelated work continues.
-An explicit Stop persists until deliberately resumed. Any connected caller can
-manage the selected work without the original creator's permission.
-
-## Read the docs
-
-- [Usage and API examples](docs/USAGE.md)
-- [Connect your agent](docs/AGENT_SETUP.md)
-- [Update or roll back a downloaded app](docs/UPDATING.md)
+- [Agent installation and MCP](docs/AGENT_SETUP.md)
+- [Library, browser investigation and model examples](docs/USAGE.md)
+- [Update and rollback](docs/UPDATING.md)
 - [Vision and contracts](contracts/README.md)
-- [Current qualification and limits](docs/QUALIFICATION.md)
-- [macOS setup](platforms/macos/README.md), [Windows setup](platforms/windows/README.md), [Linux setup](platforms/linux/README.md)
-- [Common library](common/README.md)
-- [Contributing](CONTRIBUTING.md) and [agent contributor guidance](AGENTS.md)
-- [Support](SUPPORT.md), [security reporting](SECURITY.md) and [Code of Conduct](CODE_OF_CONDUCT.md)
+- [macOS](platforms/macos/README.md), [Windows](platforms/windows/README.md), [Linux](platforms/linux/README.md)
+- [Contributing](CONTRIBUTING.md), [agent guidance](AGENTS.md), [agent skill](skills/reach/SKILL.md)
+- [Support](SUPPORT.md), [security](SECURITY.md), [Code of Conduct](CODE_OF_CONDUCT.md)
 
-Code is split into `common/` and `platforms/{macos,windows,linux}/`, with matching
-tests. These remain one product and repository; shared behavior is implemented
-once. [MIT licensed](LICENSE). Release notes distinguish actual installed qualification
-from planned or unsupported combinations.
+Amplifier Reach stands alone. Host integrations consume its public interfaces.
+Platform-neutral code lives in `common/`; native adapters and packaging live in
+`platforms/{macos,windows,linux}/`. Follow [Converge](https://github.com/microsoft/amplifier-converge):
+keep intent, observable promises and actual evidence distinct. Prefer small,
+complete solutions, one implementation per behavior and useful real tests.
 
-## Contributing
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) for development and checks, and
-[AGENTS.md](AGENTS.md) for agent guidance. Reach follows
-[Converge](https://github.com/microsoft/amplifier-converge): keep the shared
-intent clear, build small complete paths, and compare real results with the
-contracts. Follow the [Code of Conduct](CODE_OF_CONDUCT.md) in project discussions.
-
-## Trademarks
-
-Third-party product names and trademarks belong to their respective owners.
-References describe compatibility and do not imply endorsement. The MIT license
-does not grant rights to use third-party trademarks or logos.
+[MIT licensed](LICENSE). Third-party names describe compatibility, not endorsement;
+the license does not grant trademark rights.
