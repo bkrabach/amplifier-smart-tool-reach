@@ -75,6 +75,30 @@ class PackagedEngine:
             self.process.wait(timeout=5)
 
 
+def close_owned_window(engine, target, validate_view, attempts):
+    """Close only the freshly verified fixture; never replay uncertain input."""
+    for _ in range(4):
+        view = engine.call("desktop.observe", {"target": target, "screenshot": False})
+        validate_view(view)
+        receipt = engine.call(
+            "desktop.action",
+            {
+                "target": target,
+                "action": "keys",
+                "params": {"keys": "cmd+w"},
+                "wait_seconds": 30,
+                "work": view["work"],
+            },
+        )["result"]
+        attempts.append({key: receipt[key] for key in ("status", "code", "effect", "delivery") if key in receipt})
+        if receipt.get("code") != "reobserve_required":
+            assert receipt.get("delivery") == "native-hid", attempts[-1]
+            return
+        assert receipt["status"] == "not_started" and receipt["effect"] == "none"
+        validate_view(receipt["observation"])
+    raise RuntimeError("The desktop stayed active; the owned window close chord was not sent")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--helper", type=Path, required=True)
@@ -292,16 +316,7 @@ def main():
                     break
             assert abs(ratio() - baseline) < 0.01
             checks.append("native_cmd_zero_restores_100_percent")
-            for _ in range(4):
-                receipt = engine.call(
-                    "desktop.action",
-                    {"target": target, "action": "keys", "params": {"keys": "cmd+w"}, "wait_seconds": 30},
-                )["result"]
-                if receipt.get("code") != "reobserve_required":
-                    break
-                assert receipt["effect"] == "none"
-                read_ratio(receipt["observation"])
-            assert receipt.get("delivery") == "native-hid", receipt
+            close_owned_window(engine, target, read_ratio, report.setdefault("close_attempts", []))
             deadline = time.monotonic() + 5
             while any(row["id"] == target["id"] for row in engine.call("desktop.targets")):
                 if time.monotonic() >= deadline:
