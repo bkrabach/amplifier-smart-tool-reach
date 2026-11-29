@@ -59,6 +59,70 @@ class Browser:
         pass
 
 
+def test_browser_sensor_reads_activity_without_native_input_authority(tmp_path, monkeypatch):
+    from amplifier_reach import browser
+
+    class SensorNative(Native):
+        def physical_activity(self, target):
+            assert target["id"] == "page"
+            return {"available": True, "idle_seconds": 4, "source": "fixture_sensor", "activity_marker": 12}
+
+        def request_permissions(self, *args, **kwargs):
+            raise AssertionError("Sensing must never request permission")
+
+    class SensorBrowser(Browser):
+        def __init__(self, *_):
+            self.sensor = None
+
+        def set_activity_sensor(self, callback):
+            self.sensor = callback
+
+        async def action(self, target, action, params):
+            return {"activity": await self.sensor(target)}
+
+    monkeypatch.setattr(browser, "BrowserManager", SensorBrowser)
+    native = SensorNative()
+    engine = Engine(tmp_path, native, idle_seconds=0)
+    try:
+        sensed = engine.call(
+            "browser.action", {"target": {"id": "page"}, "action": "keys"}, access_mode="browser-only"
+        )["result"]["activity"]
+        assert sensed == {
+            "available": True,
+            "idle_seconds": 4.0,
+            "source": "fixture_sensor",
+            "activity_marker": 12,
+        }
+        with pytest.raises(AmplifierReachError, match="browser-only"):
+            engine.call("desktop.action", {"target": {"id": "window"}}, access_mode="browser-only")
+        assert native.effects == []
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize(
+    "failure", [PermissionError("No existing permission"), {"available": True, "idle_seconds": float("nan")}]
+)
+def test_browser_sensor_reports_unavailable_without_prompt_or_fake_idle(tmp_path, failure):
+    import asyncio
+
+    class SensorNative(Native):
+        def physical_activity(self, target):
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+
+    native = SensorNative()
+    engine = Engine(tmp_path, native)
+    try:
+        value = asyncio.run(engine._browser_physical_activity({"id": "page"}))
+        assert value["available"] is False
+        assert "idle_seconds" not in value and "activity_marker" not in value
+        assert native.effects == []
+    finally:
+        engine.close()
+
+
 def test_existing_links_migrate_full_and_pairing_cannot_expand_scope(tmp_path):
     db = sqlite3.connect(tmp_path / "reach.sqlite3")
     db.execute("CREATE TABLE links (id TEXT PRIMARY KEY, name TEXT, token_hash TEXT, created REAL)")

@@ -66,7 +66,44 @@ class Engine:
                         [str(target.get("id", "device"))], self._browser_stop_snapshot.get()
                     )
                 )
+            if hasattr(self.browser, "set_activity_sensor"):
+                self.browser.set_activity_sensor(self._browser_physical_activity)
         return self.browser
+
+    async def _browser_physical_activity(self, target):
+        """Read existing OS activity sensing without granting native input access.
+
+        BrowserManager calls this only for a freshly verified focused-tab CDP
+        input burst. Background page work never waits on unrelated OS activity.
+        The platform method must neither request permission nor deliver input.
+        """
+        unavailable = {
+            "available": False,
+            "source": "native_activity",
+            "reason": "Native physical activity sensing is unavailable; no permission was requested.",
+        }
+        try:
+            backend = self.native()
+            sensor = getattr(backend, "physical_activity", None)
+            if sensor is None:
+                return unavailable
+            value = await self._invoke(sensor, target)
+            if not isinstance(value, dict) or value.get("available") is not True:
+                return unavailable
+            idle = value.get("idle_seconds")
+            if isinstance(idle, bool) or not isinstance(idle, (int, float)) or not math.isfinite(idle):
+                return unavailable
+            result = {
+                "available": True,
+                "idle_seconds": max(0.0, float(idle)),
+                "source": str(value.get("source", "native_activity")),
+            }
+            marker = value.get("activity_marker")
+            if isinstance(marker, (str, int, float)) and not isinstance(marker, bool):
+                result["activity_marker"] = marker
+            return result
+        except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+            return unavailable
 
     def desktops(self):
         if platform.system() != "Linux":

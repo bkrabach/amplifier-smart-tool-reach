@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import subprocess
 import sys
 import time
@@ -20,7 +21,7 @@ from pathlib import Path
 def main():
     executable = Path(sys.argv[1]).resolve()
     root = Path(sys.argv[2]).resolve()
-    root.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     state = root / "state"
     started = time.time()
     connection = None
@@ -140,7 +141,8 @@ def main():
         )
         terminal = window("Amplifier Reach package terminal")
         proof = root / "typed-proof.txt"
-        command = {"text": f"printf 'Reach package typed this' > {proof}"}
+        expected = "Amplifier Reach package typed this"
+        command = {"text": f"printf %s {shlex.quote(expected)} > {shlex.quote(str(proof))}"}
         typed = native(terminal, "type", command)["result"]
         if typed.get("status") == "not_started":
             # A newly started input monitor can initially wait for idle. Consume
@@ -160,7 +162,7 @@ def main():
         until = time.monotonic() + 4
         while not proof.exists() and time.monotonic() < until:
             time.sleep(0.05)
-        assert proof.read_text() == "Amplifier Reach package typed this"
+        assert proof.read_text() == expected
         report["checks"]["native_typing"] = True
         observation = call("desktop.observe", {"target": terminal})
         assert observation["geometry"]["x"] >= 100
