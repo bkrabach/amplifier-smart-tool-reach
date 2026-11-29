@@ -295,6 +295,51 @@ def test_http_cli_starts_for_saved_device_without_exposing_credentials(endpoint,
                 )
 
 
+@pytest.mark.parametrize("tls", [False, True])
+def test_helper_and_adapter_bind_without_reverse_dns(tmp_path, monkeypatch, tls):
+    def unexpected_lookup(*args, **kwargs):
+        raise AssertionError("Listener startup must not reverse-resolve its address")
+
+    monkeypatch.setattr("socket.getfqdn", unexpected_lookup)
+    engine = Engine(tmp_path / "target")
+    token_file = tmp_path / "adapter-token"
+    token_file.write_text("test-adapter-" + "a" * 32)
+    try:
+        with running(make_server(engine, host="127.0.0.1", port=0, tls=tls)) as target:
+            assert target.server_name == "127.0.0.1"
+            assert target.server_port == target.socket.getsockname()[1] > 0
+            client = Reach.pair(
+                f"{'https' if tls else 'http'}://127.0.0.1:{target.server_port}",
+                engine.store.new_pairing_code(),
+                fingerprint=target.fingerprint,
+                state_dir=tmp_path / "caller",
+            )
+            assert client.call("system.info")["device_id"] == client.device_id
+            with running(make_http_server(client, token_file, port=0)) as adapter:
+                assert adapter.server_name == "127.0.0.1"
+                assert adapter.server_port == adapter.socket.getsockname()[1] > 0
+                with httpx.Client(
+                    base_url=f"http://127.0.0.1:{adapter.server_port}",
+                    headers={
+                        "Authorization": "Bearer " + token_file.read_text(),
+                        "Accept": "application/json, text/event-stream",
+                    },
+                    trust_env=False,
+                ) as http:
+                    assert (
+                        value(
+                            rpc(
+                                http,
+                                "tools/call",
+                                {"name": "reach_call", "arguments": {"method": "system.info"}},
+                            )
+                        )["device_id"]
+                        == client.device_id
+                    )
+    finally:
+        engine.close()
+
+
 def test_caller_adapter_uses_pinned_remote_connection_and_rotatable_auth(tmp_path):
     engine = Engine(tmp_path / "target")
     link = engine.store.pair(engine.store.new_pairing_code(), "adapter caller")
