@@ -107,7 +107,9 @@ class Engine:
         if work is None:
             return self._work(scopes)["generations"]
         if not isinstance(work, dict) or not isinstance(work.get("generations"), dict):
-            raise AmplifierReachError("invalid_request", "Use the work reference returned by a fresh observation.")
+            raise AmplifierReachError(
+                "invalid_request", "Use the work reference returned by a fresh observation."
+            )
         if work.get("incarnation") != self._incarnation:
             raise AmplifierReachError(
                 "human_requested",
@@ -397,11 +399,15 @@ class Engine:
         if method == "control.wait_ready":
             route = params.get("route")
             if route not in {"desktop", "browser"}:
-                raise AmplifierReachError("invalid_request", "Select route desktop or browser for the idle wait.")
+                raise AmplifierReachError(
+                    "invalid_request", "Select route desktop or browser for the idle wait."
+                )
             native = route == "desktop"
             target = await self._target(params.get("target"), native)
             if not target.get("id"):
-                raise AmplifierReachError("target_required", "Select a concrete target before waiting for idle.")
+                raise AmplifierReachError(
+                    "target_required", "Select a concrete target before waiting for idle."
+                )
             scopes = [str(target["id"])]
             wait_seconds = float(params.get("wait_seconds", 10))
             if not math.isfinite(wait_seconds) or not 0 <= wait_seconds <= 30:
@@ -415,7 +421,9 @@ class Engine:
                 or not current.keys() <= snapshot.keys()
                 or any(isinstance(value, bool) or not isinstance(value, int) for value in snapshot.values())
             ):
-                raise AmplifierReachError("invalid_request", "Use the Stop generations from the yielded result.")
+                raise AmplifierReachError(
+                    "invalid_request", "Use the Stop generations from the yielded result."
+                )
             await self._wait_ready(
                 target,
                 scopes,
@@ -502,7 +510,8 @@ class Engine:
 
         if method not in METHODS and method != "browser.extension.setup":
             raise AmplifierReachError(
-                "unknown_method", f"Unknown method {method!r}. Run amplifier-reach methods for the supported interface."
+                "unknown_method",
+                f"Unknown method {method!r}. Run amplifier-reach methods for the supported interface.",
             )
         native = method == "desktop.action"
         target = (
@@ -605,7 +614,9 @@ class Engine:
                 elif method == "native.request_permissions":
                     backend = self.native()
                     if not hasattr(backend, "request_permissions"):
-                        raise AmplifierReachError("unsupported", "This platform does not use macOS permission setup.")
+                        raise AmplifierReachError(
+                            "unsupported", "This platform does not use macOS permission setup."
+                        )
                     result = await self._invoke(backend.request_permissions, kind=params.get("kind", "all"))
                 elif method == "environment.close":
                     result = await self._invoke(self.desktops().close, params["name"])
@@ -635,12 +646,7 @@ class Engine:
                 self.store.finish_operation(request_id, receipt)
                 return receipt
             except BaseException as error:
-                failure = (
-                    error.as_dict()
-                    if isinstance(error, AmplifierReachError)
-                    else {"code": getattr(error, "code", "operation_failed"), "message": str(error)}
-                )
-                self.store.finish_operation(request_id, {"error": failure}, "uncertain")
+                normalized = error
                 if any(self.store.status(s)["generation"] != n for s, n in snapshot.items()):
                     details = {
                         **getattr(error, "details", {}),
@@ -648,16 +654,33 @@ class Engine:
                         "request_id": request_id,
                         "reobserve": True,
                     }
-                    raise AmplifierReachError(
+                    normalized = AmplifierReachError(
                         "human_requested",
                         "The person cancelled this work. Already delivered input may have taken effect; observe before a fresh attempt.",
                         details=details,
-                    ) from error
-                if (
+                    )
+                elif getattr(error, "code", None) == "activity_interrupted":
+                    # Only a backend's positive activity signal qualifies.
+                    # Cancellation flags and exception text can also represent
+                    # timeouts or transport failure and cannot establish this.
+                    normalized = AmplifierReachError(
+                        "activity_interrupted",
+                        "Human activity interrupted input. Some input may have arrived. Wait for idle, observe the result, and choose the next action; do not replay the interrupted input.",
+                        details={
+                            **getattr(error, "details", {}),
+                            "effect": "unknown",
+                            "scope": scope,
+                            "request_id": request_id,
+                            "reobserve": True,
+                            "generations": snapshot,
+                            "work": {"incarnation": self._incarnation, "generations": snapshot},
+                        },
+                    )
+                elif (
                     getattr(error, "code", None) == "user_active"
                     and getattr(error, "outcome", None) == "not_started"
                 ):
-                    raise AmplifierReachError(
+                    normalized = AmplifierReachError(
                         "user_active",
                         str(error),
                         details={
@@ -666,7 +689,15 @@ class Engine:
                             "reobserve": True,
                             "generations": snapshot,
                         },
-                    ) from error
+                    )
+                failure = (
+                    normalized.as_dict()
+                    if isinstance(normalized, AmplifierReachError)
+                    else {"code": getattr(normalized, "code", "operation_failed"), "message": str(normalized)}
+                )
+                self.store.finish_operation(request_id, {"error": failure}, "uncertain")
+                if normalized is not error:
+                    raise normalized from error
                 raise
             finally:
                 if native:

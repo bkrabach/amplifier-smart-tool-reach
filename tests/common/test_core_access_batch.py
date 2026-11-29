@@ -288,6 +288,65 @@ def test_process_stop_terminates_owned_child_and_reports_uncertain_effect(tmp_pa
         engine.close()
 
 
+def test_positive_activity_marker_keeps_partial_work_for_readback_not_replay(tmp_path):
+    class InterruptedNative(Native):
+        def action(self, target, action, params):
+            self.effects.append("partial input")
+            error = RuntimeError("An input sensor observed external activity")
+            error.code = "activity_interrupted"
+            raise error
+
+    native = InterruptedNative()
+    engine = Engine(tmp_path, native, idle_seconds=0)
+    target = {"id": "window"}
+    try:
+        work = engine.call("desktop.observe", {"target": target})["work"]
+        with pytest.raises(AmplifierReachError) as interrupted:
+            engine.call(
+                "desktop.action", {"target": target, "action": "type", "work": work}, request_id="partial"
+            )
+        error = interrupted.value
+        assert error.code == "activity_interrupted"
+        assert error.details["effect"] == "unknown"
+        assert error.details["work"] == work
+        assert (
+            engine.call("operations.get", {"request_id": "partial"})["result"]["error"]["details"]["work"]
+            == work
+        )
+        fresh = engine.call(
+            "control.wait_ready",
+            {"route": "desktop", "target": target, "work": work, "generations": error.details["generations"]},
+        )
+        assert fresh["observation"]["effects"] == ["partial input"]
+        assert native.effects == ["partial input"]
+        engine.call("control.stop", {"scope": target["id"]})
+        with pytest.raises(AmplifierReachError) as stopped:
+            engine.call("control.wait_ready", {"route": "desktop", "target": target, "work": work})
+        assert stopped.value.code == "human_requested"
+    finally:
+        engine.close()
+
+
+def test_generic_native_failure_is_not_inferred_to_be_human_activity(tmp_path):
+    class FailedNative(Native):
+        def action(self, *_):
+            self.cancel.set()
+            raise RuntimeError("Unknown failure mentioning human activity")
+
+    engine = Engine(tmp_path, FailedNative(), idle_seconds=0)
+    try:
+        with pytest.raises(RuntimeError) as failed:
+            engine.call(
+                "desktop.action", {"target": {"id": "window"}, "action": "type"}, request_id="unknown"
+            )
+        assert getattr(failed.value, "code", None) != "activity_interrupted"
+        receipt = engine.call("operations.get", {"request_id": "unknown"})
+        assert receipt["state"] == "uncertain"
+        assert receipt["result"]["error"]["code"] == "operation_failed"
+    finally:
+        engine.close()
+
+
 def test_http_and_mcp_enforce_mode_host_origin_and_no_proxy(tmp_path, monkeypatch):
     engine = Engine(tmp_path / "target")
     engine.browser = Browser()
