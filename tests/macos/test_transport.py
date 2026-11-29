@@ -127,3 +127,21 @@ def test_physical_activity_marker_survives_native_transport(backend):
     with pytest.raises(module.NativeInputError) as captured:
         backend.action({"id": "fixture"}, "activity", {})
     assert captured.value.code == "activity_interrupted"
+
+
+def test_physical_sensor_reads_without_requesting_access_or_target(backend, monkeypatch):
+    calls = []
+
+    def request(method, **arguments):
+        calls.append((method, arguments))
+        return {
+            "input_monitoring": True,
+            "desktop_idle_seconds": 4.5,
+            "activity_marker": 123.0,
+            "attribution": "tagged-native-events",
+        }
+
+    monkeypatch.setattr(backend, "_request", request)
+    result = backend.physical_activity({"id": "ignored-page"})
+    assert calls == [("activity", {"target": {}})]
+    assert result["available"] and result["activity_marker"] == 123.0 and result["idle_seconds"] == 4.5

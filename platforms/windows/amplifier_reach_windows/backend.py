@@ -569,6 +569,20 @@ class WindowsBackend:
         held = self._external_held.copy()
         return bool(held) if scope == "desktop" else self._pid(hwnd) in held.values()
 
+    def physical_activity(self, target=None):
+        """Read the desktop sensor without selecting/focusing a window."""
+        available = not self._hook_error and self._hook_thread.is_alive()
+        return {
+            "available": bool(available),
+            "idle_seconds": 0.0
+            if self._external_held or not available
+            else max(0.0, time.monotonic() - self._last_global),
+            "source": "win32_input_hooks",
+            "activity_marker": self._last_global if available else None,
+            "held_input": bool(self._external_held),
+            "own_input_excluded": True,
+        }
+
     def activity(self, target):
         hwnd = self._resolve(target)
         # Global idle is conservative for native foreground operations. Structured

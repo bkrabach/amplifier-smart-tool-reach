@@ -430,3 +430,21 @@ async def test_native_pointer_modifiers_counts_path_and_wheel_origin(desktop, tm
             )
     finally:
         await browser.close()
+
+
+def test_physical_sensor_has_stable_display_marker_and_excludes_own_input(desktop):
+    backend, _, root = desktop
+    before = backend.physical_activity(root)
+    assert before["available"]
+    target = terminal(backend, root)
+    backend.action(target, "keys", {"keys": "Return"})
+    assert backend.physical_activity(root)["activity_marker"] == before["activity_marker"]
+    inject_device_key(backend, root)
+    after = wait_for(
+        lambda: (
+            value
+            if (value := backend.physical_activity(root))["activity_marker"] > before["activity_marker"]
+            else None
+        )
+    )
+    assert after["source"] == "xi2_raw_excluding_xtest"

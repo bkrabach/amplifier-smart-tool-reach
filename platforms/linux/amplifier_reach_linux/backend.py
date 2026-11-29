@@ -232,6 +232,25 @@ class LinuxBackend:
             self._monitors[display] = monitor
             return monitor
 
+    def physical_activity(self, target=None):
+        """Read the selected X11 display's attributable sensor, without input."""
+        try:
+            monitor = self._monitor(target or {})
+            if monitor.alive:
+                return {
+                    "available": True,
+                    "idle_seconds": 0.0
+                    if monitor.held
+                    else max(0.0, time.monotonic() - monitor.last_activity),
+                    "source": "xi2_raw_excluding_xtest",
+                    "activity_marker": monitor.last_activity,
+                    "held_input": bool(monitor.held),
+                    "own_input_excluded": True,
+                }
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return {"available": False, "idle_seconds": 0.0, "source": "x11_sensor_unavailable"}
+
     def activity(self, target):
         try:
             monitor = self._monitor(target)

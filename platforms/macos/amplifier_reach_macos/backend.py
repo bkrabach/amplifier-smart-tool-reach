@@ -224,6 +224,19 @@ class MacOSBackend:
             raise RuntimeError("Amplifier Reach action cancelled before dispatch")
         return self._request("action", target=target, action=action, params=params)
 
+    def physical_activity(self, target=None):
+        """Read desktop attribution; never request a permission or focus an app."""
+        activity = self._request("activity", target={})
+        available = bool(activity.get("input_monitoring"))
+        return {
+            "available": available,
+            "idle_seconds": activity.get("desktop_idle_seconds", 0.0) if available else 0.0,
+            "source": activity.get("attribution", "macos_sensor_unavailable"),
+            "activity_marker": activity.get("activity_marker") if available else None,
+            "held_input": bool(activity.get("held_input")),
+            "own_input_excluded": available,
+        }
+
     def activity(self, target: dict) -> dict:
         return self._request("activity", target=target)
 

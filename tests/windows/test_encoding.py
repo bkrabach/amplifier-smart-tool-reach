@@ -18,6 +18,22 @@ spec.loader.exec_module(backend)
 
 
 class EncodingTests(unittest.TestCase):
+    def test_physical_sensor_needs_no_window_and_preserves_stable_marker(self):
+        instance = backend.WindowsBackend.__new__(backend.WindowsBackend)
+        instance._hook_error = None
+        instance._hook_thread = SimpleNamespace(is_alive=lambda: True)
+        instance._external_held = {}
+        instance._last_global = 123.0
+        with patch.object(backend.time, "monotonic", return_value=130.0):
+            result = instance.physical_activity()
+        self.assertTrue(result["available"])
+        self.assertEqual(result["idle_seconds"], 7)
+        self.assertEqual(result["activity_marker"], 123.0)
+        instance._external_held = {1: 100}
+        self.assertEqual(instance.physical_activity()["idle_seconds"], 0)
+        instance._hook_error = "monitor stopped"
+        self.assertFalse(instance.physical_activity()["available"])
+
     def test_only_proven_activity_has_recoverable_marker(self):
         instance = backend.WindowsBackend.__new__(backend.WindowsBackend)
         instance._cancel = threading.Event()

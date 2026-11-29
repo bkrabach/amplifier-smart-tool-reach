@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Automation;
 using System.Web.Script.Serialization;
 
-public static class ReachUIA {
+public static class AmplifierReachUIA {
     // The legacy managed ValuePattern wrapper auto-focuses. A native UIA2
     // instance can explicitly disable that behavior. Slots below are from the
     // public Windows SDK UIAutomationClient.h COM interfaces (IUnknown based).
