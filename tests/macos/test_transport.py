@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 spec = importlib.util.spec_from_file_location(
-    "reach_macos_backend_under_test", Path(__file__).parents[2] / "platforms/macos/reach_macos/backend.py"
+    "reach_macos_backend_under_test",
+    Path(__file__).parents[2] / "platforms/macos/amplifier_reach_macos/backend.py",
 )
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -26,6 +27,8 @@ write=threading.Lock()
 def reply(value):
  with write:print(json.dumps(value),flush=True)
 def action(request):
+ if request.get('action')=='activity':
+  reply({'id':request['id'],'error':'Physical activity interrupted input','error_code':'activity_interrupted'});return
  if request.get('action')=='disconnect':os._exit(1)
  if request.get('action')=='close_pipe_before_exit':
   os.close(sys.stdout.fileno());__import__('time').sleep(.3);os._exit(1)
@@ -108,13 +111,37 @@ def test_release_before_use_does_not_launch_helper(backend):
 
 
 def test_app_cli_finds_its_nested_signed_helper_without_compiling(tmp_path, monkeypatch):
-    app = tmp_path / "Reach.app"
-    executable = app / "Contents/Resources/runner/reach"
-    helper = app / "Contents/Helpers/Reach Control.app/Contents/MacOS/reach-macos-helper"
+    app = tmp_path / "Amplifier Reach.app"
+    executable = app / "Contents/Resources/runner/amplifier-reach"
+    helper = app / "Contents/Helpers/Amplifier Reach Control.app/Contents/MacOS/amplifier-reach-macos-helper"
     executable.parent.mkdir(parents=True)
     executable.touch()
     helper.parent.mkdir(parents=True)
     helper.touch()
-    monkeypatch.delenv("REACH_MACOS_HELPER", raising=False)
+    monkeypatch.delenv("AMPLIFIER_REACH_MACOS_HELPER", raising=False)
     monkeypatch.setattr(module.sys, "executable", str(executable))
     assert module.MacOSBackend(tmp_path / "state")._helper_path() == helper
+
+
+def test_physical_activity_marker_survives_native_transport(backend):
+    with pytest.raises(module.NativeInputError) as captured:
+        backend.action({"id": "fixture"}, "activity", {})
+    assert captured.value.code == "activity_interrupted"
+
+
+def test_physical_sensor_reads_without_requesting_access_or_target(backend, monkeypatch):
+    calls = []
+
+    def request(method, **arguments):
+        calls.append((method, arguments))
+        return {
+            "input_monitoring": True,
+            "desktop_idle_seconds": 4.5,
+            "activity_marker": 123.0,
+            "attribution": "tagged-native-events",
+        }
+
+    monkeypatch.setattr(backend, "_request", request)
+    result = backend.physical_activity({"id": "ignored-page"})
+    assert calls == [("activity", {"target": {}})]
+    assert result["available"] and result["activity_marker"] == 123.0 and result["idle_seconds"] == 4.5

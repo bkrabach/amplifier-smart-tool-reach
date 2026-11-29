@@ -72,7 +72,7 @@ def main():
 
     try:
         panel = wait_for(
-            lambda: next((t for t in targets() if observe(t).get("title") == "Reach Modal Fixture"), None)
+            lambda: next((t for t in targets() if observe(t).get("title") == "Amplifier Reach Modal Fixture"), None)
         )
         checks.append("modal_panel_discovered")
         action(panel, "type", {"text": "modal"})

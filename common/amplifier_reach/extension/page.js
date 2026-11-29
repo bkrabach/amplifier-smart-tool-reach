@@ -1,0 +1,387 @@
+// Injected on demand into one exact document. No page reload or navigation.
+export async function pageOperation(command, args = {}) {
+  const fail = (code, message) => {
+    const e = new Error(message);
+    e.code = code;
+    throw e;
+  };
+  let state = globalThis.__amplifierReachPage2;
+  if (!state) {
+    state = {
+      document: crypto.randomUUID(),
+      refs: new Map(),
+      epoch: 0,
+      lastHuman: 0,
+      expected: [],
+      activitySequence: 0,
+    };
+    Object.defineProperty(globalThis, "__amplifierReachPage2", {
+      value: state,
+    });
+    for (const name of [
+      "pointerdown",
+      "pointerup",
+      "pointermove",
+      "keydown",
+      "keyup",
+      "wheel",
+      "input",
+    ])
+      addEventListener(
+        name,
+        (e) => {
+          if (!e.isTrusted) return;
+          const now = Date.now();
+          state.expected = state.expected.filter((item) => item.expires >= now);
+          const index = state.expected.findIndex(
+            (item) =>
+              item.type === e.type &&
+              Object.entries(item).every(
+                ([key, value]) =>
+                  key === "expires" || key === "type" || e[key] === value,
+              ),
+          );
+          if (index >= 0) {
+            state.expected.splice(index, 1);
+            return;
+          }
+          state.lastHuman = now;
+          state.activitySequence++;
+        },
+        { capture: true, passive: true },
+      );
+  }
+  const roots = () => {
+    const all = [document];
+    for (let i = 0; i < all.length; i++)
+      for (const el of all[i].querySelectorAll("*"))
+        if (el.shadowRoot) all.push(el.shadowRoot);
+    return all;
+  };
+  const select = (selector) =>
+    roots().flatMap((r) => [...r.querySelectorAll(selector)]);
+  const name = (el) =>
+    el.getAttribute("aria-label") ||
+    el.labels?.[0]?.textContent ||
+    el.innerText ||
+    el.getAttribute("placeholder") ||
+    "";
+  const signature = (el) =>
+    [
+      el.tagName,
+      el.id,
+      el.getAttribute("name"),
+      el.getAttribute("type"),
+      el.getAttribute("href"),
+      name(el).slice(0, 200),
+    ].join("|");
+  const info = (el) => {
+    const b = el.getBoundingClientRect();
+    return {
+      tag: el.tagName.toLowerCase(),
+      role: el.getAttribute("role"),
+      text: name(el).slice(0, 1000),
+      disabled: !!el.disabled,
+      type: el.getAttribute("type"),
+      bounds: { x: b.x, y: b.y, width: b.width, height: b.height },
+      checked: "checked" in el ? el.checked : null,
+    };
+  };
+  const element = () => {
+    if (args.ref) {
+      const saved = state.refs.get(args.ref);
+      if (
+        !saved ||
+        saved.epoch !== state.epoch ||
+        !saved.el.isConnected ||
+        signature(saved.el) !== saved.signature
+      )
+        fail(
+          "stale_reference",
+          "Element changed; observe this document again.",
+        );
+      return saved.el;
+    }
+    if (!args.selector)
+      fail("element_required", "Select an observation ref or unique selector.");
+    const els = select(args.selector);
+    if (els.length !== 1)
+      fail(
+        "ambiguous_element",
+        `Selector matched ${els.length} elements; select exactly one.`,
+      );
+    return els[0];
+  };
+  const mutate = new Set([
+    "click",
+    "type",
+    "key",
+    "scroll",
+    "back",
+    "forward",
+    "select",
+    "check",
+    "hover",
+    "focus",
+    "rect",
+  ]);
+  try {
+    if (args.page_document && args.page_document !== state.document)
+      fail(
+        "stale_document",
+        "The page was replaced; observe the current document.",
+      );
+    if (
+      mutate.has(command) &&
+      Date.now() - state.lastHuman < (args.idle_ms ?? 1000)
+    )
+      fail(
+        "user_active",
+        "This page is in use; wait until idle and observe again.",
+      );
+    if (
+      args.observed_activity != null &&
+      mutate.has(command) &&
+      state.lastHuman > args.observed_activity
+    )
+      fail(
+        "reobserve_required",
+        "Human input changed this page; observe before sending new input.",
+      );
+    const envelope = (value) => ({
+      ...value,
+      page_document: state.document,
+      generation: state.epoch,
+      observed_activity: state.lastHuman,
+      geometry: {
+        viewport_width: innerWidth,
+        viewport_height: innerHeight,
+        device_scale_factor: devicePixelRatio,
+        scroll_x: scrollX,
+        scroll_y: scrollY,
+      },
+      observed_at: new Date().toISOString(),
+    });
+    if (command === "activity")
+      return {
+        idle_seconds: state.lastHuman
+          ? (Date.now() - state.lastHuman) / 1000
+          : null,
+        last_activity: state.lastHuman,
+        activity_sequence: state.activitySequence,
+        scope: "page",
+        attribution:
+          "Exact expected protocol events are matched once; unmatched events interrupt. Identical simultaneous physical events require OS sensing to distinguish.",
+      };
+    if (command === "expect_input") {
+      if (args.clear) state.expected = [];
+      for (const event of args.events || [])
+        state.expected.push({ ...event, expires: Date.now() + 2000 });
+      state.expected = state.expected.slice(-128);
+      return { pending: state.expected.length };
+    }
+    if (command === "snapshot" || command === "query") {
+      state.epoch++;
+      state.refs.clear();
+      const els = select(
+        args.selector ||
+          "button,a,input,textarea,select,[role],[contenteditable=true]",
+      );
+      const limit = args.limit ?? 500;
+      return envelope({
+        title: document.title,
+        url: location.href,
+        text: (document.body?.innerText || "").slice(
+          0,
+          args.text_limit ?? 30000,
+        ),
+        elements: els.slice(0, limit).map((el) => {
+          const ref = `${state.document}:${state.epoch}:${state.refs.size}`;
+          state.refs.set(ref, {
+            el,
+            epoch: state.epoch,
+            signature: signature(el),
+          });
+          return { ...info(el), ref };
+        }),
+        total: els.length,
+        truncated: els.length > limit,
+      });
+    }
+    if (command === "describe") return envelope(info(element()));
+    if (command === "read") {
+      const text = document.body?.innerText || "";
+      return envelope({
+        url: location.href,
+        title: document.title,
+        text: text.slice(0, args.limit ?? 30000),
+        truncated: text.length > (args.limit ?? 30000),
+      });
+    }
+    if (command === "page_state") {
+      const storage = (getter) => {
+        try {
+          const s = getter();
+          return {
+            status: "ok",
+            values: Object.fromEntries(
+              Array.from({ length: s.length }, (_, i) => s.key(i)).map((k) => [
+                k,
+                s.getItem(k),
+              ]),
+            ),
+          };
+        } catch (e) {
+          return { status: "unavailable", error: String(e) };
+        }
+      };
+      const html = document.documentElement.outerHTML,
+        limit = args.html_limit ?? 2000000;
+      return envelope({
+        url: location.href,
+        title: document.title,
+        outer_html: html.slice(0, limit),
+        outer_html_truncated: html.length > limit,
+        forms: [...document.forms].map((f) => ({
+          id: f.id,
+          fields: [...f.elements].map((el) => ({
+            name: el.name,
+            type: el.type,
+            value: el.type === "password" ? null : el.value,
+            checked: el.checked,
+          })),
+        })),
+        local_storage: storage(() => localStorage),
+        session_storage: storage(() => sessionStorage),
+      });
+    }
+    if (command === "wait_for" || command === "wait_text") {
+      const end = Date.now() + (args.timeout_ms ?? 10000);
+      while (Date.now() < end) {
+        if (
+          command === "wait_for"
+            ? select(args.selector).length
+            : (document.body?.innerText || "").includes(args.text)
+        )
+          return envelope({ matched: true });
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      fail(
+        "wait_timeout",
+        "The selected condition was not observed before the I/O timeout.",
+      );
+    }
+    if (command === "rect") {
+      const el = element();
+      return envelope({ ...info(el), scroll_unchanged: true });
+    }
+    if (command === "focus") {
+      element().focus({ preventScroll: true });
+      return { focused: true };
+    }
+    if (command === "click") {
+      const el = element();
+      for (let i = 0; i < (args.count ?? 1); i++) el.click();
+      return { delivery: "dom", count: args.count ?? 1 };
+    }
+    if (command === "type") {
+      const el = args.ref || args.selector ? element() : document.activeElement;
+      if (!el)
+        fail("element_required", "There is no selected focused element.");
+      const value =
+        (args.append ? (el.value ?? el.textContent ?? "") : "") +
+        String(args.text);
+      const proto =
+        el.tagName === "TEXTAREA"
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if ("value" in el && setter) setter.call(el, value);
+      else el.textContent = value;
+      el.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertText",
+          data: String(args.text),
+        }),
+      );
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return { delivery: "dom" };
+    }
+    if (command === "key") {
+      const el = args.ref || args.selector ? element() : document.activeElement;
+      for (const type of ["keydown", "keyup"])
+        el.dispatchEvent(
+          new KeyboardEvent(type, {
+            key: args.key || args.keys,
+            bubbles: true,
+          }),
+        );
+      return { delivery: "dom", native_shortcut: false };
+    }
+    if (command === "scroll") {
+      const el = args.ref || args.selector ? element() : window;
+      el.scrollBy(args.delta_x ?? args.x ?? 0, args.delta_y ?? args.y ?? 500);
+      return envelope({ delivery: "dom" });
+    }
+    if (command === "scroll_info") {
+      const el = args.selector ? element() : document.scrollingElement;
+      return {
+        x: el.scrollLeft,
+        y: el.scrollTop,
+        height: el.clientHeight,
+        total: el.scrollHeight,
+      };
+    }
+    if (command === "restore_scroll") {
+      const el = args.selector ? element() : window;
+      el.scrollTo(args.x, args.y);
+      return { restored: true };
+    }
+    if (command === "back") {
+      history.back();
+      return { delivered: true };
+    }
+    if (command === "forward") {
+      history.forward();
+      return { delivered: true };
+    }
+    if (command === "select") {
+      const el = element(),
+        values = Array.isArray(args.values) ? args.values : [args.values];
+      for (const option of el.options)
+        option.selected = values.includes(option.value);
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return { values };
+    }
+    if (command === "check") {
+      const el = element();
+      if (el.checked !== !!args.checked) el.click();
+      return { checked: el.checked };
+    }
+    if (command === "hover") {
+      element().dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      return { delivery: "dom" };
+    }
+    fail("unsupported_action", `Unsupported page action ${command}`);
+  } catch (e) {
+    return {
+      __error: {
+        code: e.code || "page_error",
+        message: String(e.message || e),
+        outcome: [
+          "user_active",
+          "reobserve_required",
+          "stale_reference",
+          "stale_document",
+          "ambiguous_element",
+          "element_required",
+        ].includes(e.code)
+          ? "not_started"
+          : mutate.has(command)
+            ? "unknown"
+            : "failed",
+      },
+    };
+  }
+}

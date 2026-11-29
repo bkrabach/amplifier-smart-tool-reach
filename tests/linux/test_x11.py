@@ -2,6 +2,7 @@
 
 import base64
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -10,9 +11,9 @@ import time
 from pathlib import Path
 
 import pytest
+from amplifier_reach_linux.backend import LinuxBackend
+from amplifier_reach_linux.desktop import DesktopManager
 from PIL import Image
-from reach_linux.backend import LinuxBackend
-from reach_linux.desktop import DesktopManager
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux"
@@ -69,7 +70,7 @@ def terminal(backend, desktop):
                 "-geometry",
                 "60x12+150+100",
                 "-title",
-                "Reach synthetic terminal",
+                "Amplifier Reach synthetic terminal",
                 "-e",
                 "/bin/sh",
             ]
@@ -178,9 +179,9 @@ def test_capture_absolute_geometry_and_real_typed_effect(desktop, tmp_path):
         > 0.8
     )
     proof = tmp_path / "typed-proof.txt"
-    backend.action(target, "type", {"text": f"printf 'Reach typed this' > {proof}"})
+    backend.action(target, "type", {"text": f"printf 'Amplifier Reach typed this' > {proof}"})
     backend.action(target, "keys", {"keys": "Return"})
-    assert wait_for(lambda: proof.read_text() if proof.exists() else None) == "Reach typed this"
+    assert wait_for(lambda: proof.read_text() if proof.exists() else None) == "Amplifier Reach typed this"
 
 
 def test_own_xtest_is_ignored_but_non_xtest_xi2_event_is_seen(desktop):
@@ -306,7 +307,7 @@ def test_interrupted_drag_releases_its_button(desktop, monkeypatch):
         try:
             backend.action(target, "drag", {"x": 10, "y": 10, "to_x": 100, "to_y": 100})
         except RuntimeError as error:
-            errors.append(str(error))
+            errors.append(error)
 
     thread = threading.Thread(target=drag)
     thread.start()
@@ -314,6 +315,7 @@ def test_interrupted_drag_releases_its_button(desktop, monkeypatch):
     inject_device_key(backend, target)
     thread.join(timeout=2)
     assert not thread.is_alive() and errors
+    assert errors[0].code == "activity_interrupted"
     assert not backend._held_buttons
     state = run(target, ["xinput", "query-state", "Virtual core XTEST pointer"])
     assert "button[1]=up" in state
@@ -322,14 +324,14 @@ def test_interrupted_drag_releases_its_button(desktop, monkeypatch):
 async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_path):
     import asyncio
 
-    from reach.browser import BrowserManager
+    from amplifier_reach.browser import BrowserManager
 
     backend, _, root = desktop
     browser = BrowserManager(tmp_path)
     try:
         try:
             opened = await browser.open(
-                "data:text/html,<title>Reach native zoom proof</title><h1>Reach 200 percent</h1>",
+                "data:text/html,<title>Amplifier Reach native zoom proof</title><h1>Amplifier Reach 200 percent</h1>",
                 headless=False,
                 display=root["display"],
                 xauthority=root["xauthority"],
@@ -337,7 +339,7 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
             )
         except Exception as error:
             if "Executable doesn't exist" in str(error):
-                pytest.skip("Requires reach setup browser")
+                pytest.skip("Requires amplifier-reach setup browser")
             raise
         page = opened["target"]
         native = await asyncio.to_thread(
@@ -346,7 +348,7 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
                 (
                     t
                     for t in backend.targets()
-                    if t.get("kind") == "window" and "Reach native zoom proof" in t.get("title", "")
+                    if t.get("kind") == "window" and "Amplifier Reach native zoom proof" in t.get("title", "")
                 ),
                 None,
             ),
@@ -360,3 +362,171 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
         assert backend.observe(native)["screenshot"]["width"] > 0
     finally:
         await browser.close()
+
+
+async def test_native_pointer_modifiers_counts_path_and_wheel_origin(desktop, tmp_path):
+    import asyncio
+
+    from amplifier_reach.browser import BrowserManager
+
+    backend, _, root = desktop
+    browser = BrowserManager(tmp_path)
+    try:
+        opened = await browser.open(
+            "data:text/html,<title>Amplifier Reach pointer protocol fixture</title><body style='height:3000px;background:skyblue'><h1>Pointer fixture</h1><script>window.recorded=[]; for(const type of ['click','dblclick','mousemove','mousedown','mouseup','wheel']) document.addEventListener(type,e=>recorded.push({type,ctrl:e.ctrlKey,shift:e.shiftKey,buttons:e.buttons,x:e.clientX,y:e.clientY,dy:e.deltaY}));</script>",
+            headless=False,
+            display=root["display"],
+            xauthority=root["xauthority"],
+            viewport={"width": 800, "height": 500},
+        )
+        page = opened["target"]
+        target = await asyncio.to_thread(
+            wait_for,
+            lambda: next(
+                (
+                    t
+                    for t in backend.targets()
+                    if t.get("kind") == "window"
+                    and "Amplifier Reach pointer protocol fixture" in t.get("title", "")
+                ),
+                None,
+            ),
+        )
+        page_state = "({title:document.title,ready:document.readyState,focus:document.hasFocus(),visibility:document.visibilityState,ratio:devicePixelRatio,innerWidth,innerHeight,outerWidth,outerHeight,screenX,screenY,recording:Array.isArray(window.recorded),agent:navigator.userAgent})"
+        before = (await browser.action(page, "eval", {"expression": page_state}))["result"]
+        assert before["recording"] is True
+        # DOM readiness can precede a usable native browser surface: hosted CI
+        # returned a completely white window while readyState was complete.
+        # Observe the known synthetic canvas at every intended input point
+        # before delivering any pointer input. Readback after lost input cannot
+        # repair that admission error, and we never replay the gesture sequence.
+        first_native = await asyncio.to_thread(backend.observe, target)
+        native_before = first_native
+        paint_deadline = time.monotonic() + 10
+        while True:
+            painted = Image.open(io.BytesIO(base64.b64decode(native_before["screenshot"]["base64"]))).convert(
+                "RGB"
+            )
+            ready = all(
+                painted.getpixel(point) == (135, 206, 235)
+                for point in [(220, 250), (200, 250), (250, 290), (300, 250), (330, 300)]
+            )
+            if ready:
+                break
+            if time.monotonic() >= paint_deadline:
+                for name, captured in [("before", first_native), ("failure", native_before)]:
+                    (tmp_path / f"owned-pointer-{name}.png").write_bytes(
+                        base64.b64decode(captured["screenshot"]["base64"])
+                    )
+                (tmp_path / "owned-pointer-metadata.json").write_text(
+                    json.dumps(
+                        {
+                            "phase": "native-paint-readiness",
+                            "input_delivered": False,
+                            "target": target,
+                            "browser_selection": page.get("browser_selection"),
+                            "page": before,
+                            "geometry": native_before["geometry"],
+                        },
+                        indent=2,
+                    )
+                )
+                pytest.fail("The owned browser canvas never painted; no pointer input was sent")
+            await asyncio.sleep(0.1)
+            native_before = await asyncio.to_thread(backend.observe, target)
+        receipts = []
+
+        async def native_action(name, params):
+            receipt = await asyncio.to_thread(backend.action, target, name, params)
+            receipts.append(receipt)
+            assert receipt.get("delivered") is True, receipt
+            return receipt
+
+        await native_action(
+            "click",
+            {"x": 220, "y": 250, "button": "left", "count": 2, "modifiers": ["Control", "Shift"]},
+        )
+        await native_action(
+            "drag",
+            {
+                "path": [{"x": 200, "y": 250}, {"x": 250, "y": 290}, {"x": 300, "y": 250}],
+                "modifiers": ["Shift"],
+            },
+        )
+        await native_action("hover", {"x": 330, "y": 300})
+        await native_action(
+            "scroll",
+            {"unit": "wheel_clicks", "direction": "down", "amount": 2, "origin": {"x": 330, "y": 300}},
+        )
+        # X11 dispatch completion does not mean Chromium's renderer has consumed
+        # every event, especially on shared ARM CI runners. Wait for independent
+        # readback; never repeat the input sequence to make the assertion pass.
+        deadline = time.monotonic() + 5
+        while True:
+            events = (await browser.action(page, "eval", {"expression": "recorded"}))["result"]
+            complete = (
+                any(e["type"] == "dblclick" and e["ctrl"] and e["shift"] for e in events)
+                and any(e["type"] == "mousemove" and e["buttons"] == 1 and e["shift"] for e in events)
+                and any(
+                    e["type"] == "wheel" and e["dy"] > 0 and not e["ctrl"] and not e["shift"] for e in events
+                )
+            )
+            if complete or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.05)
+        if not complete:
+            capture = await asyncio.to_thread(backend.observe, target)
+            (tmp_path / "owned-pointer-failure.png").write_bytes(
+                base64.b64decode(capture["screenshot"]["base64"])
+            )
+            (tmp_path / "owned-pointer-before.png").write_bytes(
+                base64.b64decode(native_before["screenshot"]["base64"])
+            )
+            (tmp_path / "owned-pointer-events.json").write_text(json.dumps(events))
+            after = (await browser.action(page, "eval", {"expression": page_state}))["result"]
+            diagnostics = {
+                "target": target,
+                "browser_selection": page.get("browser_selection"),
+                "before": before,
+                "after": after,
+                "geometry_before": native_before["geometry"],
+                "geometry_after": capture["geometry"],
+                "receipts": receipts,
+                "pointer": backend._run(target, ["xdotool", "getmouselocation", "--shell"]),
+                "active_window": backend._run(target, ["xdotool", "getactivewindow"]),
+            }
+            (tmp_path / "owned-pointer-metadata.json").write_text(json.dumps(diagnostics, indent=2))
+            print("Owned pointer diagnostic:", json.dumps(diagnostics))
+        assert any(e["type"] == "dblclick" and e["ctrl"] and e["shift"] for e in events), events
+        assert any(e["type"] == "mousemove" and e["buttons"] == 1 and e["shift"] for e in events), events
+        assert any(
+            e["type"] == "wheel" and e["dy"] > 0 and not e["ctrl"] and not e["shift"] for e in events
+        ), events
+        assert not backend._held_buttons and not backend._held_keys
+        with pytest.raises(ValueError, match="not pixel"):
+            await asyncio.to_thread(
+                backend.action,
+                target,
+                "scroll",
+                {"unit": "pixels", "delta_y": 100, "origin": {"x": 330, "y": 300}},
+            )
+    finally:
+        await browser.close()
+
+
+def test_physical_sensor_has_stable_display_marker_and_excludes_own_input(desktop):
+    backend, _, root = desktop
+    before = backend.physical_activity(root)
+    assert before["available"]
+    target = terminal(backend, root)
+    backend.action(target, "keys", {"keys": "Return"})
+    assert backend.physical_activity(root)["activity_marker"] == before["activity_marker"]
+    inject_device_key(backend, root)
+    after = wait_for(
+        lambda: (
+            value
+            if (value := backend.physical_activity(root))["activity_marker"] > before["activity_marker"]
+            else None
+        )
+    )
+    assert after["source"] == "xi2_raw_excluding_xtest"

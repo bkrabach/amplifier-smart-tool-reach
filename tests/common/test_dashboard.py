@@ -4,11 +4,11 @@ import io
 import threading
 
 import pytest
+from amplifier_reach.browser import browser_selection
+from amplifier_reach.engine import Engine
+from amplifier_reach.server import make_server
 from PIL import Image
 from playwright.async_api import async_playwright
-from reach.browser import browser_selection
-from reach.engine import Engine
-from reach.server import make_server
 
 
 def browser_options():
@@ -51,7 +51,7 @@ class HighDpiNative:
 
 
 @pytest.mark.asyncio
-async def test_dashboard_maps_retina_coordinates_keyboard_and_keeps_stop(tmp_path):
+async def test_dashboard_maps_retina_coordinates_and_allows_fresh_input_after_interrupt(tmp_path):
     native = HighDpiNative()
     engine = Engine(tmp_path, native, idle_seconds=0.01)
     server = make_server(engine, port=0)
@@ -70,7 +70,7 @@ async def test_dashboard_maps_retina_coordinates_keyboard_and_keeps_stop(tmp_pat
             await page.wait_for_function(
                 "() => document.querySelector('#status').textContent.startsWith('Connected')"
             )
-            await page.locator("#text").fill("Reach")
+            await page.locator("#text").fill("Amplifier Reach")
             await page.locator("#type").click()
             # Wait for both real HTTP actions to finish, rather than asserting dispatch.
             for _ in range(100):
@@ -78,15 +78,11 @@ async def test_dashboard_maps_retina_coordinates_keyboard_and_keeps_stop(tmp_pat
                     break
                 await page.wait_for_timeout(20)
             assert native.actions[0] == ("click", {"x": 20, "y": 10})
-            assert native.actions[1] == ("type", {"text": "Reach"})
+            assert native.actions[1] == ("type", {"text": "Amplifier Reach"})
             await page.locator("#stop").click()
-            await page.get_by_text("Automation is stopped.", exact=True).wait_for()
-            await page.locator("#type").click()
-            await page.get_by_role("status").filter(has_text="stopped").wait_for()
-            assert len(native.actions) == 2
-            assert engine.store.status()["stopped"]
-            await page.locator("#resume").click()
-            await page.get_by_role("status").filter(has_text="Resumed.").wait_for()
+            await page.get_by_role("status").filter(has_text="Current work interrupted").wait_for()
+            assert not engine.store.status()["stopped"]
+            assert await page.locator("#resume").count() == 0
             await page.locator("#screen").focus()
             await page.keyboard.press("Enter")
             for _ in range(100):
@@ -156,18 +152,18 @@ async def test_real_browser_viewer_click_type_keys_and_observed_form_result(tmp_
             # The displayed screenshot is scaled; click the input's CSS viewport position.
             await screen.click(position={"x": 120 * box["width"] / 1280, "y": 100 * box["height"] / 800})
             await wait_for_read(ui, "document.activeElement.id", "name")
-            await ui.locator("#text").fill("Reach viewer")
+            await ui.locator("#text").fill("Amplifier Reach viewer")
             await ui.locator("#type").click()
-            await wait_for_read(ui, "document.querySelector('#name').value", "Reach viewer")
+            await wait_for_read(ui, "document.querySelector('#name').value", "Amplifier Reach viewer")
             # Keyboard characters and Enter must go through the actual screenshot viewer.
             await screen.focus()
             await ui.keyboard.press("End")
             await ui.keyboard.type("!")
             await ui.keyboard.press("Enter")
-            await wait_for_read(ui, "document.querySelector('output').textContent", "Saved Reach viewer!")
-            assert read("document.querySelector('#name').value") == "Reach viewer!"
+            await wait_for_read(ui, "document.querySelector('output').textContent", "Saved Amplifier Reach viewer!")
+            assert read("document.querySelector('#name').value") == "Amplifier Reach viewer!"
             await ui.locator("#detach").click()
-            assert read("document.querySelector('output').textContent") == "Saved Reach viewer!"
+            assert read("document.querySelector('output').textContent") == "Saved Amplifier Reach viewer!"
             await viewer.close()
     finally:
         server.shutdown()
@@ -176,7 +172,7 @@ async def test_real_browser_viewer_click_type_keys_and_observed_form_result(tmp_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["stop_resume", "view", "detach"])
+@pytest.mark.parametrize("boundary", ["interrupt", "view", "detach"])
 async def test_viewer_discards_old_queued_input_across_control_and_target_changes(tmp_path, boundary):
     class DelayedNative(HighDpiNative):
         def __init__(self):
@@ -216,12 +212,11 @@ async def test_viewer_discards_old_queued_input_across_control_and_target_change
             await ui.locator("#type").click()
             assert len(native.actions) == 1  # This second gesture is still queued in the viewer.
 
-            if boundary == "stop_resume":
+            if boundary == "interrupt":
                 await ui.locator("#stop").click()
-                await ui.get_by_text("Automation is stopped.", exact=True).wait_for()
-                await ui.locator("#resume").click()
-                await ui.get_by_role("status").filter(has_text="Resumed.").wait_for()
+                await ui.get_by_role("status").filter(has_text="Current work interrupted").wait_for()
                 assert not engine.store.status()["stopped"]
+                assert await ui.locator("#resume").count() == 0
                 expected_target = "window-a"
             elif boundary == "view":
                 await ui.locator("#targets").select_option("window-b")
@@ -264,8 +259,8 @@ async def test_mac_permission_card_updates_after_grant_without_check_again(tmp_p
             }
 
     class MacHelper(Engine):
-        async def acall(self, method, params=None, *, request_id=None):
-            result = await super().acall(method, params, request_id=request_id)
+        async def acall(self, method, params=None, *, request_id=None, access_mode="full-computer"):
+            result = await super().acall(method, params, request_id=request_id, access_mode=access_mode)
             if method == "system.info":
                 result["platform"] = "Darwin"
             return result

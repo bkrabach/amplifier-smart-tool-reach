@@ -1,0 +1,363 @@
+"""Actual unpacked-extension behavior in an owned browser/profile, no user device."""
+
+from pathlib import Path
+
+import pytest
+from amplifier_reach.browser import configure_browser_cache
+from playwright.async_api import async_playwright
+
+
+@pytest.fixture
+async def extension_browser(tmp_path):
+    configure_browser_cache()
+    assets = Path(__file__).resolve().parents[2] / "common/amplifier_reach/extension"
+    async with async_playwright() as pw:
+        context = await pw.chromium.launch_persistent_context(
+            str(tmp_path / "profile"),
+            channel="chromium",
+            headless=True,
+            ignore_default_args=["--disable-extensions"],
+            args=[f"--disable-extensions-except={assets}", f"--load-extension={assets}"],
+        )
+        try:
+            worker = (
+                context.service_workers[0]
+                if context.service_workers
+                else await context.wait_for_event("serviceworker")
+            )
+
+            driver = await context.new_page()
+            await driver.goto("chrome-extension://" + worker.url.split("/")[2] + "/options.html")
+            await driver.evaluate("globalThis.__REACH_EXTENSION_TEST__=true")
+
+            async def call(command, target=None, args=None):
+                return await driver.evaluate(
+                    """async ({command,target,args}) => {
+                    const m=await import(chrome.runtime.getURL('background.js'));
+                    m.setConnection('fixture');
+                    if(!globalThis.reachRecorderAttached){chrome.debugger.onEvent.addListener(m.recordEvent);globalThis.reachRecorderAttached=true;}
+                    return m.execute({id:crypto.randomUUID(),connection_id:'fixture',command,target:target||{},args:args||{},expires_at:Date.now()/1000+30});
+                }""",
+                    {"command": command, "target": target, "args": args},
+                )
+
+            yield context, call
+        finally:
+            await context.close()
+
+
+async def test_real_extension_observes_without_refresh_preserves_other_tab_and_rejects_stale_ref(
+    extension_browser,
+):
+    context, call = extension_browser
+    first = await context.new_page()
+    second = await context.new_page()
+    # A real origin is needed for extension host permissions; fulfill locally.
+    await context.route(
+        "https://fixture.test/**",
+        lambda route: route.fulfill(
+            body="<title>Preservation fixture</title><input id=name><button onclick=\"document.title='done'\">Save</button>",
+            content_type="text/html",
+        ),
+    )
+    await first.goto("https://fixture.test/one")
+    await second.goto("https://fixture.test/two")
+    await first.evaluate("window.unsaved='original'; document.querySelector('input').value='draft'")
+    tabs = await call("tabs")
+    target = next(t for t in tabs if t["url"].endswith("/one"))
+    assert target["debugger_attached"] is False
+    observation = await call("snapshot", target)
+    assert observation["text"] == "Save"
+    assert await first.evaluate("window.unsaved") == "original"
+    field = next(e for e in observation["elements"] if e["tag"] == "input")
+    args = {"ref": field["ref"], "text": "agent", "observed_activity": observation["observed_activity"]}
+    await call("type", target, args)
+    assert await first.locator("input").input_value() == "agent"
+    assert await second.locator("input").input_value() == ""
+    await call("snapshot", target)
+    with pytest.raises(Exception, match="Element changed"):
+        await call("type", target, args)
+    state = await call("page_state", target)
+    assert state["forms"] == []
+    assert await first.evaluate("window.unsaved") == "original"
+    # Metadata does not alter discardability or select the first tab.
+    after = next(t for t in await call("tabs") if t["tab_id"] == target["tab_id"])
+    assert after["auto_discardable"] == target["auto_discardable"]
+    assert after["active"] == target["active"]
+    assert after["debugger_attached"] is False
+
+
+async def test_real_extension_lazy_cdp_mhtml_and_capture_preserve_document(extension_browser):
+    context, call = extension_browser
+    await context.route(
+        "https://capture.test/**",
+        lambda route: route.fulfill(
+            body='<title>Capture fixture</title><h1>Retain this exact document</h1><script>window.volatile="present"</script>',
+            content_type="text/html",
+        ),
+    )
+    page = await context.new_page()
+    await page.goto("https://capture.test/one")
+    target = next(t for t in await call("tabs") if t["url"].startswith("https://capture.test"))
+    mhtml = await call("mhtml", target)
+    from email import policy
+    from email.parser import BytesParser
+
+    message = BytesParser(policy=policy.default).parsebytes(mhtml["data"].encode())
+    assert any(
+        "Retain this exact document" in part.get_content()
+        for part in message.walk()
+        if part.get_content_type() == "text/html"
+    )
+    screenshot = await call("screenshot", target)
+    assert screenshot["base64"].startswith("iVBOR")
+    import base64
+    import struct
+
+    await page.evaluate("document.body.style.minHeight='1800px';scrollTo(0,100)")
+    crop = await call("screenshot", target, {"clip": {"x": 20, "y": 160, "width": 100, "height": 70}})
+    assert struct.unpack(">II", base64.b64decode(crop["base64"])[16:24]) == (100, 70)
+    assert crop["geometry"]["target_rect"] == {"x": 20, "y": 60, "width": 100, "height": 70}
+    full = await call("screenshot", target, {"full_page": True})
+    assert full["geometry"]["target_rect"]["y"] == -100
+    assert full["geometry"]["target_rect"]["height"] >= 1800
+    assert full["scroll_unchanged"] is True
+    assert next(t for t in await call("tabs") if t["tab_id"] == target["tab_id"])["debugger_attached"] is True
+    await call("detach", target)
+    assert (
+        next(t for t in await call("tabs") if t["tab_id"] == target["tab_id"])["debugger_attached"] is False
+    )
+
+    assert screenshot["scroll_unchanged"]
+    assert await page.evaluate("window.volatile") == "present"
+    await call("detach", target)
+
+
+async def test_real_extension_frames_and_network_have_explicit_provenance(extension_browser):
+    context, call = extension_browser
+    requests = []
+
+    async def route(r):
+        requests.append(r.request.url)
+        if r.request.url.endswith("/api"):
+            await r.fulfill(body="original-response", content_type="text/plain")
+        elif r.request.url.endswith("/frame"):
+            await r.fulfill(body="<input id=child><p>Frame content</p>", content_type="text/html")
+        else:
+            await r.fulfill(body='<h1>Main</h1><iframe src="/frame"></iframe>', content_type="text/html")
+
+    await context.route("https://frames.test/**", route)
+    page = await context.new_page()
+    await page.goto("https://frames.test/main")
+    await page.frame_locator("iframe").locator("input").wait_for()
+    target = next(t for t in await call("tabs") if t["url"] == "https://frames.test/main")
+    view = await call("snapshot", target, {"all_frames": True})
+    child = next(e for e in view["elements"] if e["tag"] == "input")
+    await call("type", target, {"ref": child["ref"], "text": "inside child"})
+    assert await page.frame_locator("iframe").locator("input").input_value() == "inside child"
+    recording = await call("investigation_start", target)
+    assert recording["retrospective"] is False
+    assert await page.evaluate("fetch('/api').then(r=>r.text())") == "original-response"
+    network = await call("network", target)
+    response = next(
+        e
+        for e in network["events"]
+        if e["method"] == "Network.responseReceived" and e["params"]["response"]["url"].endswith("/api")
+    )
+    body = await call("response_body", target, {"request_id": response["params"]["requestId"]})
+    assert body["body"] == "original-response"
+    assert requests.count("https://frames.test/api") == 1
+    await call("investigation_stop", target)
+    await call("detach", target)
+
+
+@pytest.mark.parametrize("reload_extension", [False, True])
+async def test_real_extension_native_host_broker_roundtrip_and_reconnect(
+    tmp_path, monkeypatch, reload_extension
+):
+    import asyncio
+    import base64
+    import json
+    import os
+    import sys
+    import threading
+
+    from amplifier_reach.browser_host import configure
+    from amplifier_reach.engine import Engine
+    from amplifier_reach.server import make_server
+
+    if sys.platform != "linux":
+        pytest.skip("Owned Linux profile registration; installed Edge follows in platform qualification")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    engine = Engine(tmp_path / "state", idle_seconds=0)
+    server = make_server(engine, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    profile = tmp_path / "profile"
+    setup = configure(
+        engine.store.path, f"http://127.0.0.1:{server.server_port}", sys.executable, user_data_dir=profile
+    )
+    assets = setup["extension_directory"]
+    configure_browser_cache()
+    try:
+        async with async_playwright() as pw:
+            context = await pw.chromium.launch_persistent_context(
+                str(profile),
+                channel="chromium",
+                headless=True,
+                ignore_default_args=["--disable-extensions"],
+                env=dict(os.environ),
+                args=[f"--disable-extensions-except={assets}", f"--load-extension={assets}"],
+            )
+            try:
+                await context.route(
+                    "https://wire.test/**",
+                    lambda route: route.fulfill(
+                        body="<title>Native host fixture</title><input id=draft><p>Exact retained text</p>",
+                        content_type="text/html",
+                    ),
+                )
+                page = await context.new_page()
+                await page.goto("https://wire.test/original")
+                await page.evaluate("window.volatile='keep';document.querySelector('input').value='unsaved'")
+                broker = engine.browsers().extension
+                for _ in range(100):
+                    targets = [t for t in broker.targets() if t.get("url") == page.url]
+                    if targets:
+                        break
+                    await asyncio.sleep(0.1)
+                assert targets, "The actual extension native host did not connect to the helper"
+                target = targets[0]
+                observed = await asyncio.to_thread(
+                    engine.call,
+                    "browser.observe",
+                    {"target": target, "screenshot": False},
+                    access_mode="browser-only",
+                )
+                assert observed["text"] == "Exact retained text"
+                target = observed["target"]
+
+                async def action(name, params=None):
+                    receipt = await asyncio.to_thread(
+                        engine.call,
+                        "browser.action",
+                        {"target": target, "action": name, "params": params or {}, "work": observed["work"]},
+                        access_mode="browser-only",
+                    )
+                    return receipt["result"]
+
+                field = next(e for e in observed["elements"] if e["tag"] == "input")
+                result = await action("type", {"ref": field["ref"], "text": "changed only here"})
+                assert result["status"] == "completed", result
+                assert await page.locator("input").input_value() == "changed only here"
+                retained = await action("retain_snapshot")
+                assert retained["result"]["retained"] is True
+                saved = broker.retained(target["profile_id"])
+                assert any(e["kind"] == "snapshot" for e in saved["events"])
+                archived = await action("archive", {"depth": 1, "tab_ids": [target["tab_id"]]})
+                archive_id = archived["result"]["archive_id"]
+                artifact = await action(
+                    "archive_read", {"archive_id": archive_id, "path": str(target["tab_id"]) + "/read.json"}
+                )
+                assert "Exact retained text" in base64.b64decode(artifact["result"]["base64"]).decode()
+                if not reload_extension:
+                    assert await page.evaluate("window.volatile") == "keep"
+                    return
+                old_connection = target["connection_id"]
+                await action("extension_reload")
+                for _ in range(150):
+                    current = [
+                        t
+                        for t in broker.targets()
+                        if t.get("url") == page.url and t["connection_id"] != old_connection
+                    ]
+                    if current:
+                        break
+                    await asyncio.sleep(0.1)
+                if not current:
+                    status_page = await context.new_page()
+                    try:
+                        await status_page.goto(
+                            "chrome-extension://" + setup["extension_id"] + "/options.html"
+                        )
+                        status = await status_page.evaluate("chrome.runtime.sendMessage({type:'status'})")
+                    except Exception as error:
+                        status = str(error)
+                    preferences = (
+                        json.loads((profile / "Default/Preferences").read_text())
+                        .get("extensions", {})
+                        .get("settings", {})
+                        .get(setup["extension_id"], {})
+                    )
+                    if preferences.get("disable_reasons") == [1 << 24] and not context.service_workers:
+                        # Chromium's DISABLE_UNSUPPORTED_DEVELOPER_EXTENSION. A
+                        # command-line load is not a persistent UI sideload.
+                        # The separate parameter above proves native messaging;
+                        # actual Edge Load unpacked/reload is a platform check.
+                        pytest.xfail(
+                            "Command-line loaded Chromium extension lacks persistent developer-mode installation; actual UI sideload reload requires platform qualification"
+                        )
+                    raise AssertionError(
+                        {
+                            "message": "Extension reload did not establish a fresh native connection",
+                            "status": status,
+                            "profiles": broker.profiles(),
+                            "workers": [w.url for w in context.service_workers],
+                            "extension_preferences": json.loads((profile / "Default/Preferences").read_text())
+                            .get("extensions", {})
+                            .get("settings", {})
+                            .get(setup["extension_id"]),
+                        }
+                    )
+                assert await page.evaluate("window.volatile") == "keep"
+                assert await page.locator("input").input_value() == "changed only here"
+                assert current[0]["document_id"] == target["document_id"]
+                assert broker.retained(target["profile_id"])["events"]
+            finally:
+                await context.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        engine.close()
+
+
+async def test_extension_protocol_input_matches_only_own_events_and_releases_on_other_input(
+    extension_browser,
+):
+    context, call = extension_browser
+    await context.route(
+        "https://presence.test/**",
+        lambda route: route.fulfill(
+            body='<title>Presence fixture</title><input id=text><div id=pad style="margin:30px;width:500px;height:200px;background:skyblue">Pad</div><script>window.events=[];for(const kind of ["pointerdown","pointerup"])addEventListener(kind,e=>events.push({type:e.type,buttons:e.buttons}));</script>',
+            content_type="text/html",
+        ),
+    )
+    page = await context.new_page()
+    await page.goto("https://presence.test/one")
+    target = next(t for t in await call("tabs") if t["url"] == page.url)
+    await call("type", target, {"selector": "#text", "text": "protocol text", "trusted": True})
+    assert await page.locator("input").input_value() == "protocol text"
+    driver = next(p for p in context.pages if p.url.startswith("chrome-extension://"))
+    await driver.evaluate("""() => {
+      const original=chrome.debugger.sendCommand.bind(chrome.debugger);
+      let injected=false;
+      chrome.debugger.sendCommand=async(target,method,args)=>{
+        const result=await original(target,method,args);
+        if(!injected&&method==='Input.dispatchMouseEvent'&&args.type==='mousePressed'){
+          injected=true;
+          await original(target,'Input.dispatchKeyEvent',{type:'keyDown',key:'x',text:'x'});
+          await original(target,'Input.dispatchKeyEvent',{type:'keyUp',key:'x'});
+        }
+        return result;
+      };
+    }""")
+    with pytest.raises(Exception, match="Human input overlapped"):
+        await call(
+            "drag", target, {"path": [{"x": 100, "y": 100}, {"x": 120, "y": 120}, {"x": 140, "y": 140}]}
+        )
+    events = await page.evaluate("events")
+    assert any(e["type"] == "pointerdown" for e in events)
+    assert events[-1] == {"type": "pointerup", "buttons": 0}
+    # The second controller sent real trusted protocol events. This is a
+    # deterministic overlap regression, not a claimed physical-human test.

@@ -1,4 +1,4 @@
-"""Exercise Reach against a dedicated native fixture, never a user's document.
+"""Exercise Amplifier Reach against a dedicated native fixture, never a user's document.
 
 Run on macOS after building NativeFixture.swift as an app. Use --output outside
 the source tree. The report contains fixture observations only.
@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from reach_macos import MacOSBackend
+from amplifier_reach_macos import MacOSBackend
 
 
 def walk(node):
@@ -27,7 +27,7 @@ def walk(node):
 
 
 def run(args):
-    os.environ["REACH_MACOS_HELPER"] = args.helper
+    os.environ["AMPLIFIER_REACH_MACOS_HELPER"] = args.helper
     backend = MacOSBackend()
     report = {"platform": "macos", "checks": [], "started": time.time()}
     fixture_process = None
@@ -79,7 +79,7 @@ def run(args):
             [str(Path(args.fixture) / "Contents/MacOS/ReachNativeTest")],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env={**os.environ, "REACH_NATIVE_INTERRUPT_MARKER": str(interrupt_marker)},
+            env={**os.environ, "AMPLIFIER_REACH_NATIVE_INTERRUPT_MARKER": str(interrupt_marker)},
         )
         deadline = time.monotonic() + 15
         while True:
@@ -87,14 +87,14 @@ def run(args):
                 t["title"]: t
                 for t in backend.targets()
                 if t["pid"] == fixture_process.pid
-                and t["title"] in {"Reach Native Test A", "Reach Native Test B"}
+                and t["title"] in {"Amplifier Reach Native Test A", "Amplifier Reach Native Test B"}
             }
             if len(found) == 2:
                 break
             if time.monotonic() > deadline:
                 raise RuntimeError("Dedicated fixture did not create its two windows")
             time.sleep(0.2)
-        a, b = found["Reach Native Test A"], found["Reach Native Test B"]
+        a, b = found["Amplifier Reach Native Test A"], found["Amplifier Reach Native Test B"]
         owned_targets = [a, b]
         record("two_window_targets", {"distinct_ids": a["id"] != b["id"], "same_pid": a["pid"] == b["pid"]})
         field = node(a, identifier="reach-entry-A")
@@ -112,20 +112,20 @@ def run(args):
         # Begin with another overlapping app in front. Native actions must
         # reach only the selected window and keep it focused between calls;
         # returning to another app is an explicit window_focus action.
-        anchor_app = Path(external_work.name) / "Reach Foreground Anchor.app"
+        anchor_app = Path(external_work.name) / "Amplifier Reach Foreground Anchor.app"
         shutil.copytree(args.fixture, anchor_app)
         info_path = anchor_app / "Contents/Info.plist"
         info = plistlib.loads(info_path.read_bytes())
         info.update(
             CFBundleIdentifier="com.bkrabach.reach.tests.foreground",
-            CFBundleName="Reach Foreground Anchor",
+            CFBundleName="Amplifier Reach Foreground Anchor",
         )
         info_path.write_bytes(plistlib.dumps(info))
         anchor_process = subprocess.Popen(
             [str(anchor_app / "Contents/MacOS/ReachNativeTest")],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env={**os.environ, "REACH_NATIVE_FIXTURE_PREFIX": "Anchor "},
+            env={**os.environ, "AMPLIFIER_REACH_NATIVE_FIXTURE_PREFIX": "Anchor "},
         )
         deadline = time.monotonic() + 15
         while True:
@@ -133,7 +133,7 @@ def run(args):
             anchor_targets = [
                 t
                 for t in anchor_owned
-                if t["title"] in {"Anchor Reach Native Test A", "Anchor Reach Native Test B"}
+                if t["title"] in {"Anchor Amplifier Reach Native Test A", "Anchor Amplifier Reach Native Test B"}
             ]
             if len(anchor_targets) == 2:
                 break
@@ -145,7 +145,7 @@ def run(args):
                 raise AssertionError("Owned foreground anchor did not create its two named windows")
             time.sleep(0.1)
         owned_targets.extend(anchor_targets)
-        anchor = next(t for t in anchor_targets if t["title"] == "Anchor Reach Native Test A")
+        anchor = next(t for t in anchor_targets if t["title"] == "Anchor Amplifier Reach Native Test A")
         report["foreground_anchor"] = {"pid": anchor["pid"], "target": anchor["id"]}
         act(anchor, "window_focus", {})
         assert backend.activity(anchor)["frontmost"]
@@ -164,14 +164,14 @@ def run(args):
         selected_still_focused()
         act(a, "keys", {"keys": "cmd+a"})
         selected_still_focused()
-        act(a, "type", {"text": "Reach native ✓"})
+        act(a, "type", {"text": "Amplifier Reach native ✓"})
         selected_still_focused()
         time.sleep(0.2)
-        assert node(a, identifier="reach-entry-A")["value"] == "Reach native ✓"
+        assert node(a, identifier="reach-entry-A")["value"] == "Amplifier Reach native ✓"
         assert node(b, identifier="reach-entry-B")["value"] == "original B"
         record(
             "real_native_keyboard_and_unicode_exact_window",
-            {"delivery": "native-hid", "value": "Reach native ✓"},
+            {"delivery": "native-hid", "value": "Amplifier Reach native ✓"},
         )
         record("selected_window_keeps_focus_between_native_actions", {"observations": focus_observations})
         act(anchor, "window_focus", {})
@@ -231,7 +231,7 @@ def run(args):
             for attempt in range(1, 4):
                 wait_idle(a)
                 view = observation(a)
-                assert view["accessibility"]["title"] == "Reach Native Test A"
+                assert view["accessibility"]["title"] == "Amplifier Reach Native Test A"
                 preparation = {"attempt": attempt, "target": a["id"], "block": block}
                 report.setdefault("fixture_focus_preparations", []).append(preparation)
                 try:

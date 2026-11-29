@@ -1,44 +1,53 @@
-# Reach
+# Amplifier Reach
 
-Reach lets people, agents and scripts use browsers and desktops on this device,
-another device, or a private environment. A person should be able to delegate
-useful work and keep using their own computer without learning the machinery
-behind the connection.
+Amplifier Reach lets people, agents and scripts use browsers and computers on this
+device, another device, or a private environment. Delegate useful work while
+continuing to use the computer; connection and recovery should not become a job
+for the person.
 
-Every control capability is an ordinary library operation with a thin CLI. A
-capable agent brings its own reasoning; a script combines steps directly. Optional
-natural-language tasks use Amplifier Agent over the same operations. Independently
-callable decisions can use different configured models for narrow choices,
-planning, writing, visual interpretation and verification.
+Every capability is an ordinary library operation with thin CLI and MCP adapters.
+Capable callers bring their own reasoning and combine operations into scripts.
+Optional natural-language work uses Amplifier Agent over those same operations.
+Independently callable decision models make narrow choices and verify outcomes
+without rebuilding a whole agent loop for each question.
 
-Connection should feel like adding a familiar device: download a helper, complete
-native setup, pair, choose a recognizable target, and make a successful call from
-the actual calling agent. Local, LAN, Tailscale and existing user-provided routes
-come first. A caller in a container or WSL can control its parent host or another
-device without confusing the caller's environment with the target.
+Connect through local access, LAN, Tailscale or an existing route. A small helper
+and guided setup make the actual calling agent ready. An installing agent can
+prepare a local or remote device through its available access and drive visible
+setup controls. Aim for zero-touch setup; report an unavoidable OS/browser action
+accurately. Never treat routine setup as a new permission ritual.
 
-Existing signed-in sessions and separate environments are equally important.
-Use a selected personal browser when its session is needed. Use a separate browser
-for independent work. On headless Linux, run a browser alone or create a private
-desktop for native apps and dialogs. A person can view that desktop, help, and
-leave the task running. Reach works standalone and can also use environments
-provided by other tools.
+Existing signed-in Edge profiles and separate browsers are equally important.
+A companion extension gives access to profile inventory, tabs, page state and
+investigation without refreshing valuable content. Prefer unobtrusive background
+operations. Attach debugging only when its capabilities are needed; expose one
+operation interface rather than making callers choose competing tool suites.
+Browser-only connections cannot fall back to native computer control. Full-computer
+connections can, with the actual route and effect reported.
+
+Preserve useful evidence before changing a page. Investigate performance, errors,
+network activity and dormant tabs; distinguish original observations, retained
+captures and newly fetched content. Missing history or discarded memory is not
+recoverable merely because a tool can reload a URL.
 
 Prefer background actions that preserve focus, pointer, keyboard and clipboard.
-Coordinate actual conflicts: unrelated work continues, conflicting work yields,
-and idle triggers a fresh observation and continuation. Explicit Stop remains
-stopped until deliberately resumed. Any connected caller can deliver that Resume
-or manage the work; it need not be the creator.
+Unrelated work continues. Conflicting human activity yields; idle allows fresh
+observation and continuation. Interrupt cancels current work and queued input;
+a fresh agent attempt needs no human Resume. A small native activity indication
+must neither take focus nor obstruct the content captured for the agent.
 
-Mechanical work should become reusable code. Models handle decisions that need
-reasoning; valid results are reused. Measure the whole outcome: correctness,
-time, cost and human effort to set up, correct or rescue the task.
+Native Windows, macOS and Ubuntu/Linux are supported targets. A container or WSL
+caller can control its parent host or another device explicitly. Headless Linux
+can run a browser alone or an Amplifier Reach private desktop. Private desktops
+separate UI activity; they are not filesystem or network sandboxes.
 
-The first release targets native Windows, macOS and Ubuntu/Linux, including
-Reach-created private Linux desktops. Unattended unlocking and a hosted internet
-relay are later extensions. Keep one repository with separate common and OS
-subtrees. Build small, understandable parts, reuse mature libraries where useful,
-and avoid infrastructure whose upkeep exceeds its benefit.
+Keep one small standalone product with common and OS-specific subtrees. Use one
+implementation per behavior, reuse mature libraries and delete duplication.
+There is no default total task-time, action-count or decision-count ceiling.
+Measure correctness, verified time, cost and human setup/rescue effort. An incorrect
+result is not faster success.
 
-The [contracts](../contracts/README.md) define observable promises. Release
-qualification records separately what a particular artifact actually supports.
+Unattended unlock and a hosted relay are later extensions. Host-application
+integration follows standalone release and real-host qualification, as a separate
+assignment. The [contracts](../contracts/README.md) state promises; release evidence
+records what each delivered artifact actually demonstrates.

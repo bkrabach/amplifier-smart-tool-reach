@@ -62,7 +62,11 @@ jobs:
       - name: Microsoft Edge on Linux x64
         if: matrix.platform == 'linux-x86_64'
         run: uv run playwright install msedge
-      - run: uv run reach setup browser
+      - run: uv run amplifier-reach setup browser
+      - name: Owned extension test browser
+        run: uv run playwright install chromium
+      - name: Extension protocol checks
+        run: node --test tests/extension/browser.test.mjs
       - run: uv run ruff check common platforms tests scripts
       - run: uv run pytest -q
       - name: Build and probe native Mac helpers
@@ -71,29 +75,29 @@ jobs:
       - run: uv run python scripts/build_binary.py --expected-architecture ${{ matrix.architecture }}
       - name: Installed native Mac window and Edge checks
         if: runner.os == 'macOS'
-        run: uv run python tests/macos/ci_native_smoke.py --native output/native-macos --binary dist/reach/reach --revision ${{ github.sha }} --output output/macos-native-acceptance
+        run: uv run python tests/macos/ci_native_smoke.py --native output/native-macos --binary dist/amplifier-reach/amplifier-reach --revision ${{ github.sha }} --output output/macos-native-acceptance
       - name: Installed binary check
         shell: bash
         run: |
-          if [ -f dist/reach/reach.exe ]; then binary=dist/reach/reach.exe; else binary=dist/reach/reach; fi
+          if [ -f dist/amplifier-reach/amplifier-reach.exe ]; then binary=dist/amplifier-reach/amplifier-reach.exe; else binary=dist/amplifier-reach/amplifier-reach; fi
           "$binary" manifest
           uv run python scripts/smoke_binary.py "$binary" --revision "${{ github.sha }}"
       - name: Installed private Linux desktop check
         if: runner.os == 'Linux'
-        run: uv run python tests/linux/package_smoke.py dist/reach/reach output/native-package-smoke
+        run: uv run python tests/linux/package_smoke.py dist/amplifier-reach/amplifier-reach output/native-package-smoke
       - name: Prepare disposable Windows ARM desktop
         if: matrix.platform == 'windows-arm64'
         run: uv run python tests/windows/prepare_ci_desktop.py --backend-root platforms/windows --evidence-dir output/windows-ci-preparation
       - name: Installed native Windows check
         if: runner.os == 'Windows'
-        run: uv run python tests/windows/binary_smoke.py --binary dist/reach/reach.exe --evidence-dir output/windows-native-package --expected-architecture ${{ matrix.architecture }}
+        run: uv run python tests/windows/binary_smoke.py --binary dist/amplifier-reach/amplifier-reach.exe --evidence-dir output/windows-native-package --expected-architecture ${{ matrix.architecture }}
       - name: Preserve executable modes and framework links
         shell: bash
-        run: tar -czf reach-${{ matrix.platform }}.tar.gz -C dist reach
+        run: tar -czf amplifier-reach-${{ matrix.platform }}.tar.gz -C dist amplifier-reach
       - uses: actions/upload-artifact@v4
         with:
-          name: reach-${{ matrix.platform }}
-          path: reach-${{ matrix.platform }}.tar.gz
+          name: amplifier-reach-${{ matrix.platform }}
+          path: amplifier-reach-${{ matrix.platform }}.tar.gz
           retention-days: 7
       - name: Preserve native Mac products
         if: runner.os == 'macOS'
@@ -137,3 +141,11 @@ jobs:
           for path in pathlib.Path(tempfile.gettempdir()).glob('pytest-*/*/**/session.log'):
               print(str(path), path.read_text(errors='replace')[-4000:])
           PY
+      - name: Owned Linux pointer failure evidence
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pointer-failure-${{ matrix.platform }}
+          path: /tmp/pytest-*/**/owned-pointer-*
+          if-no-files-found: ignore
+          retention-days: 3

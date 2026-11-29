@@ -1,21 +1,19 @@
 import threading
 
 import pytest
-from reach.engine import Engine
-from reach.errors import ReachError
-from reach.server import make_server
-from reach.state import Store
-from reach.transport import request
+from amplifier_reach.engine import Engine
+from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.server import make_server
+from amplifier_reach.state import Store
+from amplifier_reach.transport import request
 
 
-def test_stop_persists_and_stale_resume_does_not_clear_newer_stop(tmp_path):
+def test_interrupt_epoch_persists_without_lock_and_resume_is_harmless(tmp_path):
     store = Store(tmp_path)
     old = store.stop("window-a")
     current = Store(tmp_path).stop("window-a")
-    with pytest.raises(ReachError, match="newer Stop"):
-        store.resume("window-a", old["generation"])
-    assert Store(tmp_path).status("window-a")["stopped"] is True
-    store.resume("window-a", current["generation"])
+    assert current["generation"] > old["generation"]
+    assert store.resume("window-a", old["generation"])["generation"] == current["generation"]
     assert Store(tmp_path).status("window-a")["stopped"] is False
 
 
@@ -23,14 +21,14 @@ def test_pairing_single_use_bruteforce_limit_and_revocation(tmp_path):
     store = Store(tmp_path)
     code = store.new_pairing_code()
     for _ in range(10):
-        with pytest.raises(ReachError):
+        with pytest.raises(AmplifierReachError):
             store.pair("incorrect", "caller")
-    with pytest.raises(ReachError, match="new pairing"):
+    with pytest.raises(AmplifierReachError, match="new pairing"):
         store.pair(code, "caller")
     code = store.new_pairing_code()
     linked = store.pair(code, "caller")
     assert store.authenticate(linked["token"]) == linked["link_id"]
-    with pytest.raises(ReachError):
+    with pytest.raises(AmplifierReachError):
         store.pair(code, "second")
     store.revoke(linked["link_id"])
     assert store.authenticate(linked["token"]) is None
@@ -39,11 +37,11 @@ def test_pairing_single_use_bruteforce_limit_and_revocation(tmp_path):
 def test_uncertain_operation_is_not_replayed(tmp_path):
     store = Store(tmp_path)
     store.begin_operation("original", "click", {"x": 2})
-    with pytest.raises(ReachError, match="already started"):
+    with pytest.raises(AmplifierReachError, match="already started"):
         Store(tmp_path).begin_operation("original", "click", {"x": 2})
     store.finish_operation("original", {"effect": "delivered"})
     assert store.begin_operation("original", "click", {"x": 2}) == {"effect": "delivered"}
-    with pytest.raises(ReachError, match="different work"):
+    with pytest.raises(AmplifierReachError, match="different work"):
         store.begin_operation("original", "click", {"x": 3})
 
 
@@ -75,16 +73,34 @@ def test_tls_pair_call_revoke_existing_connection(tmp_path):
 
         assert control("control.status", scope="window-a")["stopped"] is False
         stopped = control("control.stop", scope="window-a")
-        assert stopped["stopped"] is True
-        assert control("control.status", scope="window-a")["stopped"] is True
+        assert stopped["reason"] == "human_requested"
+        assert control("control.status", scope="window-a")["stopped"] is False
         resumed = control("control.resume", scope="window-a", generation=stopped["generation"])
         assert resumed["stopped"] is False
         engine.store.revoke(linked["link_id"])
-        with pytest.raises(ReachError, match="revoked"):
+        with pytest.raises(AmplifierReachError, match="revoked"):
             request(url, "/call", {"method": "system.info"}, token=token, fingerprint=server.fingerprint)
-        with pytest.raises(ReachError, match="does not match"):
+        with pytest.raises(AmplifierReachError, match="does not match"):
             request(url, "/health", fingerprint="0" * 64)
     finally:
         server.shutdown()
         server.server_close()
         engine.close()
+
+
+def test_brand_update_reuses_legacy_pairing_store(tmp_path, monkeypatch):
+    from amplifier_reach.state import state_directory
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.delenv("AMPLIFIER_REACH_STATE_DIR", raising=False)
+    monkeypatch.delenv("REACH_STATE_DIR", raising=False)
+    monkeypatch.setattr("amplifier_reach.state.sys.platform", "linux")
+    legacy = Store(tmp_path / "reach")
+    device_id = legacy.get("device_id")
+    linked = legacy.pair(legacy.new_pairing_code(), "existing caller")
+    (tmp_path / "amplifier-reach").mkdir()
+    assert state_directory() == legacy.path
+    current = Store()
+    assert current.get("device_id") == device_id
+    assert current.authenticate(linked["token"]) == linked["link_id"]
+    monkeypatch.setenv("AMPLIFIER_REACH_STATE_DIR", str(tmp_path / "chosen"))
+    assert state_directory() == tmp_path / "chosen"

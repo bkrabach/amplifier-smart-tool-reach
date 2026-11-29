@@ -1,33 +1,35 @@
 # Connections
 
-For people adding devices and callers controlling them. A connected caller can
-select the intended device and make a real operation without internal IDs or
-repeated setup rituals.
+A person or agent can prepare a device, select the intended target and perform a
+real operation from the actual calling host without repeated setup rituals.
 
-- A small model-free helper provides native access. Its setup guides required OS
-  permissions and verifies actual capture/input, not merely a running process.
-- Local use and directly reachable LAN, Tailscale or other configured routes share
-  an interface. Discovery is optional; a saved address works. Reach does not
-  require a cloud account or install a VPN to make a direct connection.
-- Pair using native authentication or an expiring, single-use code/QR flow. The
-  person can recognize the endpoints. Remote traffic is authenticated and
-  encrypted; saved identity persists across address changes and normal restarts.
-- Devices have recognizable names and stable identities. Replaced identities do
-  not inherit a link silently. Selection within a device follows [Control](control-and-scripting.md).
-- Expose concrete failures: unreachable endpoint, revoked link, missing OS grant,
-  unavailable session or unsupported action. Explain the useful next step.
-- Links can be listed and revoked, including on an existing connection. Credentials
-  stay out of ordinary diagnostics. Revocation does not undo completed effects.
-- Stdio and authenticated HTTP MCP expose the same ordinary operations. A caller
-  adapter fixes its saved device selection and preserves that link's TLS identity.
-  Protocol initialization or reconnection never grants access or clears Stop.
-- Setup for a supported agent host ends with discoverable, callable tools and a
-  successful operation from that host. Installing a helper alone is insufficient.
-  Unsupported host integration is reported as such, not as missing user approval.
+- One model-free helper serves local, LAN, Tailscale and existing network routes.
+  A saved address works without discovery, a cloud account or an installed VPN.
+- Setup operations are reusable library capabilities. Thin CLI/UI/agent guidance
+  can prepare local or remotely accessible hosts, register browser integration,
+  guide OS grants and verify actual capture/input. Prefer zero-touch setup through
+  available authorized access; browser/OS-owned confirmations remain explicit.
+- Pair through native authentication or an expiring single-use code. Authenticate
+  control even on loopback and through tunnels. Remote control uses TLS with
+  verified device identity. A tunnel encrypts its segment, not every caller.
+- Each connection is **browser-only** or **full-computer**. Full includes browser,
+  native desktop, files and programs. Browser-only exposes browser operations and
+  cannot escalate through native fallback, general process/file APIs or link
+  administration. It is an API scope, not an OS sandbox or harmless-web guarantee.
+- Pairing fixes the permitted mode; a new caller cannot raise it. Existing trusted
+  links migrate as full-computer. Device names/identities and normal pairings
+  survive updates. Replaced identity does not silently inherit a link.
+- List/revoke links without exposing secrets. Revocation affects existing callers
+  but cannot undo completed effects. Report reachability, identity, missing grant,
+  unavailable session and unsupported capability with a useful remedy.
+- Stdio and authenticated HTTP MCP use the same operations and connection scope.
+  Initialization/reconnect is not permission escalation or a replay of old input.
+  A supported managed host requires a successful tool call through that host.
 
-Reconnect and management by another caller follow [Coexistence](coexistence-and-recovery.md).
-Transport libraries, discovery and screens may change while preserving identity
-and these behaviors. A hosted relay is a later optional connection route.
+The extension receives a browser-scoped connection, not an unrestricted helper
+credential. Per-profile setup and identity follow [Control](control-and-scripting.md).
+A hosted internet relay remains optional future work.
 
-**Check:** pair once, restart, reconnect, operate, then revoke an active caller.
-Try a changed identity and unavailable target. Confirm no action lands elsewhere.
+**Check:** fresh pairing and actual caller operation; reconnect/update; wrong
+identity and revoked token; browser-only rejection of every native escape; TLS and
+authentication through a loopback tunnel; actionable setup failure and recovery.

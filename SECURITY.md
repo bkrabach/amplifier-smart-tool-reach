@@ -1,11 +1,11 @@
 # Security
 
-Report suspected Reach vulnerabilities privately through
+Report suspected Amplifier Reach vulnerabilities privately through
 [GitHub's vulnerability reporting form](https://github.com/bkrabach/amplifier-smart-tool-reach/security/advisories/new).
 The report goes to this repository's maintainers. Do not disclose vulnerabilities
 in public issues or pull requests.
 
-Include the affected Reach version or commit, operating system, reproduction
+Include the affected Amplifier Reach version or commit, operating system, reproduction
 steps, and expected impact. Use a small example with synthetic data. Do not send
 live credentials, pairing tokens, private screenshots, or someone else's data.
 
@@ -22,4 +22,4 @@ older-version backports and response deadlines are not guaranteed.
 
 Coordinate disclosure in the private report so maintainers can investigate and
 prepare a fix. This is a personal open-source repository; its reports are handled
-by Reach maintainers, not Microsoft's security response team.
+by Amplifier Reach maintainers, not Microsoft's security response team.

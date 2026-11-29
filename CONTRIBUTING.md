@@ -4,9 +4,9 @@ Start with [AGENTS.md](AGENTS.md), the [vision](docs/VISION.md), and the relevan
 [contract](contracts/README.md). Explain the user-visible problem and the resulting
 behavior. Favor a focused change that works end to end.
 
-Reach develops and ships independently. You do not need a Unified checkout or
+Amplifier Reach develops and ships independently. You do not need a Unified checkout or
 installation to contribute. A future product integration should use the public
-library, CLI or MCP interface and qualify its own caller-to-Reach path.
+library, CLI or MCP interface and qualify its own caller-to-Amplifier Reach path.
 
 ## Set up and check
 
@@ -14,7 +14,7 @@ library, CLI or MCP interface and qualify its own caller-to-Reach path.
 git clone https://github.com/bkrabach/amplifier-smart-tool-reach.git
 cd amplifier-smart-tool-reach
 uv sync --extra dev --frozen
-uv run reach --help
+uv run amplifier-reach --help
 uv run pytest
 uv run ruff check common platforms tests scripts
 ```
@@ -26,7 +26,7 @@ Read capability help before preparing an optional browser or private desktop.
 
 Common library code lives in `common/`; native adapters and their packaging live
 under `platforms/<os>/`. Tests mirror those boundaries. Shared state, transport,
-Stop/Resume and model configuration belong in common code.
+Interruption and model configuration belong in common code.
 
 A change should include meaningful regression checks, updated help when needed,
 and relevant installed-platform results. Keep evidence and known limitations

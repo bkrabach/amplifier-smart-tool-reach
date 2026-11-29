@@ -1,5 +1,11 @@
 # Qualification
 
+The 0.2.0 candidate is being qualified; its implementation and contracts do not
+replace the following historical release evidence. Current results will be added
+with the exact published artifacts.
+
+## Previous release qualification
+
 Use the [latest published release](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/latest)
 for downloads and release notes. Each release carries its own **QUALIFICATION.json**
 and **SHA256SUMS.txt**, recording source revisions, artifact hashes, checks and limits.

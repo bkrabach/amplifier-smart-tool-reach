@@ -12,4 +12,4 @@ output/
 .env
 *.pem
 *.key
-platforms/windows/reach_windows/uia.exe
+platforms/windows/amplifier_reach_windows/uia.exe

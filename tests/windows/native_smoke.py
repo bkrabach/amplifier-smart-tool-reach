@@ -37,8 +37,14 @@ def main():
     args = parser.parse_args()
     if args.backend_root:
         sys.path.insert(0, str(args.backend_root))
-    from reach_windows.backend import INPUT, KEYBDINPUT, MOUSEINPUT, WindowsBackend, WindowsBackendError
-    from reach_windows.build_helpers import compile_helper
+    from amplifier_reach_windows.backend import (
+        INPUT,
+        KEYBDINPUT,
+        MOUSEINPUT,
+        WindowsBackend,
+        WindowsBackendError,
+    )
+    from amplifier_reach_windows.build_helpers import compile_helper
 
     evidence = args.evidence_dir
     evidence.mkdir(parents=True, exist_ok=True)
@@ -82,7 +88,7 @@ def main():
                 (
                     t
                     for t in backend.targets()
-                    if t["title"] == "Reach native acceptance fixture" and t["pid"] == fixture.pid
+                    if t["title"] == "Amplifier Reach native acceptance fixture" and t["pid"] == fixture.pid
                 ),
                 None,
             ),
@@ -105,8 +111,8 @@ def main():
         passed("UIA InvokePattern causes actual button event")
         backend.action(target, "ui.focus", {"selector": {"automation_id": "ReachValue"}})
         backend.action(target, "key", {"keys": "Ctrl+a"})
-        backend.action(target, "type", {"text": "Reach native Ω 中文 123"})
-        wait_for(lambda: state().get("text") == "Reach native Ω 中文 123", "native Unicode typing")
+        backend.action(target, "type", {"text": "Amplifier Reach native Ω 中文 123"})
+        wait_for(lambda: state().get("text") == "Amplifier Reach native Ω 中文 123", "native Unicode typing")
         passed("native Unicode typing and Ctrl+A")
         node = next(n for n in observed["accessibility"]["nodes"] if n["automation_id"] == "ReachIncrement")
         bounds = node["bounds"]
@@ -134,9 +140,9 @@ def main():
             written = backend.action(
                 target,
                 "clipboard.write",
-                {"text": "Reach fixture clipboard", "expected_sequence": original["sequence"]},
+                {"text": "Amplifier Reach fixture clipboard", "expected_sequence": original["sequence"]},
             )
-            assert backend.action(target, "clipboard.read", {})["text"] == "Reach fixture clipboard"
+            assert backend.action(target, "clipboard.read", {})["text"] == "Amplifier Reach fixture clipboard"
             backend.action(
                 target,
                 "clipboard.write",
@@ -224,7 +230,7 @@ def main():
             passed("stale target process rejected")
         html = evidence / "zoom.html"
         html.write_text(
-            """<!doctype html><title>Reach zoom fixture</title><h1>Reach native keyboard zoom</h1><p id="result"></p><pre id="keys"></pre><script>function update(){document.title='ReachZoom dpr='+devicePixelRatio.toFixed(3)+' width='+innerWidth;document.getElementById('result').textContent=document.title;}addEventListener('keydown',e=>document.getElementById('keys').textContent+=JSON.stringify({key:e.key,code:e.code,ctrl:e.ctrlKey,shift:e.shiftKey})+'\\n');addEventListener('resize',update);setInterval(update,100);update();</script>"""
+            """<!doctype html><title>Amplifier Reach zoom fixture</title><h1>Amplifier Reach native keyboard zoom</h1><p id="result"></p><pre id="keys"></pre><script>function update(){document.title='ReachZoom dpr='+devicePixelRatio.toFixed(3)+' width='+innerWidth;document.getElementById('result').textContent=document.title;}addEventListener('keydown',e=>document.getElementById('keys').textContent+=JSON.stringify({key:e.key,code:e.code,ctrl:e.ctrlKey,shift:e.shiftKey})+'\\n');addEventListener('resize',update);setInterval(update,100);update();</script>"""
         )
         edge_path = (
             Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))

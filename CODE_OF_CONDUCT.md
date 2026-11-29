@@ -1,6 +1,6 @@
-# Reach Code of Conduct
+# Amplifier Reach Code of Conduct
 
-Reach welcomes people with different backgrounds, identities, abilities, and
+Amplifier Reach welcomes people with different backgrounds, identities, abilities, and
 levels of experience. Everyone participating in this repository's issues, pull
 requests, and other project conversations is expected to help keep them respectful
 and useful.
@@ -24,10 +24,10 @@ GitHub documents the available [reporting options](https://docs.github.com/en/co
 Do not publish private details to make a report. For non-sensitive questions
 about this policy, [open an issue](https://github.com/bkrabach/amplifier-smart-tool-reach/issues/new).
 
-Reach maintainers may remove disruptive content, close or limit conversations,
+Amplifier Reach maintainers may remove disruptive content, close or limit conversations,
 and restrict participation when these standards are violated. Responses should
 reflect the behavior and its impact. GitHub handles reports submitted through
 its own abuse-reporting channels under its platform policies.
 
-This policy is enforced by Reach's maintainers in this repository. It does not
+This policy is enforced by Amplifier Reach's maintainers in this repository. It does not
 assign moderation responsibilities to Microsoft or another project's team.

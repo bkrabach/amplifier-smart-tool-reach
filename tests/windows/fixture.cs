@@ -9,11 +9,11 @@ public static class ReachFixture {
     [STAThread]
     public static void Main(string[] args) {
         var work=Screen.PrimaryScreen.WorkingArea;
-        var form=new Form {Text="Reach native acceptance fixture",Width=Math.Min(650,work.Width-20),Height=Math.Min(310,work.Height-20),
+        var form=new Form {Text="Amplifier Reach native acceptance fixture",Width=Math.Min(650,work.Width-20),Height=Math.Min(310,work.Height-20),
             StartPosition=FormStartPosition.Manual,Location=new Point(work.X+10,work.Y+10)};
-        var text=new TextBox {Name="ReachValue",AccessibleName="Reach text",Font=new Font("Segoe UI",14)};
+        var text=new TextBox {Name="ReachValue",AccessibleName="Amplifier Reach text",Font=new Font("Segoe UI",14)};
         text.SetBounds(30,30,520,35);form.Controls.Add(text);
-        var button=new Button {Text="Increment",Name="ReachIncrement",AccessibleName="Reach increment"};
+        var button=new Button {Text="Increment",Name="ReachIncrement",AccessibleName="Amplifier Reach increment"};
         button.SetBounds(30,90,150,45);form.Controls.Add(button);
         var label=new Label {Text="Synthetic fixture only"};label.SetBounds(30,150,500,35);form.Controls.Add(label);
         int clicks=0,drags=0,scrolls=0;string lastKey="";bool lastControl=false;

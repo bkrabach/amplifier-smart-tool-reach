@@ -1,0 +1,277 @@
+"""Profile-scoped browser bridge over the existing local Amplifier Reach helper.
+
+The native host carries a dedicated browser-only credential. Commands are never
+replayed across a connection change. Browser pages cannot call native operations.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import inspect
+import json
+import os
+import secrets
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+class ExtensionError(RuntimeError):
+    def __init__(self, code, message, *, outcome="not_started"):
+        super().__init__(message)
+        self.code, self.outcome, self.remedy = code, outcome, message
+
+
+@dataclass
+class _Pending:
+    envelope: dict
+    event: threading.Event = field(default_factory=threading.Event)
+    sent: bool = False
+    result: dict | None = None
+
+
+class ExtensionBroker:
+    def __init__(self, state_dir: Path):
+        self.path = Path(state_dir) / "browser-extension"
+        self.path.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._profiles = {}
+        self._pending = {}
+        self._cancels = {}
+        self._retired = set()
+        token_path = self.path / "host-token"
+        try:
+            self._token = token_path.read_text().strip()
+        except FileNotFoundError:
+            self._token = secrets.token_urlsafe(32)
+            try:
+                with token_path.open("x") as f:
+                    f.write(self._token)
+                token_path.chmod(0o600)
+            except FileExistsError:
+                self._token = token_path.read_text().strip()
+
+    def configure_url(self, url):
+        from urllib.parse import urlsplit
+
+        if urlsplit(url).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("Native host endpoint must be loopback")
+        config = {
+            "endpoint": url.rstrip("/") + "/browser-extension/exchange",
+            "state_dir": str(self.path.parent),
+        }
+        dest = self.path / "host.json"
+        dest.write_text(json.dumps(config))
+        dest.chmod(0o600)
+
+    def authorize(self, token):
+        return isinstance(token, str) and hmac.compare_digest(token, self._token)
+
+    def profiles(self):
+        from .browser_host import discover_profiles
+
+        with self._lock:
+            connected = [
+                {k: v for k, v in p.items() if k not in {"tabs", "seen"}}
+                | {
+                    "connected": time.monotonic() - p["seen"] < 15,
+                    "status": "connected" if time.monotonic() - p["seen"] < 15 else "disconnected",
+                    "tab_count": len(p.get("tabs", [])),
+                    "target": {
+                        "kind": "browser",
+                        "route": "browser_extension",
+                        "profile_id": p["profile_id"],
+                        "connection_id": p["connection_id"],
+                    },
+                }
+                for p in self._profiles.values()
+            ]
+        return connected + discover_profiles()
+
+    def targets(self):
+        with self._lock:
+            return [
+                self.target(p, tab)
+                for p in self._profiles.values()
+                if time.monotonic() - p["seen"] < 15
+                for tab in p.get("tabs", [])
+            ]
+
+    @staticmethod
+    def target(profile, tab):
+        return {
+            **tab,
+            "kind": "browser",
+            "route": "browser_extension",
+            "profile_id": profile["profile_id"],
+            "connection_id": profile["connection_id"],
+            "browser_id": "extension_" + profile["profile_id"],
+            "id": f"extension_{profile['profile_id']}_{tab['tab_id']}",
+            "owned": False,
+            "headless": False,
+        }
+
+    def exchange(self, payload):
+        """Authenticated local host poll; server must authorize before calling."""
+        profile_id, connection_id = payload.get("profile_id"), payload.get("connection_id")
+        for value in (profile_id, connection_id):
+            if not isinstance(value, str) or len(value) > 100 or not value:
+                raise ValueError("A profile and fresh connection identity are required.")
+        with self._lock:
+            if (profile_id, connection_id) in self._retired:
+                return {"disconnect": True, "reason": "superseded_connection"}
+            previous = self._profiles.get(profile_id)
+            if previous and previous["connection_id"] != connection_id:
+                self._retired.add((profile_id, previous["connection_id"]))
+                for pending in self._pending.values():
+                    if pending.envelope["profile_id"] == profile_id and not pending.event.is_set():
+                        pending.result = {
+                            "ok": False,
+                            "code": "connection_changed",
+                            "error": "Browser connection changed; inspect current state before retrying.",
+                            "outcome": "unknown" if pending.sent else "not_started",
+                        }
+                        pending.event.set()
+            profile = (
+                previous
+                if previous and previous["connection_id"] == connection_id
+                else {"profile_id": profile_id, "connection_id": connection_id, "tabs": []}
+            )
+            profile.update(seen=time.monotonic(), label=str(payload.get("label") or "Edge profile")[:120])
+            self._profiles[profile_id] = profile
+            messages = payload.get("messages", [])
+            if not isinstance(messages, list):
+                raise ValueError("messages must be a list")
+            for message in messages:
+                kind = message.get("type")
+                if kind == "inventory":
+                    profile["tabs"] = message.get("tabs", [])
+                    profile["windows"] = message.get("windows", [])
+                    profile["build"] = message.get("build")
+                elif kind == "result":
+                    pending = self._pending.get(message.get("id"))
+                    if (
+                        pending
+                        and not pending.event.is_set()
+                        and pending.envelope["connection_id"] == connection_id
+                    ):
+                        pending.result = message
+                        pending.event.set()
+                elif kind == "evidence":
+                    self._persist(profile_id, message)
+            acknowledgments = [
+                m["id"] for m in messages if m.get("type") == "barrier" and isinstance(m.get("id"), str)
+            ]
+            commands = []
+            for pending in self._pending.values():
+                e = pending.envelope
+                if (
+                    e["profile_id"] == profile_id
+                    and e["connection_id"] == connection_id
+                    and not pending.sent
+                    and not pending.event.is_set()
+                ):
+                    pending.sent = True
+                    commands.append(e)
+            return {"commands": commands, "cancel": self._cancels.pop(profile_id, []), "ack": acknowledgments}
+
+    def _persist(self, profile_id, message):
+        # Opaque directory prevents profile-provided path traversal.
+        folder = self.path / "retained" / hashlib.sha256(profile_id.encode()).hexdigest()
+        folder.mkdir(parents=True, exist_ok=True)
+        entry = {"received_at": time.time(), **message}
+        with (folder / "events.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        (folder / "events.jsonl").chmod(0o600)
+
+    def retained(self, profile_id, *, after=0, limit=100):
+        path = self.path / "retained" / hashlib.sha256(profile_id.encode()).hexdigest() / "events.jsonl"
+        if not path.exists():
+            return {"events": [], "next": after, "coverage": "No retained evidence exists for this profile."}
+        entries, position = [], 0
+        with path.open() as f:
+            for position, line in enumerate(f, 1):
+                if position > after:
+                    entries.append(json.loads(line))
+                    if len(entries) >= min(int(limit), 1000):
+                        break
+        return {
+            "events": entries,
+            "next": max(position, after),
+            "coverage": "Only explicitly captured or recorded evidence; not retrospective recovery.",
+        }
+
+    async def command(self, command, target, params=None, check_cancel=None):
+        params = dict(params or {})
+        profile_id = target.get("profile_id")
+        with self._lock:
+            profile = self._profiles.get(profile_id)
+            if not profile or time.monotonic() - profile["seen"] >= 15:
+                raise ExtensionError(
+                    "profile_unavailable", "Connect this profile's Amplifier Reach extension."
+                )
+            if target.get("connection_id", profile["connection_id"]) != profile["connection_id"]:
+                raise ExtensionError(
+                    "stale_target", "Browser connection changed; select the current profile/page."
+                )
+            request_id = uuid.uuid4().hex
+            timeout = float(params.pop("timeout_seconds", 30))
+            if timeout <= 0:
+                raise ValueError("timeout_seconds must be positive")
+            envelope = {
+                "id": request_id,
+                "profile_id": profile_id,
+                "connection_id": profile["connection_id"],
+                "command": command,
+                "target": target,
+                "args": params,
+                "expires_at": time.time() + timeout,
+            }
+            pending = _Pending(envelope)
+            self._pending[request_id] = pending
+        try:
+            deadline = time.monotonic() + timeout
+            while not pending.event.is_set():
+                if check_cancel:
+                    checked = check_cancel(target)
+                    if inspect.isawaitable(checked):
+                        await checked
+                if time.monotonic() >= deadline:
+                    raise ExtensionError(
+                        "browser_timeout",
+                        "Browser reply did not arrive; inspect before retrying.",
+                        outcome="unknown" if pending.sent else "not_started",
+                    )
+                await asyncio.sleep(0.025)
+            value = pending.result
+            if not value.get("ok"):
+                raise ExtensionError(
+                    value.get("code", "browser_failed"),
+                    value.get("error", "Browser operation failed"),
+                    outcome=value.get("outcome", "unknown"),
+                )
+            return value.get("result")
+        finally:
+            with self._lock:
+                if not pending.event.is_set():
+                    self._cancels.setdefault(profile_id, []).append(request_id)
+                self._pending.pop(request_id, None)
+
+    def cancel_all(self):
+        with self._lock:
+            for request_id, pending in self._pending.items():
+                if not pending.event.is_set():
+                    self._cancels.setdefault(pending.envelope["profile_id"], []).append(request_id)
+                    pending.result = {
+                        "ok": False,
+                        "code": "human_requested",
+                        "error": "Current browser work was interrupted.",
+                        "outcome": "unknown" if pending.sent else "not_started",
+                    }
+                    pending.event.set()

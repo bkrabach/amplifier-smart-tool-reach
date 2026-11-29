@@ -1,6 +1,6 @@
 # Native Windows adapter
 
-`reach_windows.WindowsBackend` runs in native Windows Python in the signed-in
+`amplifier_reach_windows.WindowsBackend` runs in native Windows Python in the signed-in
 interactive session. WSL is not required. A WSL or remote caller connects to the
 companion in that Windows session; it must not assume its own SSH/service session
 has an interactive desktop.
@@ -17,10 +17,10 @@ Windows UI Automation provides bounded observations and semantic actions. A smal
 of PowerShell execution policy. To prebuild it on Windows before packaging:
 
 ```console
-python -m reach_windows.build_helpers
+python -m amplifier_reach_windows.build_helpers
 ```
 
-Bundle the resulting `reach_windows/uia.exe` alongside the package. Source installs
+Bundle the resulting `amplifier_reach_windows/uia.exe` alongside the package. Source installs
 can build a source-hashed cached helper with Windows' installed .NET compiler;
 when that compiler is absent they need the prebuilt artifact. No third-party
 Python library or model is required by this adapter itself.
@@ -31,18 +31,18 @@ focus disabled; controls without this pattern report unsupported. Other UIA
 actions report desktop scope because Windows may automatically focus them or open
 windows. The target application's own behavior can still change focus.
 `activity()` reports desktop idle and `target_idle_seconds` from native
-hooks; the engine chooses the relevant scope. Events marked by Reach are excluded
+hooks; the engine chooses the relevant scope. Events marked by Amplifier Reach are excluded
 from its own activity clock. External injected events count as activity too.
 Held external keys and mouse buttons keep the relevant input scope busy even
 when no new events arrive; native input waits until they are released.
-If Windows declines programmatic activation, Reach can select a visible caption
+If Windows declines programmatic activation, Amplifier Reach can select a visible caption
 verified by native hit testing on that exact window, then verify foreground again.
 It never types an activation key into an unrelated application.
 
 `set_cancel_event()` makes native sequences and UIA helper waits cancellable.
-`release_inputs()` releases Reach's held keys/buttons. Durable Stop/Resume,
+`release_inputs()` releases Amplifier Reach's held keys/buttons. Interruption,
 automatic waiting and retry after re-observation are common-engine behavior.
-Calling the raw adapter does not itself create a durable Stop store.
+Calling the raw adapter does not itself create an interruption epoch.
 
 Window capture uses PrintWindow and includes physical bounds, pixel dimensions
 and origin. Some applications do not render through that API; a successful bitmap
@@ -57,7 +57,7 @@ public repository. Ordinary portable unit tests do not launch desktop fixtures.
 
 ### Optional Tailscale access
 
-Reach's remote helper listens with its own TLS on port 7332. If Windows inbound
+Amplifier Reach's remote helper listens with its own TLS on port 7332. If Windows inbound
 networking does not admit that connection, an existing Tailscale installation can
 forward a tailnet port to the loopback helper without changing Windows firewall
 policy. Inspect the current configuration first:
@@ -69,10 +69,10 @@ tailscale serve --bg --yes --tcp=7332 tcp://127.0.0.1:7332
 
 Add this only when port 7332 is unused. Preserve every existing Serve mapping;
 do not reset Serve, replace its configuration, or override an existing web UI.
-Use the resulting device name or Tailscale address with Reach's normal pairing
-code and certificate fingerprint. Reach still terminates and verifies its own
+Use the resulting device name or Tailscale address with Amplifier Reach's normal pairing
+code and certificate fingerprint. Amplifier Reach still terminates and verifies its own
 TLS connection. This exposes the helper within the tailnet, not on the public
-internet. The route does not start Reach itself.
+internet. The route does not start Amplifier Reach itself.
 For this Tailscale route, decline the Windows public/private network access prompt
 if it appears; the loopback forwarder already provides the connection. Direct LAN
 access still needs the host's ordinary inbound network setup.
@@ -84,6 +84,6 @@ tailscale serve --tcp=7332 off
 ```
 
 `tests/windows/binary_smoke.py` exercises the downloadable executable, its visible
-dashboard, TLS pairing, native UIA/PNG, activity retry, and Stop across restart.
+dashboard, TLS pairing, native UIA/PNG, activity retry, and stale-work rejection across restart.
 Its optional WSL check calls the outer Windows helper over the configured route;
 WSL is a caller in that test, never a dependency of the Windows adapter.

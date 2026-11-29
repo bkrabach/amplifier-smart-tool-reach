@@ -1,34 +1,32 @@
 # Intelligence and decisions
 
-For callers using Reach's optional AI. Natural-language work uses Amplifier Agent
-and the same ordinary operations described in [Control](control-and-scripting.md).
-Direct control stays useful without any provider configured.
+Optional natural-language work uses Amplifier Agent over ordinary control operations.
+Direct operations remain useful with no provider configured.
 
-- Label model-backed capabilities in help and metadata. Missing configuration
-  fails clearly for that capability without breaking ordinary tools.
-- Honor the configured provider/model or explain why it cannot work. Fallback is
-  explicit and reported. Qualify text, image, tool and structured-output support
-  separately; a provider name is not proof of screenshot support.
-- Model execution and credentials can remain on the caller. Explicit configuration
-  may select roles for planning, writing, visual work or verification. Ordinary
-  device operations never silently send observations to a model.
-- Expose independently callable typed predicates, choices and scores. The internal
-  Agent and external callers use the same decision API, with decision models
-  configured independently of the task model. Validate output shape; preserve
-  invalid, refused, unavailable and inconclusive outcomes. A decision itself does
-  not mutate a device. A model confidence is not a calibrated probability.
-- Turn mechanical work into scripts. Reuse observations, decisions and generated
-  text only while their relevant inputs remain valid. Distinguish cache reuse
-  from new model calls. Repair a changed step without always replanning the task.
-- Declare supported limits and stop starting work when reached. Report partial
-  progress, actual selection and available usage; unavailable cost is unknown,
-  not zero. Already-running calls/effects may outlast cancellation.
-- Verify application outcomes. Model completion alone is insufficient.
-  [Stop and recovery](coexistence-and-recovery.md) apply to AI and direct callers alike.
+- Label paid capabilities. Honor provider/model selection and name a useful remedy
+  for missing configuration. Fallback is explicit and reported; do not restart
+  device effects under another model after an uncertain outcome.
+- Verify text, image, tool and structured-output capabilities. Visual work delivers
+  actual images with correct geometry, never silently omitted images or filenames.
+  Versioned provider action adapters preserve order, call identity, modifiers and
+  failure semantics. Report unsupported actions instead of approximating them.
+- Expose typed predicates, choices and scores independently. Internal agents and
+  external callers share that API. Native fast-decision backends may reuse evidence
+  and cache results only while relevant input/state remains valid. Distinguish fresh
+  calls, reuse, invalid/refused/unavailable/inconclusive results and unknown costs.
+- Models can turn mechanical work into scripts over ordinary operations. Decisions
+  do not mutate a device. Confidence is not a calibrated probability.
+- There is no default total duration, action or decision ceiling. Caller-requested
+  budgets are optional; transport waits remain cancellable/bounded. Preserve partial
+  work and usage when stopped or failed. In-flight effects may outlast cancellation.
+- Manage long-task context using the selected provider's supported compaction,
+  preserved-thinking and tool-result requirements. Retain intent, completed effects,
+  pending work, current targets and recent observations; context rollover must not
+  replay an uncertain action or erase interruption.
+- Verify application outcomes. Honor actual provider protocol responses without
+  importing sample applications' approval frameworks or pretending checks passed.
+  [Interruption and recovery](coexistence-and-recovery.md) apply equally to every caller.
 
-Provider adapters, defaults and configuration spelling remain implementation
-choices. Document actual shipped support and incompatible selections.
-
-**Check:** run direct control without AI; complete a real Agent task; independently
-invoke each decision type; exercise invalid output, exhausted limits, provider
-failure and images. Confirm no silent substitution or lost partial results.
+**Check:** actual Agent task, actual image delivery, each decision type and cache
+invalidation; provider errors/invalid output; long work beyond old caps; requested
+budget exhaustion with partial evidence; provider action batches and interruptions.

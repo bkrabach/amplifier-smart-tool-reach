@@ -3,12 +3,12 @@ import threading
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
+import amplifier_reach.browser as browser_module
+import amplifier_reach.dashboard as dashboard_module
 import pytest
-import reach.browser as browser_module
-import reach.dashboard as dashboard_module
-from reach.cli import main
-from reach.engine import Engine
-from reach.server import make_server
+from amplifier_reach.cli import main
+from amplifier_reach.engine import Engine
+from amplifier_reach.server import make_server
 
 
 @pytest.fixture
@@ -32,18 +32,15 @@ def local_helper(tmp_path):
 
 
 def test_reopen_uses_same_local_connection_edge_and_preserves_stop(local_helper, monkeypatch, capsys):
-    import webbrowser
-
     state, engine, connection = local_helper
     # A saved remote default must not change which local installation opens.
     (state / "connections.json").write_text(json.dumps({"default": {"url": "https://elsewhere.invalid"}}))
-    monkeypatch.setenv("REACH_STATE_DIR", str(state.parent / "not-selected"))
+    monkeypatch.setenv("AMPLIFIER_REACH_STATE_DIR", str(state.parent / "not-selected"))
     monkeypatch.delenv("BROWSER", raising=False)
     monkeypatch.setattr(browser_module, "installed_edge", lambda: "/installed/edge")
-    browser = Mock()
-    factory = Mock(return_value=browser)
-    monkeypatch.setattr(webbrowser, "BackgroundBrowser", factory)
-    monkeypatch.setattr(webbrowser, "open", Mock(side_effect=AssertionError("Do not switch browsers")))
+    process = Mock(poll=Mock(return_value=None))
+    launch = Mock(return_value=process)
+    monkeypatch.setattr(browser_module.subprocess, "Popen", launch)
     device_stop = engine.store.stop("device")
     window_stop = engine.store.stop("window-a")
     links = engine.store.links()
@@ -52,8 +49,13 @@ def test_reopen_uses_same_local_connection_edge_and_preserves_stop(local_helper,
         pairing = [tuple(row) for row in database.execute("SELECT * FROM pairing")]
     for _ in range(2):
         assert main(["--state-dir", str(state), "open"]) == 0
-    assert factory.call_args.args == ("/installed/edge",)
-    urls = [call.args[0] for call in browser.open.call_args_list]
+    assert all(call.args[0][0] == "/installed/edge" for call in launch.call_args_list)
+    assert all(
+        call.kwargs["stdout"] == browser_module.subprocess.DEVNULL
+        and call.kwargs["stderr"] == browser_module.subprocess.DEVNULL
+        for call in launch.call_args_list
+    )
+    urls = [call.args[0][1] for call in launch.call_args_list]
     assert len(urls) == 2 and urls[0] == urls[1]
     assert urls[0].startswith(connection["url"] + "/#")
     assert parse_qs(urlsplit(urls[0]).fragment) == {"token": [connection["token"]]}

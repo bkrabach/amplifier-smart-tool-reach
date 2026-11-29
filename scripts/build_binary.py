@@ -4,6 +4,7 @@ import argparse
 import importlib.metadata
 import json
 import platform
+import shutil
 import struct
 import subprocess
 import sys
@@ -47,7 +48,7 @@ def main():
             f"Expected {args.expected_architecture} Python, found {actual_architecture}: {sys.executable}"
         )
     if platform.system() == "Windows":
-        subprocess.run([sys.executable, "-m", "reach_windows.build_helpers"], check=True)
+        subprocess.run([sys.executable, "-m", "amplifier_reach_windows.build_helpers"], check=True)
     command = [
         sys.executable,
         "-m",
@@ -56,7 +57,7 @@ def main():
         "--clean",
         "--onedir",
         "--name",
-        "reach",
+        "amplifier-reach",
         "--distpath",
         args.dist,
         "--paths",
@@ -78,12 +79,12 @@ def main():
             }
         )
     )
-    command.extend(["--add-data", f"{identity}:reach"])
+    command.extend(["--add-data", f"{identity}:amplifier_reach"])
     for name in (
-        "reach",
-        "reach_linux",
-        "reach_windows",
-        "reach_macos",
+        "amplifier_reach",
+        "amplifier_reach_linux",
+        "amplifier_reach_windows",
+        "amplifier_reach_macos",
         "playwright",
         "amplifier_agent",
         "amplifier_agent_engine",
@@ -100,8 +101,17 @@ def main():
                 command.extend(["--collect-all", module])
     command.append(str(root / "scripts/entrypoint.py"))
     subprocess.run(command, cwd=root, check=True)
+    # Distribution roots are independently discoverable, not dependent on a
+    # source checkout or a PyInstaller-internal path known to the caller.
+    output = root / args.dist / "amplifier-reach"
+    shutil.copyfile(root / "common/amplifier_reach/SMART_TOOL.md", output / "SMART_TOOL.md")
+    (output / "smart-tool.json").write_text(json.dumps({
+        "manifest": "SMART_TOOL.md",
+        "cli_argv": ["./amplifier-reach.exe" if platform.system() == "Windows" else "./amplifier-reach"],
+        "deterministic_smoke": ["manifest"],
+    }, indent=2) + "\n")
     if platform.system() == "Windows":
-        binary = root / args.dist / "reach" / "reach.exe"
+        binary = root / args.dist / "amplifier-reach" / "amplifier-reach.exe"
         built_architecture = pe_architecture(binary)
         if built_architecture != actual_architecture:
             raise RuntimeError(f"Built executable is {built_architecture}, expected {actual_architecture}")

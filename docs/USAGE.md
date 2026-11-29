@@ -1,296 +1,198 @@
-# Using Reach
+# Using Amplifier Reach
 
-Start the installed companion on each target device. It opens a local dashboard.
-The helper can control that device; a caller connects to a particular helper.
-A container or WSL caller connects to its parent host exactly as it would another
-device. Reach does not assume that the caller's desktop is the target desktop.
-
-## Workspace and settings
-
-**Workspace** shows the windows and browsers available on the device. Choose one
-and select **View**, or **Open browser** to create a separate browser and view it
-immediately. Refresh keeps your current selection. **Close view** leaves work
-running; it does not close the app or browser.
-
-**Settings** holds pairing, connected apps and device details. On a Mac, unfinished
-access setup appears above either page and updates as permissions are granted.
-Browser work remains available during native setup.
-
-**Stop all** stops automation across this device and stays available on either
-page. **Resume automation** clears that device Stop. A separately stopped window
-has its own **Resume this window** button; other stopped windows stay stopped.
-
-## Install the library from Git
-
-Downloadable helpers include their runtime. For Python imports and scripts, use
-the repository's locked environment:
-
-```sh
-git clone https://github.com/bkrabach/amplifier-smart-tool-reach.git
-cd amplifier-smart-tool-reach
-uv sync --frozen
-uv run --frozen reach --help
-uv run --frozen python your_script.py
-```
-
-`uv sync --frozen` uses `uv.lock`, including the tested source revisions of Agent
-and its dependencies. A general wheel install or `uv tool install git+...` does
-not inherit the project's lock and dependency overrides. This version supports
-the locked Git environment and packaged executables. Source archives also carry
-the lock for reproducible builds; a wheel alone is not a locked installation.
-
-Run `git pull --ff-only` followed by `uv sync --frozen` to update a branch checkout.
-For a checkout pinned to a release tag, select the intended newer tag first.
-The examples below use `reach` directly; Git users can prefix each command with
-`uv run --frozen`, or activate their checkout's `.venv`.
+Open the helper on the target device. Call it through the library, CLI or MCP.
+A container or WSL caller connects to its parent host as an explicit device;
+running inside a container does not grant access to the parent's desktop.
 
 ## Connect and discover
 
-In **Settings**, select **Get pairing code**, then **Copy connection details** to
-share the address, one-use code and certificate fingerprint with your agent or
-device. **Command-line setup** contains the equivalent command. Use `--device
-NAME` before `pair` to save several devices:
+A same-account local caller uses private saved credentials automatically. Remote
+callers pair once with the code and TLS fingerprint from **Settings**:
 
 ```sh
-reach --device laptop pair https://HOST:7332 --code CODE --fingerprint FINGERPRINT
-reach --device laptop call system.info
-reach --device laptop call system.capabilities
-reach --device laptop call desktop.targets
+amplifier-reach --device laptop pair https://HOST:7332 --code CODE --fingerprint FINGERPRINT
+amplifier-reach --device laptop call system.info
+amplifier-reach --device laptop call system.capabilities
 ```
 
-Use a reachable LAN or Tailscale address if the displayed hostname does not
-resolve from the caller. Reach has no hosted relay. Pairing gives the caller
-access as the target OS user, including files and processes. Connected callers
-can be removed in the dashboard; revocation applies to subsequent requests on
-existing connections too.
+Select **Browser only** or **Full computer use** when creating the code. A caller
+can request a narrower mode, never a broader one. Browser only exposes browser
+capabilities; full computer use includes native input, files and programs. Browser
+only is not an OS sandbox: logged-in websites retain their own power and access.
+Removing a link rejects its subsequent requests, including existing connections.
 
-In Python, `Reach(device="laptop")` uses that saved connection. `Engine()` embeds
-the same operations locally without a network helper. Call `Engine.close()` when
-finished. Closing a client object is not a request to close the target's desktop.
+All network requests, including loopback and HTTP MCP, require credentials.
+Remote listeners require TLS. Local HTTP uses private same-account credentials,
+Host/Origin checks and no forwarding trust. An SSH tunnel encrypts the wire but
+does not authenticate other local clients: keep the bearer credential private.
+A TLS endpoint remains available when local encryption is wanted.
 
 ## Targets, actions and results
 
-Pass the returned target object, or its ID, back to the same helper. Native
-window IDs include process/session identity; page IDs belong to their connected
-browser. Re-list when a target disappears. Never substitute the current foreground
-window for a missing target.
-
-Ordinary commands return JSON. A mutation has `request_id`, `device_id` and
-`result`; observations return their data directly. A successful key dispatch
-is not proof that the app did what was intended. Observe the effect.
+Use returned target identities; do not substitute the foreground window when a
+target disappears. Observations include geometry and work references. Mutations
+return a receipt with `request_id`, `device_id` and `result`. Inspect the effect:
+a delivered click or completed model turn does not establish application success.
 
 ```python
-from reach import Reach
-r = Reach(device="laptop")
-targets = r.call("desktop.targets")
-print(targets)
-target_id = "COPY_THE_INTENDED_TARGET_ID"
-target = next((item for item in targets if item["id"] == target_id), None)
-if target is None:
-    raise SystemExit("List targets again and select the intended window ID.")
+from amplifier_reach import AmplifierReach
 
-before = r.call("desktop.observe", {"target": target})
-shortcut = "cmd+l" if r.call("system.info")["platform"] == "Darwin" else "ctrl+l"
-r.call("desktop.action", {
-    "target": target, "action": "keys", "params": {"keys": shortcut}
-})
-after = r.call("desktop.observe", {"target": target})
+computer = AmplifierReach(device="laptop")
+opened = computer.call("browser.open", {"url": "https://example.com", "headless": True})
+page = opened["result"]["target"]
+try:
+    observation = computer.begin(page)
+    result = computer.batch([
+        {"method": "browser.action", "params": {
+            "target": page, "action": "query", "params": {}}},
+        {"method": "browser.observe", "params": {"target": page}},
+    ], work=observation["work"])
+    print(result)
+finally:
+    computer.call("browser.close", {"target": page})
 ```
 
-Choose the window and shortcut for the intended task; the example shortcut opens
-the address bar when the selected window is a browser.
+Batches preserve each completed, uncertain and skipped step. They stop dependent
+work after failure and do not promise rollback. Preserve request IDs for lost
+responses: `operations.get` reads the earlier receipt. Repeating a completed ID
+returns that result; it is not a new operation. Inspect uncertain effects before
+choosing a new action.
 
-Native shortcuts use the platform's names: macOS `cmd+=`, Windows `ctrl+plus`,
-Linux X11 `ctrl+plus`. Pointer coordinates are relative to the selected window:
-macOS uses logical points, Windows and X11 use their reported pixel geometry.
-Use observation geometry to map screenshot pixels correctly on high-DPI displays.
-Platform capabilities list supported native actions and current permission limits.
+`Engine()` embeds the same library locally; call `Engine.close()` when finished.
+`Amplifier Reach` connects to a persistent helper. Closing a dashboard view leaves the target
+running. `browser.close` closes the selected tab, including a borrowed tab.
 
-Prefer background or private-session actions when they meet the task. Native input
-may bring the selected window forward and leave it there. Each call releases held
-input and its action lock; human activity still yields work and Stop stays stopped.
-To return to another window deliberately, select it and call `desktop.action` with
-`window_focus` on macOS or `focus` on Windows/X11.
+## Existing Edge profiles and browser investigation
 
-Browser operations use CSS viewport coordinates or selectors/references. Examples:
+Run `amplifier-reach setup extension` on the target. It stages the bundled
+companion and registers its native messaging host. Load that folder in each
+chosen Edge profile using the supported **Extensions → Developer mode → Load
+unpacked** flow. An authorized native agent can operate those visible controls.
+No store publication, personal profile copying or browser restart is required.
+Verify the profile handshake with `browser.profiles`; files on disk alone do not
+mean it is connected. See [agent setup](AGENT_SETUP.md).
 
-```python
-page = r.call("browser.open", {"url": "https://example.com"})["result"]["target"]
-r.call("browser.action", {"target": page, "action": "query", "params": {}})
-r.call("browser.action", {
-    "target": page, "action": "keys", "params": {"keys": "Control+Home"}
-})
-r.call("browser.close", {"target": page})
-```
+`browser.profiles` distinguishes discovered installation metadata from connected
+runtime profiles. `browser.targets` includes connected tabs. The extension uses
+background browser APIs where possible and attaches the debugger only for
+capabilities that need it. The browser may show its own debugging indication while
+attached. One operation interface reports the route, document and available data.
+
+Inventory includes tabs/windows/groups, lifecycle, profile history, bookmarks,
+reading list, top sites and sessions. Capture and investigation include DOM/text,
+forms, scroll, frames, storage, selected cookies, screenshots, MHTML, downloads,
+network, console and errors. Consult `system.capabilities` for exact action names
+and schemas. Archives support ordinary conversion and cataloging.
+
+Inventory does not activate, refresh or wake a tab. A discarded renderer's lost
+memory cannot be recovered. Captures distinguish live, retained and newly fetched
+content; diagnostic collection records when it began and any missing or evicted
+data. Capture valuable state before navigation or refresh. A stale document or
+reference requires fresh observation, not input into a replacement page.
 
 ### Browser selection
 
-Microsoft Edge is Reach's preferred browser on Windows, macOS and Linux x64. With no
-explicit browser option, `browser.open` checks standard Edge installation locations
-on the **target device** and uses a separate Reach profile. It leaves personal
-browser profiles alone. If Edge is unavailable, it selects Playwright Chromium
-and reports the fallback in the result. Linux ARM64 targets use Chromium:
-[Microsoft's current Edge release catalog](https://edgeupdates.microsoft.com/api/products?view=enterprise)
-provides Linux x64 packages, with no Linux ARM64 build.
+`browser.open` creates a separate browser/profile, preferring installed Microsoft
+Edge. If Edge is unavailable it explicitly reports Playwright Chromium. Linux
+ARM64 may use that fallback. `amplifier-reach setup browser` reuses Edge or installs
+Chromium. Selecting `channel: "msedge"` requires Edge without silent substitution.
+Custom executables and launch arguments require full computer access.
 
-Install Edge from [Microsoft's download page](https://www.microsoft.com/edge/download).
-Then run `reach setup browser` on that device: it reuses detected Edge without a
-download. If Edge is absent, the command explains that it is installing Chromium
-for Reach. It does not install Edge or replace your existing browser.
+`browser.connect` supports a deliberately enabled CDP endpoint. Protocol keys
+inside a page are not native keys in browser chrome. For real menu/zoom shortcuts,
+full-computer callers select the corresponding native window and use native input.
+A browser-only connection cannot take that fallback. Missing native grants remain
+an actual OS limitation, not a reason to silently imitate the requested action.
 
-To require Edge and fail if it cannot launch, select its channel explicitly:
+## Native control and coexistence
 
-```python
-page = r.call("browser.open", {
-    "url": "https://example.com", "channel": "msedge", "headless": True,
-})["result"]["target"]
-```
+Select a window from `desktop.targets`, observe it, then use `desktop.action`.
+Capabilities report available actions, permissions and platform-specific units.
+Native coordinates are relative to the selected target: Mac logical points,
+Windows and X11 reported pixels. Use observation geometry when mapping image
+pixels, crops and resized model images. Mouse modifiers, click count and drag
+paths remain atomic; unsupported semantics return a remedy instead of guessing.
 
-For an Edge installation outside the detected locations, pass its target-device
-`executable_path` instead of `channel`. Explicit selections are honored without
-silently substituting another browser. Reach uses Playwright's Chromium protocol
-implementation for Edge; the engine name does not identify the launched browser.
+Prefer background APIs and private environments. Native input may need foreground
+focus. Human keyboard/mouse activity yields conflicting input; unrelated work
+continues. `control.wait_ready` waits without replaying input, returns a fresh view,
+and lets an agent retry without another human approval.
 
-`browser.connect` also accepts an existing Edge debugging endpoint through CDP,
-the Chromium DevTools Protocol. Enable it for the intended browser/profile; Reach
-does not copy a personal profile or silently start a substitute. A protocol key
-is not native input into browser controls such as the address bar or menus.
-`browser.close` closes the selected tab, including a tab attached through CDP.
-To leave that tab running, close its dashboard view instead of calling
-`browser.close`. Closing an embedded `Engine` disconnects borrowed browsers and
-closes browsers that the Engine created.
+**Interrupt** cancels active and queued work and releases held input. It creates
+no persistent stopped state. The next attempt obtains a fresh observation/work
+reference after idle; old work references cannot revive. `stop` is a compatibility
+spelling and `resume` is a compatibility no-op. An uncertain effect still needs
+readback. Update/restart fences earlier work even though new work may proceed.
 
-## Yield, Stop and recovery
-
-Conflicting human activity yields an operation. Calls wait briefly for idle and
-then return `yielded` if still busy. If activity clears during the wait, the
-result is `not_started` with code `reobserve_required` and a fresh observation;
-the old input was not sent. Choose the next action from that view and send it
-with a new request ID. The built-in agent does this within its task, without a
-new approval. Observe fresh state before retrying a `yielded` call. Unrelated
-private desktops and browser pages can continue.
-
-The internal Agent also waits through sustained activity within its time/action
-limits, without model calls while waiting. `control.wait_ready` provides that
-nonmutating wait and fresh view to ordinary callers; it never replays an earlier
-action. Pass the yielded result's Stop generations so a later Stop still cancels
-the waiting work. An explicit Stop or an uncertain action outcome ends automatic
-continuation.
-
-`reach stop --scope TARGET_ID` is durable. `reach resume --scope TARGET_ID` is a
-deliberate Resume and clears the current Stop for that target. No scope means
-the whole device. An agent can deliver an explicit chat Resume through this same
-method; no terminal interaction by the human is required. Resume does not clear
-a newer Stop that arrived concurrently.
-
-Keep a request ID when a connection is unreliable. A repeated completed request
-returns its recorded result. For an uncertain request, inspect `operations.get`
-and the app before starting a new request; arbitrary app effects are not atomic.
+The dashboard and native menu/tray/panel show activity and offer Interrupt.
+Indicators do not overlay target content or steal focus. A headless/private Linux
+desktop needs a panel host to display a panel indicator; the dashboard remains
+available. A private desktop shares the OS user's files and network, not a security
+boundary.
 
 ## Headless work
 
-On Linux, `environment.create` with a stable `name` creates/reconnects a private
-X11 desktop. View its windows through the dashboard. Detaching keeps apps alive;
-`environment.close` explicitly ends them. The desktop shares the OS user's files
-and network. A separate browser alone needs no desktop.
+A headless browser needs no desktop. For native Linux applications, install the
+listed prerequisites with `amplifier-reach setup linux-desktop`, then call
+`environment.create` with a stable `name`. Detaching retains apps;
+`environment.close` explicitly ends that desktop and its apps. Native Linux uses
+X11; do not infer arbitrary Wayland support. Existing native apps need a signed-in
+session. Unlocking unattended machines is not part of this release.
 
 ## Models on the caller
 
-Optional `perform` and `decide` run Amplifier Agent in the calling Python or CLI
-process. Configure the selected provider's supported environment variables or
-credential store there, rather than on the remote helper. Ordinary operations
-never call a model. This release implements typed decisions through Agent; it
-does not include specialized decision-service connectors.
-
-Put defaults in `models.json` in the caller's Reach state directory:
-
-| Caller OS | Default state directory |
-| --- | --- |
-| macOS | `~/Library/Application Support/Reach` |
-| Windows | `%LOCALAPPDATA%\Reach` |
-| Linux | `$XDG_STATE_HOME/reach`, or `~/.local/state/reach` |
-
-`REACH_STATE_DIR`, global CLI `--state-dir`, or Python `Reach(state_dir=...)` can
-select another directory. Configuration precedence is explicit `config`, then
-`REACH_PROVIDER` / `REACH_MODEL` / `REACH_REASONING_EFFORT`, then `models.json`,
-then Agent defaults. A selected role or decision-purpose row overrides those
-base values. Store credentials outside this JSON; model names below are placeholders.
+Direct operations never use a model. `perform` uses Amplifier Agent over those
+same operations; `decide` independently returns a predicate, choice or score.
+Configure provider credentials on the caller. Put model defaults in its private
+`models.json`, or pass `config` explicitly:
 
 ```json
 {
   "provider": "openai",
-  "model": "YOUR_TASK_MODEL",
-  "images": false,
-  "roles": {
-    "visual": {"model": "YOUR_VISION_MODEL", "images": true}
-  },
+  "model": "YOUR_VISUAL_MODEL",
+  "roles": {"visual": {"model": "YOUR_VISUAL_MODEL"}},
   "decisions": {
-    "readiness": {"model": "YOUR_DECISION_MODEL"}
+    "readiness": {"backend": "openai-decisions", "model": "YOUR_DECISION_MODEL"}
   }
 }
 ```
 
-Python `perform(..., role="visual")` selects that role for the task; it does not
-automatically switch roles between planning, writing and verification. Python
-`decide(..., purpose="readiness")` selects that decision row. The CLI uses
-`roles.planning` and `decisions.default`, falling back to base settings when those
-rows are absent. A row can also override `provider` or `reasoning_effort`.
-`images: true` sends observations as image parts during `perform`; the selected
-provider/model must support them. `decide` receives the supplied JSON input and
-does not capture or attach screenshots itself.
-
-Explicit fallback models belong in the selected role or decision row as
-`"fallbacks": [{"provider": "...", "model": "..."}]`. A task only tries a fallback
-before any device call was dispatched. Ordinary explicit model selections are
-not silently substituted.
-
-For a linked helper and configured models, this is a complete Python script:
+Explicit configuration overrides environment defaults, then `models.json`, then
+Agent defaults. A selected role/purpose row overrides base values. The CLI uses
+`roles.planning` and `decisions.default`. Screenshots are actual image parts by
+default; the provider/model must support them. Set `images: false` only for an
+intentionally text-only task. Provider action adapters preserve versioned action
+semantics and return ordered partial results for external model callers too.
 
 ```python
 import asyncio
-import json
-from reach import Reach
+from amplifier_reach import AmplifierReach
 
 async def main():
-    r = Reach(device="laptop")
-    target = r.call("browser.open", {
-        "url": "https://example.com", "headless": True,
-    })["result"]["target"]
+    computer = AmplifierReach(device="laptop")
+    page = computer.call("browser.open", {"url": "https://example.com"})["result"]["target"]
     try:
-        task = await r.perform(
-            "Read the page and report its title", target,
-            limits={"max_seconds": 120, "max_actions": 10},
-        )
-        print(json.dumps(task))
-        page = r.call("browser.observe", {"target": target, "screenshot": False})
-        decision = await r.decide(
-            {"kind": "predicate", "question": "Does this title identify an example page?",
-             "input": {"title": page["title"]}},
-            purpose="readiness", limits={"max_seconds": 30},
-        )
-        print(json.dumps(decision))
+        result = await computer.perform("Read the page title and verify it", page,
+                                        role="visual", task_id="example-title")
+        print(result)
+        answer = await computer.decide({
+            "kind": "choice", "question": "Which action saves?",
+            "choices": {"save": "Save changes", "cancel": "Discard changes"}})
+        print(answer)
     finally:
-        r.call("browser.close", {"target": target})
+        computer.call("browser.close", {"target": page})
 
 asyncio.run(main())
 ```
 
-`decide` can also run independently on supplied data without pairing or starting
-a helper. Supported kinds are `predicate`, `choice` (with a name-to-description
-`choices` object), and `score` (with finite `minimum` and `maximum`).
+There is no default total time, action or decision cap. Callers may explicitly
+supply `limits={"max_seconds": ..., "max_actions": ..., "max_decisions": ...}`.
+Durable `task_id` resumes Agent session continuity; supported provider compaction
+retains tool and thinking blocks. It does not authorize replay of uncertain work.
 
-Python `limits` is a separate argument, not a key inside `config`. Defaults are
-120 seconds, 30 device calls and 4 nested decisions; keys are `max_seconds`,
-`max_actions` and `max_decisions`. Observations and idle waits count as device
-calls. CLI calls use these defaults; there are no CLI role, purpose or limit
-flags in this release.
-
-`perform` returns a report, action receipts, available usage and completion status.
-The status reflects evidence gathered by the agent; verify task-specific outcomes
-when stronger proof is needed. `decide` returns a typed predicate, choice or score.
-Callers can reuse a decision while its input assumptions remain valid. Incomplete
-CLI tasks exit nonzero and preserve their structured result.
-In Python, check `task["status"] == "completed"` or
-`decision["status"] == "answered"`; a returned report can describe partial,
-uncertain, failed or inconclusive work. Preserve that report before deciding
-whether to continue. Missing usage is unknown cost, not zero.
+The native fast-decision backend is explicitly selected; unsupported combinations
+fail with a remedy. Decisions do not mutate devices. Cache reuse requires matching
+input/evidence and is invalidated by mutations. Fresh calls, reuse and unknown
+costs are reported separately. Inspect `status`: an incomplete result retains
+partial evidence and CLI exits nonzero. A report is not stronger than its observed
+application evidence.

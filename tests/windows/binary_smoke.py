@@ -1,6 +1,6 @@
 """Exercise an actual Windows download with private state and an owned Edge window.
 
-Run with an installed Reach Python environment. The executable under test supplies
+Run with an installed Amplifier Reach Python environment. The executable under test supplies
 the server/backend; this script is only the HTTP client and fixture launcher.
 """
 
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -19,10 +20,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.request import urlopen
 
-from reach.browser import installed_edge
-from reach.errors import ReachError
-from reach.transport import request
-from reach_windows.build_helpers import compile_helper
+from amplifier_reach.browser import installed_edge
+from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.transport import request
+from amplifier_reach_windows.build_helpers import compile_helper
 
 
 def wait_for(fn, description, timeout=20):
@@ -43,6 +44,12 @@ def main():
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--evidence-dir", required=True, type=Path)
     parser.add_argument("--expected-architecture", choices=["arm64", "x86_64"])
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=7331,
+        help="Owned local listener; TLS uses port+1. Default also tests no-argument launch.",
+    )
     parser.add_argument("--wsl-host", help="Also call the native helper over this address from installed WSL")
     parser.add_argument(
         "--remote-hold-seconds", type=float, default=0, help="Bounded window for a second caller's acceptance"
@@ -109,7 +116,10 @@ def main():
         # Keep native dependency diagnostics visible without mixing them into
         # the helper's JSON startup protocol.
         with (root / f"server-{number}.stderr.log").open("w", encoding="utf-8") as diagnostics:
-            process = subprocess.Popen([str(args.binary)], env=env, stdout=log, stderr=diagnostics)
+            command = [str(args.binary)]
+            if args.port != 7331:
+                command += ["serve", "--open", "--remote", "--port", str(args.port)]
+            process = subprocess.Popen(command, env=env, stdout=log, stderr=diagnostics)
         wait_for(lambda: (state_dir / "local-connection.json").exists(), "local connection")
         local = json.loads((state_dir / "local-connection.json").read_text())
         wait_for(lambda: request(local["url"], "/health"), "binary health")
@@ -153,16 +163,18 @@ def main():
             assert report["pe_architecture"] == args.expected_architecture
             assert report["system"]["build"]["architecture"] == args.expected_architecture
         with urlopen(local["url"] + "/", timeout=5) as response:
-            assert b"Reach" in response.read()
+            assert b"Amplifier Reach" in response.read()
         wait_for(lambda: edge_pid_path.exists(), "no-argument browser launch")
         dashboard = wait_for(
-            lambda: next((t for t in call("desktop.targets") if "Reach · This device" in t["title"]), None),
+            lambda: next(
+                (t for t in call("desktop.targets") if "Amplifier Reach · This device" in t["title"]), None
+            ),
             "visible dashboard window",
         )
         report["dashboard_target"] = dashboard
-        passed("no-argument executable starts dashboard and opens dedicated Edge guest")
+        passed("executable starts dashboard and opens dedicated Edge guest", no_arguments=args.port == 7331)
         connection = call("system.connection")
-        remote_url = "https://127.0.0.1:7332"
+        remote_url = f"https://127.0.0.1:{args.port + 1}"
         remote = request(
             remote_url,
             "/pair",
@@ -184,7 +196,7 @@ def main():
         opened = call(
             "browser.open",
             {
-                "url": "data:text/html,<title>Reach packaged browser fixture</title><h1>Packaged browser works</h1>",
+                "url": "data:text/html,<title>Amplifier Reach packaged browser fixture</title><h1>Packaged browser works</h1>",
                 "headless": True,
             },
         )["result"]["target"]
@@ -217,7 +229,7 @@ def main():
             remote_config.write_text(
                 json.dumps(
                     {
-                        "url": "https://" + args.wsl_host + ":7332/call",
+                        "url": "https://" + args.wsl_host + f":{args.port + 1}/call",
                         "token": remote["token"],
                         "target": target,
                         "certificate": (state_dir / "certificate.pem").read_text(),
@@ -258,7 +270,7 @@ def main():
         try:
             set_value("must yield", wait_seconds=0)
             raise AssertionError("Recent activity did not yield")
-        except ReachError as error:
+        except AmplifierReachError as error:
             assert error.code == "yielded", error
         # Waiting for idle cannot make a previously chosen action safe to replay.
         # The application may have changed while the person was using it.
@@ -290,34 +302,79 @@ def main():
         passed(
             "activity waits for idle without input; fresh observation supports a new action without approval"
         )
-        stopped = call("control.stop", {"scope": target["id"]})
-        time.sleep(2.1)
+        # Interrupt actual input, not just an idle helper. The independent fixture
+        # readback proves this sequence began before Stop and did not finish.
+        set_value("")
+        call(
+            "desktop.action",
+            {"target": target, "action": "ui.focus", "params": {"selector": {"automation_id": "ReachValue"}}},
+        )
+        old_work = call("desktop.observe", {"target": target})["work"]
+        interrupted_text = "Amplifier Reach interrupted " + "x" * 4000
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            active = pool.submit(
+                call,
+                "desktop.action",
+                {
+                    "target": target,
+                    "action": "type",
+                    "params": {"text": interrupted_text},
+                    "work": old_work,
+                },
+            )
+            wait_for(
+                lambda: text().startswith("Amplifier Reach interrupted "), "input began before interruption"
+            )
+            interrupted = call("control.stop", {"scope": target["id"]})
+            assert interrupted["reason"] == "human_requested"
+            try:
+                active.result(timeout=10)
+                raise AssertionError("Interrupted input incorrectly reported success")
+            except AmplifierReachError as error:
+                assert error.code == "human_requested", error
+                report["interrupted_input"] = error.as_dict()
+        partial_text = text()
+        assert partial_text and partial_text != interrupted_text
+        assert not call("control.status", {"scope": target["id"]})["stopped"]
         try:
-            set_value("must remain stopped")
-            raise AssertionError("Stop cleared on idle")
-        except ReachError as error:
-            assert error.code == "stopped", error
+            set_value("late input must not run", work=old_work)
+            raise AssertionError("Interrupted work was admitted again")
+        except AmplifierReachError as error:
+            assert error.code == "human_requested", error
+        observed = call("desktop.observe", {"target": target})
+        fresh = call(
+            "control.wait_ready",
+            {"target": target, "route": "desktop", "work": observed["work"], "wait_seconds": 5},
+        )
+        set_value("new observed work", work=fresh["work"])
+        wait_for(lambda: text() == "new observed work", "fresh input without Resume")
+        before_restart = call("desktop.observe", {"target": target})["work"]
         stop_helper()
         log.close()
         setup_before = setup_dialog_snapshot()
         launch(2)
         report["firewall_restart"] = dismiss_reach_firewall_prompt(root / "firewall-setup-2", setup_before)
         state = call("control.status", {"scope": target["id"]})
-        assert state["stopped"] and state["generation"] == stopped["generation"]
+        assert not state["stopped"]
+        assert state["generation"] == interrupted["generation"]
         try:
-            set_value("must remain stopped after restart")
-            raise AssertionError("Stop cleared on restart")
-        except ReachError as error:
-            assert error.code == "stopped", error
-        call("control.resume", {"scope": target["id"], "generation": state["generation"]})
-        set_value("explicit scoped resume")
-        wait_for(lambda: text() == "explicit scoped resume", "scoped resume value readback")
-        passed("Stop survives idle and process restart; scoped Resume restores control")
+            set_value("pre-restart input must not run", work=before_restart)
+            raise AssertionError("Earlier helper incarnation admitted old work")
+        except AmplifierReachError as error:
+            assert error.code == "human_requested", error
+        restarted = call("desktop.observe", {"target": target})
+        set_value("fresh work after restart", work=restarted["work"])
+        wait_for(lambda: text() == "fresh work after restart", "new incarnation accepts fresh work")
+        passed(
+            "Stop cancels current input and late work; fresh observation proceeds without Resume, including after restart",
+            partial_characters=len(partial_text),
+            requested_characters=len(interrupted_text),
+        )
         # Verify real OS keyboard zoom through the installed helper, independently
         # of Playwright's page keyboard API or a screenshot scale change.
         zoom_html = root / "binary-zoom.html"
         zoom_html.write_text(
-            "<!doctype html><h1>Reach binary native keyboard zoom</h1><p id='r'></p>"
+            "<!doctype html><h1>Amplifier Reach binary native keyboard zoom</h1><p id='r'></p>"
             "<script>function show(){document.title='ReachBinaryZoom dpr='+devicePixelRatio.toFixed(3)"
             "+' width='+innerWidth;document.getElementById('r').textContent=document.title;}"
             "setInterval(show,100);show();</script>",
