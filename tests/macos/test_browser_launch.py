@@ -55,7 +55,7 @@ async def test_owned_browser_args_preserve_actual_driver_defaults(tmp_path, monk
                 str(tmp_path / "baseline"), executable_path=str(executable), headless=False, timeout=5000
             )
         baseline = json.loads(captured.read_text())
-        expected_features = disabled_features(baseline) | {"MacAppCodeSignClone"}
+        expected_features = disabled_features(baseline) | {"MacAppCodeSignClone", "kMacAppCodeSignClone"}
         for platform in ("darwin", "linux", "win32"):
             captured.unlink()
             # Replace only Reach's sys reference, not the real driver platform.

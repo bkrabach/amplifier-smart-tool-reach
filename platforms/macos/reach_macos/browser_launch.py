@@ -32,4 +32,10 @@ def owned_browser_launch_args() -> list[str]:
     can trigger macOS App Management protection when launched from Reach.
     Keep Playwright's other launch defaults, including its Edge updater switches.
     """
-    return ["--disable-features=" + ",".join((*_PLAYWRIGHT_DISABLED_FEATURES, "MacAppCodeSignClone"))]
+    # Some deployed Edge builds use the k-prefixed feature name;
+    # current Chromium derives the unprefixed name. Unknown names are ignored.
+    # Disabling both covers those builds without changing browser/OS permissions.
+    return [
+        "--disable-features="
+        + ",".join((*_PLAYWRIGHT_DISABLED_FEATURES, "MacAppCodeSignClone", "kMacAppCodeSignClone"))
+    ]
