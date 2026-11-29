@@ -118,13 +118,41 @@ def main():
         baseline = None
 
         def read_ratio(view):
+            if "accessibility" not in view:
+                raise RuntimeError(
+                    "Selected Edge window Accessibility is unavailable: "
+                    + str(view.get("accessibility_error", "no reason supplied"))
+                )
             match = re.search(r"Reach CI Native Zoom ratio=([0-9.]+)", view["accessibility"].get("title", ""))
             if not match:
                 raise RuntimeError("Selected Edge window is no longer the owned zoom fixture")
             return float(match[1])
 
-        def ratio():
-            return read_ratio(engine.call("desktop.observe", {"target": target, "screenshot": False}))
+        def ratio(*, deadline=None, context="observation"):
+            while True:
+                view = engine.call("desktop.observe", {"target": target, "screenshot": False})
+                if "accessibility" in view:
+                    return read_ratio(view)
+                report.setdefault("unavailable_readbacks", []).append(
+                    {
+                        "context": context,
+                        **{
+                            name: view.get(name)
+                            for name in ("target", "observed_at", "geometry", "accessibility_error")
+                        },
+                    }
+                )
+                # Edge can briefly stop exposing its AX window after a chord.
+                # Repeat only reads of the same target within the existing
+                # effect deadline; never replay input or substitute a window.
+                if (
+                    deadline is None
+                    or time.monotonic() >= deadline
+                    or view.get("accessibility_error")
+                    != "Cannot uniquely bind this native window to Accessibility; window input was not sent"
+                ):
+                    return read_ratio(view)
+                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
 
         def key(value):
             before = ratio()
@@ -158,7 +186,7 @@ def main():
             assert result["delivery"] == "native-hid"
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
-                observed = ratio()
+                observed = ratio(deadline=deadline, context="after " + value)
                 if value == "cmd+=" and observed > before:
                     break
                 if value == "cmd+0" and (baseline is None or abs(observed - baseline) < 0.01):
