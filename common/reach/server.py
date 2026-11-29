@@ -3,6 +3,7 @@
 import json
 import socket
 import ssl
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -143,9 +144,13 @@ def serve(host="127.0.0.1", port=7331, state_dir=None, tls=False, open_browser=F
         flush=True,
     )
     if open_browser:
-        from reach.browser import open_dashboard_browser
+        from reach.dashboard import open_dashboard
 
-        open_dashboard_browser(f"{scheme}://127.0.0.1:{server.server_port}/#token={local['token']}")
+        try:
+            open_dashboard(local)
+        except ReachError as error:
+            # A browser launch failure must not take down the usable helper.
+            print(json.dumps({"dashboard_error": error.as_dict()}), file=sys.stderr)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

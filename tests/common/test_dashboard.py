@@ -281,7 +281,7 @@ async def test_mac_permission_card_updates_after_grant_without_check_again(tmp_p
             ui = await browser.new_page()
             await ui.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
             await ui.locator("#permissions").wait_for(state="visible")
-            assert "Accessibility" in await ui.locator("#permissionMessage").inner_text()
+            assert "Accessibility" in await ui.locator("#permissionList").inner_text()
             initial_reads = native.capability_reads
             # Represent the person completing the OS grant, without another dashboard click.
             native.granted = True

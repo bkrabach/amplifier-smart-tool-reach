@@ -12,6 +12,9 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
     var requestedPermission: String?
     var setupLog: FileHandle?
     var lastPermissionState = ""
+    var runnerURL: URL?
+    var stateArguments: [String] = []
+    var dashboardOpener: Process?
     let port = 7331
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -45,6 +48,8 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
             if let index = launchArguments.firstIndex(of:"--state-dir"), index+1 < launchArguments.count {
                 arguments += ["--state-dir",launchArguments[index+1]]
             }
+            runnerURL = runner
+            stateArguments = arguments
             arguments += ["serve","--host","127.0.0.1","--port",String(port),"--open","--remote"]
             process.arguments = arguments
             var environment = ProcessInfo.processInfo.environment
@@ -66,7 +71,24 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
         } catch { showError(error.localizedDescription) }
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows:Bool)->Bool { openReach();return true }
-    @objc func openReach() { NSWorkspace.shared.open(URL(string:"http://127.0.0.1:\(port)")!) }
+    @objc func openReach() {
+        guard let runner = runnerURL, dashboardOpener?.isRunning != true else { return }
+        let process = Process()
+        process.executableURL = runner
+        process.arguments = stateArguments + ["open"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = setupLog ?? FileHandle.nullDevice
+        process.terminationHandler = { [weak self] child in
+            DispatchQueue.main.async {
+                self?.dashboardOpener = nil
+                if child.terminationStatus != 0 {
+                    self?.showError("Try Open Reach again; if it keeps failing, quit and reopen Reach.",title:"Reach couldn't open")
+                }
+            }
+        }
+        do { try process.run();dashboardOpener = process }
+        catch { showError("Quit and reopen Reach to try again.",title:"Reach couldn't open") }
+    }
     func nextMissingPermission() -> String? {
         let accessibility = AXIsProcessTrusted()
         let screen = CGPreflightScreenCaptureAccess()
@@ -144,8 +166,8 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
         accessTimer?.invalidate()
         if server?.isRunning == true { server?.terminate() }
     }
-    func showError(_ message:String) {
-        let alert=NSAlert();alert.messageText="Reach couldn't start";alert.informativeText=message
+    func showError(_ message:String,title:String="Reach couldn't start") {
+        let alert=NSAlert();alert.messageText=title;alert.informativeText=message
         alert.addButton(withTitle:"OK");alert.runModal()
     }
 }

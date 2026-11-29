@@ -26,7 +26,7 @@ def main(argv=None):
     parser.add_argument("--state-dir")
     parser.add_argument("--device", default=os.getenv("REACH_DEVICE", "default"))
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ["manifest", "methods", "mcp"]:
+    for name in ["manifest", "methods", "mcp", "open"]:
         sub.add_parser(name, help=CAPABILITIES[name].split(".")[0])
     server = sub.add_parser("serve")
     server.add_argument("--host", default="127.0.0.1")
@@ -71,6 +71,10 @@ def main(argv=None):
 
             serve(args.host, args.port, args.state_dir, args.tls, args.open, args.remote)
             return 0
+        elif args.command == "open":
+            from reach.dashboard import open_local_dashboard
+
+            result = open_local_dashboard(args.state_dir)
         elif args.command == "pair":
             client = Reach.pair(
                 args.url,
