@@ -141,3 +141,11 @@ jobs:
           for path in pathlib.Path(tempfile.gettempdir()).glob('pytest-*/*/**/session.log'):
               print(str(path), path.read_text(errors='replace')[-4000:])
           PY
+      - name: Owned Linux pointer failure evidence
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pointer-failure-${{ matrix.platform }}
+          path: /tmp/pytest-*/**/owned-pointer-*
+          if-no-files-found: ignore
+          retention-days: 3
