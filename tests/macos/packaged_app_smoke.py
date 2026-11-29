@@ -1,7 +1,7 @@
 """Launch the installed .app through LaunchServices and test its actual server.
 
 Requires a built dedicated NativeFixture app. The state and receipt paths must
-be outside the checkout. Does not use the user's documents or existing Reach data.
+be outside the checkout. Does not use the user's documents or existing Amplifier Reach data.
 """
 
 import argparse
@@ -21,7 +21,7 @@ def walk(node):
 
 def run(args):
     app = args.app.resolve()
-    runner = app / "Contents/Resources/runner/reach"
+    runner = app / "Contents/Resources/runner/amplifier-reach"
     report = {
         "started": time.time(),
         "route": "LaunchServices app -> bundled server -> native helper",
@@ -73,12 +73,12 @@ def run(args):
             try:
                 with urllib.request.urlopen("http://127.0.0.1:7331/health", timeout=1) as response:
                     health = json.load(response)
-                if health["name"] == "Reach":
+                if health["name"] == "Amplifier Reach":
                     break
             except (OSError, ValueError):
                 pass
             if time.monotonic() > deadline:
-                raise RuntimeError("Installed Reach app did not start its local server")
+                raise RuntimeError("Installed Amplifier Reach app did not start its local server")
             time.sleep(0.2)
         record("app_launch_and_health", health)
         if args.expected_revision:
@@ -98,24 +98,24 @@ def run(args):
             targets = [
                 t
                 for t in call("desktop.targets")
-                if t["pid"] == fixture.pid and t["title"].startswith("Reach Native Test")
+                if t["pid"] == fixture.pid and t["title"].startswith("Amplifier Reach Native Test")
             ]
             if len(targets) == 2:
                 break
             if time.monotonic() > deadline:
                 raise RuntimeError("Dedicated fixture windows did not appear")
             time.sleep(0.2)
-        target = next(t for t in targets if t["title"] == "Reach Native Test A")
+        target = next(t for t in targets if t["title"] == "Amplifier Reach Native Test A")
         field = node(target, identifier="reach-entry-A")
         receipt = call(
             "desktop.action",
             {
                 "target": target,
                 "action": "set_value",
-                "params": {"ref": field["ref"], "text": "Reach installed app"},
+                "params": {"ref": field["ref"], "text": "Amplifier Reach installed app"},
             },
         )
-        assert node(target, identifier="reach-entry-A")["value"] == "Reach installed app"
+        assert node(target, identifier="reach-entry-A")["value"] == "Amplifier Reach installed app"
         record(
             "installed_semantic_action_and_receipt",
             {"request_id": receipt["request_id"], "delivery": receipt["result"]["delivery"]},
@@ -158,7 +158,7 @@ def run(args):
             except subprocess.TimeoutExpired:
                 fixture.kill()
         # Only stop the launcher whose executable is in the app tested here.
-        executable = str(app / "Contents/MacOS/Reach")
+        executable = str(app / "Contents/MacOS/Amplifier Reach")
         rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,command="], text=True)
         for row in rows.splitlines():
             values = row.strip().split(None, 1)

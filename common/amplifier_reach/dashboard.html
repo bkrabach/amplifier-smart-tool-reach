@@ -1,0 +1,1233 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Amplifier Reach · This device</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --page: #f5f5ef;
+        --card: #fff;
+        --ink: #243a30;
+        --muted: #637268;
+        --line: #dce2d9;
+        --accent: #254d3c;
+        --soft: #edf2e9;
+        --danger: #923b38;
+        --danger-soft: #fff2f0;
+        font:
+          15px/1.5 system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+        background: var(--page);
+        color: var(--ink);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0 auto;
+        max-width: 1040px;
+        padding: 32px 28px 64px;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+      button,
+      a,
+      input,
+      select,
+      summary {
+        outline-offset: 4px;
+      }
+      button:focus-visible,
+      a:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      summary:focus-visible {
+        outline: 3px solid #8ab990;
+      }
+      button {
+        cursor: pointer;
+        border: 1px solid var(--line);
+        background: var(--card);
+        color: var(--ink);
+        border-radius: 8px;
+        padding: 9px 15px;
+        font-weight: 550;
+      }
+      button:hover {
+        background: var(--soft);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      button.stop {
+        border-color: var(--danger);
+        color: var(--danger);
+      }
+      input,
+      select {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 10px 12px;
+        background: var(--card);
+        color: var(--ink);
+        min-width: 0;
+      }
+      a {
+        color: var(--accent);
+        text-underline-offset: 3px;
+      }
+      p {
+        margin: 8px 0;
+        color: var(--muted);
+      }
+      h1,
+      h2,
+      h3 {
+        margin: 0;
+        line-height: 1.3;
+      }
+      h1 {
+        font-size: 30px;
+        letter-spacing: -1.5px;
+      }
+      h2 {
+        font-size: 20px;
+        letter-spacing: -0.4px;
+      }
+      h3 {
+        font-size: 16px;
+      }
+      header,
+      .row,
+      .section-head,
+      .control-bar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      header {
+        justify-content: space-between;
+        margin-bottom: 24px;
+      }
+      .brand {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+      }
+      .brand-mark {
+        display: grid;
+        place-items: center;
+        background: var(--accent);
+        color: white;
+        width: 42px;
+        height: 42px;
+        border-radius: 12px;
+        font-size: 27px;
+      }
+      .device-line {
+        font-size: 13px;
+        margin: 2px 0 0;
+      }
+      .row {
+        flex-wrap: wrap;
+      }
+      .quiet {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .hidden,
+      [hidden],
+      #screen.hidden {
+        display: none !important;
+      }
+      nav {
+        display: flex;
+        gap: 6px;
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 18px;
+      }
+      nav button {
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        padding: 12px 18px;
+        color: var(--muted);
+        border-bottom: 3px solid transparent;
+      }
+      nav button[aria-current="page"] {
+        border-color: var(--accent);
+        color: var(--ink);
+      }
+      .control-bar {
+        justify-content: space-between;
+        background: var(--soft);
+        border: 1px solid var(--line);
+        padding: 13px 17px;
+        border-radius: 10px;
+        margin-bottom: 12px;
+      }
+      .control-bar.stopped {
+        background: var(--danger-soft);
+      }
+      #control {
+        font-weight: 600;
+      }
+      .control-caption {
+        font-size: 12px;
+        margin: 1px 0 0;
+      }
+      #status {
+        min-height: 24px;
+        margin: 10px 2px 18px;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+      #status.error {
+        color: var(--danger);
+      }
+      section.card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 24px;
+        margin-bottom: 18px;
+      }
+      .section-head {
+        justify-content: space-between;
+        margin-bottom: 16px;
+      }
+      .section-head h2 {
+        flex: 1;
+      }
+      .field-label {
+        display: block;
+        font-weight: 550;
+        font-size: 13px;
+        margin: 14px 0 7px;
+      }
+      .row input,
+      .row select {
+        flex: 1;
+        min-width: 160px;
+      }
+      #login {
+        max-width: 500px;
+        margin: 60px auto;
+      }
+      #login h2 {
+        font-size: 26px;
+      }
+      #login form {
+        margin-top: 22px;
+      }
+      #code {
+        letter-spacing: 0.2em;
+        font-size: 22px;
+        width: 100%;
+      }
+      .empty {
+        padding: 35px 16px;
+        text-align: center;
+        border: 1px dashed var(--line);
+        border-radius: 10px;
+        background: var(--page);
+      }
+      .empty p {
+        max-width: 390px;
+        margin: 8px auto;
+      }
+      #viewer {
+        margin-top: 18px;
+        border-top: 1px solid var(--line);
+        padding-top: 18px;
+      }
+      #viewTitle {
+        overflow-wrap: anywhere;
+        min-width: 0;
+        flex: 1;
+      }
+      .section-head button {
+        flex-shrink: 0;
+        white-space: nowrap;
+      }
+      #screen {
+        display: block;
+        max-width: 100%;
+        max-height: 65vh;
+        margin: 16px auto;
+        background: #101820;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        outline-color: #8ab990;
+      }
+      .viewer-hint {
+        margin-bottom: 12px;
+      }
+      #windowStopped {
+        border-left: 3px solid var(--danger);
+        padding: 12px 16px;
+        margin: 12px 0;
+        background: var(--danger-soft);
+      }
+      .browser-form {
+        margin-top: 18px;
+      }
+      details {
+        margin-top: 18px;
+      }
+      summary {
+        cursor: pointer;
+        color: var(--muted);
+        font-weight: 550;
+      }
+      details p {
+        font-size: 13px;
+      }
+      .setup-banner {
+        background: var(--soft) !important;
+      }
+      .permission-list {
+        margin: 12px 0;
+        padding-left: 20px;
+        color: var(--muted);
+      }
+      .settings-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 18px;
+      }
+      .settings-grid .card {
+        margin: 0;
+      }
+      .wide {
+        grid-column: 1/-1;
+      }
+      .connection {
+        padding: 18px;
+        background: var(--soft);
+        border-radius: 10px;
+        margin-top: 16px;
+      }
+      .pair-code {
+        font:
+          600 32px ui-monospace,
+          SFMono-Regular,
+          Consolas,
+          monospace;
+        letter-spacing: 0.15em;
+        color: var(--ink);
+        margin: 6px 0;
+      }
+      code {
+        font:
+          12px/1.6 ui-monospace,
+          SFMono-Regular,
+          Consolas,
+          monospace;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+      .link-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+        border-bottom: 1px solid var(--line);
+        padding: 12px 0;
+      }
+      .link-row:last-child {
+        border: 0;
+      }
+      .link-row span {
+        overflow-wrap: anywhere;
+      }
+      footer {
+        display: flex;
+        justify-content: space-between;
+        gap: 16px;
+        margin-top: 28px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --page: #14221d;
+          --card: #1c2e26;
+          --ink: #edf3eb;
+          --muted: #aabbb0;
+          --line: #395044;
+          --accent: #abd6b6;
+          --soft: #253c30;
+          --danger: #f0a8a1;
+          --danger-soft: #3c2927;
+        }
+        button.primary,
+        .brand-mark {
+          color: #14281d;
+        }
+        #screen {
+          background: #101820;
+        }
+      }
+      @media (max-width: 620px) {
+        body {
+          padding: 20px 16px 40px;
+        }
+        header {
+          gap: 12px;
+        }
+        h1 {
+          font-size: 26px;
+        }
+        .brand-mark {
+          width: 36px;
+          height: 36px;
+          font-size: 23px;
+        }
+        .card,
+        section.card {
+          padding: 18px;
+        }
+        .settings-grid {
+          grid-template-columns: 1fr;
+        }
+        .control-bar {
+          align-items: flex-start;
+        }
+        .control-caption {
+          max-width: 210px;
+        }
+        #login {
+          margin: 30px auto;
+        }
+        .browser-form button {
+          width: 100%;
+        }
+        .section-head {
+          gap: 8px;
+        }
+        .section-head h2 {
+          font-size: 18px;
+        }
+        .row input,
+        .row select {
+          min-width: 120px;
+        }
+        #viewTitle {
+          font-size: 15px;
+        }
+        .pair-code {
+          font-size: 28px;
+        }
+        footer {
+          flex-wrap: wrap;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">↗</span>
+        <div>
+          <h1>Amplifier Reach</h1>
+          <p id="device" class="device-line">Connect to your device</p>
+        </div>
+      </div>
+      <button
+        id="stop"
+        class="stop hidden"
+        title="Interrupt current automation"
+      >
+        Interrupt
+      </button>
+    </header>
+    <section id="login" class="card">
+      <h2>Connect to Amplifier Reach</h2>
+      <p>Enter the code from Amplifier Reach on the device you want to use.</p>
+      <form id="pairForm">
+        <label class="field-label" for="code">Pairing code</label
+        ><input
+          id="code"
+          placeholder="1234 5678"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          maxlength="11"
+          required
+        /><button class="primary" style="margin-top: 16px">Connect</button>
+      </form>
+    </section>
+    <main id="main" class="hidden">
+      <nav aria-label="Amplifier Reach">
+        <button id="workTab" aria-current="page" aria-controls="work">
+          Workspace</button
+        ><button id="settingsTab" aria-controls="settings">Settings</button>
+      </nav>
+      <div id="controlBar" class="control-bar">
+        <div>
+          <div id="control">Connecting…</div>
+          <p class="control-caption">Your input takes priority.</p>
+        </div>
+      </div>
+      <section id="permissions" class="card setup-banner hidden">
+        <h2>Finish setting up your Mac</h2>
+        <p id="permissionMessage">
+          Allow Amplifier Reach to see and control windows. We’ll open the right settings
+          for you.
+        </p>
+        <ul id="permissionList" class="permission-list"></ul>
+        <button id="grant" class="primary">Continue Mac setup</button>
+        <p class="quiet">
+          This updates automatically after you allow access. You can use a
+          separate browser in the meantime.
+        </p>
+      </section>
+    </main>
+    <div id="status" role="status" aria-live="polite">Connecting…</div>
+    <div id="content" class="hidden">
+      <div id="work">
+        <section class="card">
+          <div class="section-head">
+            <h2>Windows &amp; browsers</h2>
+            <button id="refresh">Refresh</button>
+          </div>
+          <div id="empty" class="empty hidden">
+            <h3>Nothing to view yet</h3>
+            <p>
+              Open a browser below, or open an app on this device and refresh.
+            </p>
+          </div>
+          <div id="targetPicker" class="row">
+            <select id="targets" aria-label="Window or browser"></select
+            ><button id="view" class="primary">View</button>
+          </div>
+          <p id="targetNotice" class="quiet hidden"></p>
+          <div id="viewer" class="hidden">
+            <div class="section-head">
+              <h3 id="viewTitle">Selected window</h3>
+              <button
+                id="detach"
+                title="Close this view and leave the work running"
+              >
+                Close view
+              </button>
+            </div>
+            <img
+              id="screen"
+              class="hidden"
+              tabindex="0"
+              alt="Live view of the selected window or browser"
+            />
+            <p class="quiet viewer-hint">
+              Click the view to interact, then type or use keyboard shortcuts.
+              Closing the view leaves work running.
+            </p>
+            <div class="row">
+              <input
+                id="text"
+                placeholder="Text to send"
+                aria-label="Text to enter"
+              /><button id="type">Send text</button>
+            </div>
+          </div>
+        </section>
+        <section class="card">
+          <h2>Use your existing Edge profiles</h2>
+          <p>Keep your signed-in tabs, bookmarks and history. Connect each profile you want agents to use.</p>
+          <button id="connectProfile" class="primary">Connect an Edge profile</button>
+          <div id="profileSetup" class="hidden">
+            <p>Amplifier Reach prepared the extension. In the Edge profile you want to connect, open Extensions, turn on Developer mode, then choose Load unpacked and select this folder. An agent with full computer access can do these steps for you.</p>
+            <code id="extensionFolder"></code>
+            <p id="profileState" role="status">Waiting for the profile to connect…</p>
+          </div>
+        </section>
+        <section class="card">
+          <h2>Start a separate browser</h2>
+          <p>A browser for agent work, with its own profile.</p>
+          <form id="browserForm" class="row browser-form">
+            <input
+              id="url"
+              placeholder="Website address (optional)"
+              aria-label="Website address"
+            /><button id="browser" class="primary">Open browser</button>
+          </form>
+          <details id="desktopOption" class="hidden">
+            <summary>Need a full Linux desktop?</summary>
+            <p>
+              A separate screen for desktop apps. It shares this device’s files
+              and network.
+            </p>
+            <button id="desktop" type="button">Create private desktop</button>
+          </details>
+        </section>
+      </div>
+      <div id="settings" class="hidden">
+        <div class="settings-grid">
+          <section class="card wide">
+            <h2>Connect an agent or device</h2>
+            <p>
+              Create a one-use code, then share the connection details with the
+              agent or device you want to connect.
+            </p>
+            <label class="field-label" for="accessMode">Access for this connection</label>
+            <select id="accessMode">
+              <option value="browser-only">Browser only</option>
+              <option value="full-computer">Full computer use</option>
+            </select>
+            <p class="quiet">Browser only works in connected profiles. Full computer use also includes apps, files and programs.</p>
+            <button id="newCode" class="primary">Get pairing code</button>
+            <div id="pairing" class="connection hidden">
+              <p class="quiet">Pairing code</p>
+              <p id="pairCode" class="pair-code"></p>
+              <p id="pairExpiry" class="quiet"></p>
+              <button id="copyPairing">Copy connection details</button>
+              <p class="quiet">
+                Keep Amplifier Reach open. Both devices need a working connection, such as
+                the same network or Tailscale.
+              </p>
+              <details>
+                <summary>Command-line setup</summary>
+                <code id="pairCommand"></code>
+              </details>
+            </div>
+          </section>
+          <section class="card">
+            <h2>Connected apps &amp; devices</h2>
+            <p class="quiet">
+              Disconnect an app or device to remove its access.
+            </p>
+            <div id="links"></div>
+          </section>
+          <section class="card">
+            <h2>This device</h2>
+            <p id="deviceDetails"></p>
+            <div id="macAccess" class="hidden">
+              <h3>Mac access</h3>
+              <p id="accessState" class="quiet"></p>
+            </div>
+            <p class="quiet">
+              Your keyboard and mouse take priority. Interrupt cancels current
+              work; agents can try again when you’re idle.
+            </p>
+            <details>
+              <summary>About Amplifier Reach</summary>
+              <p id="version"></p>
+              <a
+                href="https://github.com/bkrabach/amplifier-smart-tool-reach#readme"
+                target="_blank"
+                rel="noreferrer"
+                >Help &amp; documentation ↗</a
+              >
+            </details>
+          </section>
+        </div>
+      </div>
+    </div>
+    <footer>
+      <span>Local and remote browser &amp; desktop control</span
+      ><a
+        href="https://github.com/bkrabach/amplifier-smart-tool-reach"
+        target="_blank"
+        rel="noreferrer"
+        >Amplifier Reach project ↗</a
+      >
+    </footer>
+    <script>
+      let token =
+        new URLSearchParams(location.hash.slice(1)).get("token") ||
+        sessionStorage.getItem("reachToken");
+      if (location.hash) history.replaceState(null, "", location.pathname);
+      let targets = [],
+        selected = null,
+        timer = null,
+        busy = false,
+        geometry = null,
+        platform = null,
+        accessMode = "full-computer",
+        inputQueue = Promise.resolve(),
+        inputGeneration = 0,
+        permissionTimer = null,
+        controlTimer = null,
+        pairTimer = null,
+        pairingDetails = "";
+      const $ = (id) => document.getElementById(id);
+      const show = (id, visible) => $(id).classList.toggle("hidden", !visible);
+      function status(text, error = false) {
+        $("status").textContent = text;
+        $("status").classList.toggle("error", error);
+      }
+      const observedTitles = new Map();
+      function title(t) {
+        const known = observedTitles.get(t.id);
+        if (known && known.url === t.url && known.title) return known.title;
+        if (t.title || t.name) return t.title || t.name;
+        if (t.kind === "browser") {
+          try {
+            const url = new URL(t.url);
+            return url.hostname
+              ? url.hostname + url.pathname.replace(/\/$/, "")
+              : t.url === "about:blank"
+                ? "New browser"
+                : "Browser page";
+          } catch {
+            return "Browser page";
+          }
+        }
+        return "Untitled window";
+      }
+      function closeView() {
+        inputGeneration++;
+        clearInterval(timer);
+        timer = null;
+        selected = null;
+        geometry = null;
+        show("screen", false);
+        show("viewer", false);
+        $("screen").removeAttribute("src");
+      }
+      function disconnected() {
+        token = null;
+        sessionStorage.removeItem("reachToken");
+        closeView();
+        clearInterval(permissionTimer);
+        permissionTimer = null;
+        clearInterval(controlTimer);
+        controlTimer = null;
+        clearInterval(pairTimer);
+        pairTimer = null;
+        show("main", false);
+        show("content", false);
+        show("stop", false);
+        show("login", true);
+        show("pairing", false);
+        pairingDetails = "";
+        $("pairCode").textContent = "";
+        $("pairCommand").textContent = "";
+      }
+      async function post(path, body) {
+        const r = await fetch(path, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: "Bearer " + token } : {}),
+          },
+          body: JSON.stringify(body),
+        });
+        const data = await r.json();
+        if (data.error) {
+          if (data.error.code === "unauthorized") {
+            disconnected();
+            throw Error(
+              "This connection has ended. Enter a new pairing code to reconnect.",
+            );
+          }
+          const e = Error(data.error.message);
+          e.code = data.error.code;
+          throw e;
+        }
+        return data;
+      }
+      async function call(method, params = {}) {
+        return post("/call", {
+          method,
+          params,
+          request_id: crypto.randomUUID(),
+        });
+      }
+      async function run(f) {
+        try {
+          await f();
+        } catch (e) {
+          status(e.message, true);
+        }
+      }
+      async function withButton(button, f) {
+        button.disabled = true;
+        try {
+          await f();
+        } finally {
+          button.disabled = false;
+        }
+      }
+      function tab(name) {
+        const settings = name === "settings";
+        show("settings", settings);
+        show("work", !settings);
+        for (const id of ["workTab", "settingsTab"])
+          $(id).removeAttribute("aria-current");
+        $(settings ? "settingsTab" : "workTab").setAttribute(
+          "aria-current",
+          "page",
+        );
+      }
+      async function permissions() {
+        const c = await call("system.capabilities");
+        const missing = c.native?.permission_setup?.missing || [];
+        const labels = missing.map(
+          (x) =>
+            ({
+              accessibility: "Accessibility — control windows",
+              screen_capture: "Screen Recording — see your screen",
+              input_monitoring:
+                "Input Monitoring — pause when you use your Mac",
+            })[x] || x,
+        );
+        show("permissions", missing.length > 0);
+        $("permissionList").replaceChildren(
+          ...labels.map((text) => {
+            const li = document.createElement("li");
+            li.textContent = text;
+            return li;
+          }),
+        );
+        $("permissionMessage").textContent = missing.length
+          ? "Allow Amplifier Reach to see and control windows. We’ll open each step for you."
+          : "Mac access is ready.";
+        $("accessState").textContent = missing.length
+          ? "Finish the setup steps above."
+          : "Ready to see and control windows.";
+        if (missing.length) {
+          if (!permissionTimer)
+            permissionTimer = setInterval(() => run(permissions), 3000);
+        } else if (permissionTimer) {
+          clearInterval(permissionTimer);
+          permissionTimer = null;
+          status("Mac access is ready.");
+          await refresh();
+        }
+      }
+      async function control() {
+        const device = await call("control.status");
+        const activity = Array.isArray(device.activity) ? (device.activity.find(x => x.state === "cancelling") || device.activity.find(x => x.state === "working") || device.activity[0])?.state || "idle" : device.activity?.state || "idle";
+        $("control").textContent = ({working: "Agent working", waiting: "Waiting while you use this device", cancelling: "Interrupting current work…", idle: "Ready"})[activity] || "Ready";
+        if (!$("profileSetup").classList.contains("hidden")) {
+          try {
+            const profiles = await call("browser.profiles");
+            const list = profiles.profiles || profiles;
+            if (Array.isArray(list) && list.length) $("profileState").textContent = list.length + " Edge profile(s) connected.";
+          } catch (_) { /* The connection may still be starting. */ }
+        }
+      }
+      async function refresh() {
+        const picked = $("targets").value,
+          active = selected?.id;
+        const results = await Promise.allSettled([
+          accessMode === "full-computer" ? call("desktop.targets") : Promise.resolve([]),
+          call("browser.targets"),
+        ]);
+        if (!token) return;
+        targets = results.flatMap((r) =>
+          r.status === "fulfilled" ? r.value : [],
+        );
+        const errors = results.flatMap((r, i) =>
+          r.status === "rejected"
+            ? [
+                (i === 0 ? "Device windows" : "Browsers") +
+                  ": " +
+                  r.reason.message,
+              ]
+            : [],
+        );
+        $("targetNotice").textContent = errors.join(" ");
+        show("targetNotice", errors.length > 0);
+        $("targets").replaceChildren();
+        for (const t of targets) {
+          const o = document.createElement("option");
+          o.value = t.id;
+          o.textContent = title(t);
+          $("targets").append(o);
+        }
+        const missingActive = active && !targets.some((t) => t.id === active);
+        if (missingActive) {
+          closeView();
+          $("targets").selectedIndex = -1;
+          status("That window closed. Choose another window to view.");
+        } else if (targets.some((t) => t.id === (active || picked))) {
+          $("targets").value = active || picked;
+        }
+        show("empty", targets.length === 0);
+        show("targetPicker", targets.length > 0);
+        $("view").disabled = !$("targets").value;
+        await control();
+      }
+      async function links() {
+        if (accessMode !== "full-computer") { $("links").textContent = "This connection has browser-only access."; return; }
+        const items = await call("links.list");
+        $("links").replaceChildren();
+        if (!items.length) {
+          $("links").textContent = "No connected apps or devices.";
+          return;
+        }
+        for (const item of items) {
+          const row = document.createElement("div");
+          row.className = "link-row";
+          const label = document.createElement("span");
+          label.textContent = item.name + " · " + (item.access_mode === "browser-only" ? "Browser only" : "Full computer use");
+          const button = document.createElement("button");
+          button.textContent = "Disconnect";
+          button.setAttribute("aria-label", "Disconnect " + item.name);
+          button.onclick = () =>
+            run(() =>
+              withButton(button, async () => {
+                await call("links.revoke", { link_id: item.id });
+                await links();
+                status(item.name + " disconnected.");
+              }),
+            );
+          row.append(label, button);
+          $("links").append(row);
+        }
+      }
+      async function init() {
+        if (!token) {
+          status("Use a pairing code to connect.");
+          return;
+        }
+        const info = await call("system.info");
+        sessionStorage.setItem("reachToken", token);
+        platform = info.platform;
+        accessMode = info.access_mode || "full-computer";
+        const os =
+          { Darwin: "macOS", Windows: "Windows", Linux: "Linux" }[platform] ||
+          platform;
+        $("device").textContent = info.hostname + " · " + os;
+        $("deviceDetails").textContent = info.hostname + " · " + os;
+        $("version").textContent = "Amplifier Reach " + info.version;
+        show("login", false);
+        show("main", true);
+        show("content", true);
+        show("stop", true);
+        $("newCode").disabled = accessMode !== "full-computer";
+        $("accessMode").disabled = accessMode !== "full-computer";
+        $("connectProfile").disabled = accessMode !== "full-computer";
+        show("desktopOption", platform === "Linux" && accessMode === "full-computer");
+        show("macAccess", platform === "Darwin" && accessMode === "full-computer");
+        if (platform === "Darwin" && accessMode === "full-computer") await permissions();
+        await refresh();
+        if (!token) return;
+        if (!controlTimer) controlTimer = setInterval(() => run(control), 3000);
+        status("Connected. Choose a window or open a browser.");
+      }
+      async function capture() {
+        if (!selected || busy) return;
+        const target = selected;
+        busy = true;
+        try {
+          const o = await call(
+            target.kind === "browser" ? "browser.observe" : "desktop.observe",
+            { target, screenshot: true },
+          );
+          if (selected !== target) return;
+          if (o.title) {
+            observedTitles.set(target.id, {
+              url: o.target?.url || target.url,
+              title: o.title,
+            });
+            $("viewTitle").textContent = o.title;
+            const option = [...$("targets").options].find(
+              (x) => x.value === target.id,
+            );
+            if (option) option.textContent = o.title;
+          }
+          const s = o.screenshot;
+          if (s) {
+            const img = $("screen");
+            img.src =
+              "data:" + (s.mime_type || s.media_type) + ";base64," + s.base64;
+            await img.decode();
+            if (selected !== target) return;
+            geometry = o.geometry ||
+              s.geometry || { width: s.width, height: s.height };
+            img.classList.remove("hidden");
+          }
+        } catch (e) {
+          if (
+            selected === target &&
+            [
+              "target_not_found",
+              "target_unavailable",
+              "target_missing",
+              "stale_target",
+              "window_not_found",
+            ].includes(e.code)
+          ) {
+            closeView();
+            await refresh();
+          }
+          throw e;
+        } finally {
+          busy = false;
+        }
+      }
+      async function openView(target) {
+        closeView();
+        selected = target;
+        if (!selected) return;
+        $("targets").value = target.id;
+        $("viewTitle").textContent = title(target);
+        show("viewer", true);
+        await control();
+        await capture();
+        timer = setInterval(() => run(capture), 1500);
+      }
+      async function human(action, params) {
+        if (!selected) throw Error("Choose a window and select View first.");
+        const target = selected,
+          generation = inputGeneration;
+        const reported = await call("control.activity", { scope: target.id });
+        if (selected !== target || generation !== inputGeneration) return;
+        const method =
+          target.kind === "browser" ? "browser.action" : "desktop.action";
+        const fresh = await call("control.begin", {
+          route: target.kind === "browser" ? "browser" : "desktop", target, screenshot: false
+        });
+        if (selected !== target || generation !== inputGeneration) return;
+        const receipt = await call(method, {
+          target,
+          work: fresh.work,
+          action,
+          params,
+          wait_seconds: 10,
+          viewer_activity: reported.activity,
+        });
+        if (receipt.result?.status === "not_started") {
+          inputGeneration++;
+          status(
+            "The view refreshed after activity. Choose your next action from the current view.",
+          );
+        }
+        await capture();
+      }
+      $("pairForm").onsubmit = (e) => {
+        e.preventDefault();
+        run(() =>
+          withButton(e.submitter, async () => {
+            const p = await post("/pair", {
+              code: $("code").value.replace(/\s/g, ""),
+              name: "Amplifier Reach dashboard",
+            });
+            token = p.token;
+            $("code").value = "";
+            await init();
+          }),
+        );
+      };
+      $("workTab").onclick = () => tab("work");
+      $("settingsTab").onclick = () => {
+        tab("settings");
+        run(links);
+      };
+      $("grant").onclick = () =>
+        run(() =>
+          withButton($("grant"), async () => {
+            await call("native.request_permissions", { kind: "all" });
+            status("Allow Amplifier Reach access in the macOS window that opened.");
+            await permissions();
+          }),
+        );
+      $("connectProfile").onclick = () => run(() => withButton($("connectProfile"), async () => {
+        const receipt = await call("browser.extension.setup");
+        const result = receipt.result || receipt;
+        $("extensionFolder").textContent = result.extension_directory;
+        show("profileSetup", true);
+        status("Extension prepared. Connect the selected Edge profile.");
+      }));
+      $("refresh").onclick = () => run(() => withButton($("refresh"), refresh));
+      $("stop").onclick = () => {
+        inputGeneration++;
+        run(async () => {
+          await call("control.stop");
+          await control();
+          status(
+            "Current work interrupted. Agents can try again when you’re idle.",
+          );
+        });
+      };
+      $("targets").onchange = () => {
+        if (selected && selected.id !== $("targets").value) closeView();
+        $("view").disabled = !$("targets").value;
+      };
+      $("view").onclick = () =>
+        run(() => openView(targets.find((t) => t.id === $("targets").value)));
+      $("detach").onclick = () => {
+        closeView();
+        status("View closed. The window stays open.");
+      };
+      $("browserForm").onsubmit = (e) => {
+        e.preventDefault();
+        run(() =>
+          withButton($("browser"), async () => {
+            let url = $("url").value.trim() || "about:blank";
+            if (url !== "about:blank" && !/^[a-z][a-z0-9+.-]*:/i.test(url))
+              url = "https://" + url;
+            const opened = await call("browser.open", { url, headless: true });
+            await refresh();
+            await openView(opened.result.target);
+            status("Browser ready. Click its view to use it.");
+          }),
+        );
+      };
+      $("desktop").onclick = () =>
+        run(() =>
+          withButton($("desktop"), async () => {
+            await call("environment.create", { name: "private" });
+            await refresh();
+            status(
+              "Private desktop ready. Apps opened there appear in the window list.",
+            );
+          }),
+        );
+      function queueInput(f) {
+        const generation = inputGeneration;
+        inputQueue = inputQueue.then(() =>
+          generation === inputGeneration ? run(f) : undefined,
+        );
+      }
+      $("type").onclick = () => {
+        const text = $("text").value;
+        queueInput(() => human("type", { text }));
+      };
+      $("screen").onclick = (e) => {
+        if (!geometry || !e.target.naturalWidth) return;
+        const rect = e.target.getBoundingClientRect();
+        const x = Math.round(
+            ((e.clientX - rect.left) *
+              (geometry?.viewport_width ||
+                geometry?.width ||
+                e.target.naturalWidth)) /
+              rect.width,
+          ),
+          y = Math.round(
+            ((e.clientY - rect.top) *
+              (geometry?.viewport_height ||
+                geometry?.height ||
+                e.target.naturalHeight)) /
+              rect.height,
+          );
+        queueInput(() => human("click", { x, y }));
+      };
+      $("screen").onkeydown = (e) => {
+        if (!selected || ["Shift", "Control", "Alt", "Meta"].includes(e.key))
+          return;
+        e.preventDefault();
+        let key = e.key;
+        if (key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          queueInput(() => human("type", { text: key }));
+          return;
+        }
+        const browser = selected.kind === "browser";
+        if (!browser) {
+          key =
+            {
+              ArrowLeft: "Left",
+              ArrowRight: "Right",
+              ArrowUp: "Up",
+              ArrowDown: "Down",
+              " ": "space",
+              "+": "=",
+            }[key] || key;
+          if (platform === "Linux")
+            key =
+              {
+                Enter: "Return",
+                Backspace: "BackSpace",
+                PageUp: "Prior",
+                PageDown: "Next",
+                "=": "equal",
+              }[key] || key;
+        }
+        const chord = [
+          e.ctrlKey ? "Control" : null,
+          e.metaKey
+            ? browser
+              ? "Meta"
+              : platform === "Linux"
+                ? "super"
+                : "meta"
+            : null,
+          e.altKey ? "Alt" : null,
+          e.shiftKey ? "Shift" : null,
+          key,
+        ]
+          .filter(Boolean)
+          .join("+");
+        queueInput(() => human("keys", { keys: chord }));
+      };
+      $("newCode").onclick = () =>
+        run(() =>
+          withButton($("newCode"), async () => {
+            const [p, c] = await Promise.all([
+              post("/pairing", {access_mode: $("accessMode").value}),
+              call("system.connection"),
+            ]);
+            const command =
+              "amplifier-reach pair " +
+              (c.url || "<device address>") +
+              " --code " +
+              p.code +
+              (c.fingerprint ? " --fingerprint " + c.fingerprint : "");
+            $("pairCode").textContent = p.code.replace(/(.{4})(.{4})/, "$1 $2");
+            $("pairCommand").textContent = command;
+            pairingDetails =
+              "Connect to Amplifier Reach" +
+              (c.url ? " at " + c.url : "") +
+              "\nPairing code: " +
+              p.code +
+              (c.fingerprint
+                ? "\nCertificate fingerprint: " + c.fingerprint
+                : "");
+            show("pairing", true);
+            $("copyPairing").disabled = false;
+            clearInterval(pairTimer);
+            const expires = Date.now() + p.expires_in * 1000;
+            const tick = () => {
+              const remaining = Math.max(
+                0,
+                Math.ceil((expires - Date.now()) / 1000),
+              );
+              $("pairExpiry").textContent = remaining
+                ? "Works once · expires in " +
+                  Math.ceil(remaining / 60) +
+                  " min"
+                : "Code expired. Get a new pairing code.";
+              if (!remaining) {
+                clearInterval(pairTimer);
+                $("pairCode").textContent = "Expired";
+                $("pairCommand").textContent = "";
+                pairingDetails = "";
+                $("copyPairing").disabled = true;
+              }
+            };
+            tick();
+            pairTimer = setInterval(tick, 1000);
+          }),
+        );
+      $("copyPairing").onclick = () =>
+        run(async () => {
+          try {
+            await navigator.clipboard.writeText(pairingDetails);
+            status(
+              "Connection details copied. Share them with your agent or device.",
+            );
+          } catch {
+            status("Select the pairing code or command above to copy it.");
+          }
+        });
+      run(init);
+    </script>
+  </body>
+</html>

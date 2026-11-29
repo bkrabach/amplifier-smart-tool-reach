@@ -2,8 +2,8 @@ import concurrent.futures
 import threading
 
 import pytest
-from reach.engine import Engine
-from reach.errors import ReachError
+from amplifier_reach.engine import Engine
+from amplifier_reach.errors import AmplifierReachError
 
 
 class Native:
@@ -70,7 +70,7 @@ def test_queued_action_does_not_cross_a_stop_and_restart(tmp_path):
         assert native.waiting.wait(2)
         stopped = engine.call("control.stop", {"scope": "busy"})
         native.busy = False
-        with pytest.raises(ReachError, match="cancelled"):
+        with pytest.raises(AmplifierReachError, match="cancelled"):
             waiting.result(timeout=1)
     engine.close()
     replacement = Engine(tmp_path, native, idle_seconds=0.02)
@@ -95,7 +95,7 @@ def test_stop_then_immediate_resume_cancels_old_queued_input(tmp_path):
             stopped = engine.call("control.stop", {"scope": "busy"})
             engine.call("control.resume", {"scope": "busy", "generation": stopped["generation"]})
             native.busy = False
-            with pytest.raises(ReachError, match="cancelled by a Stop"):
+            with pytest.raises(AmplifierReachError, match="cancelled by a Stop"):
                 waiting.result(timeout=1)
             assert native.effects == []
     finally:
@@ -106,7 +106,7 @@ def test_readiness_wait_never_replays_original_input_and_cannot_cross_stop(tmp_p
     native = Native()
     engine = Engine(tmp_path, native, idle_seconds=0.02)
     try:
-        with pytest.raises(ReachError) as yielded:
+        with pytest.raises(AmplifierReachError) as yielded:
             engine.call("desktop.action", {"target": {"id": "busy"}, "action": "click", "wait_seconds": 0})
         assert yielded.value.code == "yielded"
         assert yielded.value.details["effect"] == "none"
@@ -120,7 +120,7 @@ def test_readiness_wait_never_replays_original_input_and_cannot_cross_stop(tmp_p
         stopped = engine.call("control.stop", {"scope": "busy"})
         engine.call("control.resume", {"scope": "busy", "generation": stopped["generation"]})
         native.busy = False
-        with pytest.raises(ReachError, match="cancelled by a Stop"):
+        with pytest.raises(AmplifierReachError, match="cancelled by a Stop"):
             engine.call("control.wait_ready", waiting)
         assert native.effects == []
     finally:
@@ -128,7 +128,7 @@ def test_readiness_wait_never_replays_original_input_and_cannot_cross_stop(tmp_p
 
 
 def test_browser_readiness_wait_is_nonmutating_and_stop_does_not_wait_for_it(tmp_path):
-    from reach.browser import BrowserError
+    from amplifier_reach.browser import BrowserError
 
     class Browser:
         def set_stop_checker(self, check):
@@ -152,7 +152,7 @@ def test_browser_readiness_wait_is_nonmutating_and_stop_does_not_wait_for_it(tmp
     engine.browser = Browser()
     target = {"kind": "browser", "id": "page"}
     try:
-        with pytest.raises(ReachError) as yielded:
+        with pytest.raises(AmplifierReachError) as yielded:
             engine.call("browser.action", {"target": target, "action": "click"})
         assert yielded.value.code == "user_active"
         assert yielded.value.details["effect"] == "none"
@@ -169,7 +169,7 @@ def test_browser_readiness_wait_is_nonmutating_and_stop_does_not_wait_for_it(tmp
             )
             assert waiting.wait(1)
             assert engine.call("control.stop", {"scope": "page"})["reason"] == "human_requested"
-            with pytest.raises(ReachError, match="cancelled"):
+            with pytest.raises(AmplifierReachError, match="cancelled"):
                 ready.result(timeout=1)
     finally:
         engine.close()

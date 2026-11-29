@@ -96,7 +96,7 @@ def test_partial_reply_cannot_hang_ci_and_owned_helper_is_reaped(helper):
 
 
 def test_helper_from_different_source_is_rejected(tmp_path):
-    app = tmp_path / "Reach Control.app"
+    app = tmp_path / "Amplifier Reach Control.app"
     info = app / "Contents/Info.plist"
     info.parent.mkdir(parents=True)
     info.write_bytes(plistlib.dumps({"ReachNativeSourceSHA256": "a" * 64}))
@@ -109,9 +109,9 @@ def test_helper_from_different_source_is_rejected(tmp_path):
 def test_wrong_or_universal_binary_is_rejected_for_native_intel_label(monkeypatch, actual):
     monkeypatch.setattr(native.subprocess, "check_output", lambda *args, **kwargs: actual + "\n")
     with pytest.raises(RuntimeError, match="architecture mismatch"):
-        native.check_architecture(Path("Reach"), "x86_64")
+        native.check_architecture(Path("Amplifier Reach"), "x86_64")
 
 
 def test_native_architecture_is_recorded(monkeypatch):
     monkeypatch.setattr(native.subprocess, "check_output", lambda *args, **kwargs: "arm64\n")
-    assert native.check_architecture(Path("Reach"), "arm64") == ["arm64"]
+    assert native.check_architecture(Path("Amplifier Reach"), "arm64") == ["arm64"]

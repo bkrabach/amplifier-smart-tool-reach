@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from reach_macos import MacOSBackend
+from amplifier_reach_macos import MacOSBackend
 
 
 def main():
@@ -25,8 +25,8 @@ def main():
             "This suite uses only a disposable GitHub Mac runner; use the device-specific smoke scripts elsewhere"
         )
     args.output.mkdir(parents=True, exist_ok=True)
-    helper = args.native.resolve() / "Reach Control.app/Contents/MacOS/reach-macos-helper"
-    os.environ["REACH_MACOS_HELPER"] = str(helper)
+    helper = args.native.resolve() / "Amplifier Reach Control.app/Contents/MacOS/amplifier-reach-macos-helper"
+    os.environ["AMPLIFIER_REACH_MACOS_HELPER"] = str(helper)
     backend = MacOSBackend()
     try:
         capabilities = backend.capabilities()
@@ -39,16 +39,16 @@ def main():
         )
     source = Path(__file__).parent
     results = []
-    with tempfile.TemporaryDirectory(prefix="reach-macos-ci-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="amplifier-reach-macos-ci-") as temporary:
         work = Path(temporary)
-        app = work / "Reach Native Fixture.app"
+        app = work / "Amplifier Reach Native Fixture.app"
         executable = app / "Contents/MacOS/ReachNativeTest"
         executable.parent.mkdir(parents=True)
         (app / "Contents/Info.plist").write_bytes(
             plistlib.dumps(
                 {
                     "CFBundleIdentifier": "com.bkrabach.reach.tests.native",
-                    "CFBundleName": "Reach Native Fixture",
+                    "CFBundleName": "Amplifier Reach Native Fixture",
                     "CFBundleExecutable": "ReachNativeTest",
                     "CFBundlePackageType": "APPL",
                 }

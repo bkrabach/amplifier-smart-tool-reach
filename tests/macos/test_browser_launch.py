@@ -12,12 +12,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import amplifier_reach.browser as browser_module
 import pytest
-import reach.browser as browser_module
+from amplifier_reach.browser import BrowserError, BrowserManager
 from playwright._impl._driver import compute_driver_executable
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
-from reach.browser import BrowserError, BrowserManager
 
 
 def disabled_features(arguments):
@@ -58,7 +58,7 @@ async def test_owned_browser_args_preserve_actual_driver_defaults(tmp_path, monk
         expected_features = disabled_features(baseline) | {"MacAppCodeSignClone"}
         for platform in ("darwin", "linux", "win32"):
             captured.unlink()
-            # Replace only Reach's sys reference, not the real driver platform.
+            # Replace only Amplifier Reach's sys reference, not the real driver platform.
             monkeypatch.setattr(browser_module, "sys", SimpleNamespace(platform=platform))
             manager = BrowserManager(tmp_path / platform)
             manager._start = AsyncMock(return_value=playwright)

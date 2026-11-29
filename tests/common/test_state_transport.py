@@ -1,11 +1,11 @@
 import threading
 
 import pytest
-from reach.engine import Engine
-from reach.errors import ReachError
-from reach.server import make_server
-from reach.state import Store
-from reach.transport import request
+from amplifier_reach.engine import Engine
+from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.server import make_server
+from amplifier_reach.state import Store
+from amplifier_reach.transport import request
 
 
 def test_interrupt_epoch_persists_without_lock_and_resume_is_harmless(tmp_path):
@@ -21,14 +21,14 @@ def test_pairing_single_use_bruteforce_limit_and_revocation(tmp_path):
     store = Store(tmp_path)
     code = store.new_pairing_code()
     for _ in range(10):
-        with pytest.raises(ReachError):
+        with pytest.raises(AmplifierReachError):
             store.pair("incorrect", "caller")
-    with pytest.raises(ReachError, match="new pairing"):
+    with pytest.raises(AmplifierReachError, match="new pairing"):
         store.pair(code, "caller")
     code = store.new_pairing_code()
     linked = store.pair(code, "caller")
     assert store.authenticate(linked["token"]) == linked["link_id"]
-    with pytest.raises(ReachError):
+    with pytest.raises(AmplifierReachError):
         store.pair(code, "second")
     store.revoke(linked["link_id"])
     assert store.authenticate(linked["token"]) is None
@@ -37,11 +37,11 @@ def test_pairing_single_use_bruteforce_limit_and_revocation(tmp_path):
 def test_uncertain_operation_is_not_replayed(tmp_path):
     store = Store(tmp_path)
     store.begin_operation("original", "click", {"x": 2})
-    with pytest.raises(ReachError, match="already started"):
+    with pytest.raises(AmplifierReachError, match="already started"):
         Store(tmp_path).begin_operation("original", "click", {"x": 2})
     store.finish_operation("original", {"effect": "delivered"})
     assert store.begin_operation("original", "click", {"x": 2}) == {"effect": "delivered"}
-    with pytest.raises(ReachError, match="different work"):
+    with pytest.raises(AmplifierReachError, match="different work"):
         store.begin_operation("original", "click", {"x": 3})
 
 
@@ -78,9 +78,9 @@ def test_tls_pair_call_revoke_existing_connection(tmp_path):
         resumed = control("control.resume", scope="window-a", generation=stopped["generation"])
         assert resumed["stopped"] is False
         engine.store.revoke(linked["link_id"])
-        with pytest.raises(ReachError, match="revoked"):
+        with pytest.raises(AmplifierReachError, match="revoked"):
             request(url, "/call", {"method": "system.info"}, token=token, fingerprint=server.fingerprint)
-        with pytest.raises(ReachError, match="does not match"):
+        with pytest.raises(AmplifierReachError, match="does not match"):
             request(url, "/health", fingerprint="0" * 64)
     finally:
         server.shutdown()

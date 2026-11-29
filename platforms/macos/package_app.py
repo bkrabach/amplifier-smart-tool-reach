@@ -1,4 +1,4 @@
-"""Package a prepared PyInstaller onedir runner as a signed, notarized Reach.app.
+"""Package a prepared PyInstaller onedir runner as a signed, notarized Amplifier Reach.app.
 
 Run on the signing Mac. --identity and --notary-profile select existing Keychain
 entries; this script never imports or exports private credentials.
@@ -66,13 +66,13 @@ def disk_image(app: Path, archive: Path, identity=None, notary_profile=None):
     with tempfile.TemporaryDirectory(prefix="reach-dmg-", dir=archive.parent) as temporary:
         stage = Path(temporary) / "contents"
         stage.mkdir()
-        command("/usr/bin/ditto", app, stage / "Reach.app")
+        command("/usr/bin/ditto", app, stage / "Amplifier Reach.app")
         (stage / "Applications").symlink_to("/Applications", target_is_directory=True)
         command(
             "/usr/bin/hdiutil",
             "create",
             "-volname",
-            "Reach",
+            "Amplifier Reach",
             "-fs",
             "HFS+",
             "-format",
@@ -102,10 +102,10 @@ def disk_image(app: Path, archive: Path, identity=None, notary_profile=None):
         mount.mkdir()
         command("/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, archive)
         try:
-            installed = mount / "Reach.app"
+            installed = mount / "Amplifier Reach.app"
             if (mount / "Applications").readlink() != Path("/Applications"):
                 raise RuntimeError("Disk image is missing its Applications shortcut")
-            for relative in ("Contents/Info.plist", "Contents/MacOS/Reach"):
+            for relative in ("Contents/Info.plist", "Contents/MacOS/Amplifier Reach"):
                 if (installed / relative).read_bytes() != (app / relative).read_bytes():
                     raise RuntimeError("Disk image changed the prepared application")
             if identity:
@@ -127,13 +127,13 @@ def disk_image(app: Path, archive: Path, identity=None, notary_profile=None):
 
 def package(args):
     if sys.platform != "darwin":
-        raise RuntimeError("Package Reach.app on macOS")
-    if not (args.runner / "reach").is_file():
+        raise RuntimeError("Package Amplifier Reach.app on macOS")
+    if not (args.runner / "amplifier-reach").is_file():
         raise ValueError("--runner must be a PyInstaller onedir folder containing reach")
-    if not (args.helper / "Contents/MacOS/reach-macos-helper").is_file():
-        raise ValueError("--helper must be a built Reach Control.app")
+    if not (args.helper / "Contents/MacOS/amplifier-reach-macos-helper").is_file():
+        raise ValueError("--helper must be a built Amplifier Reach Control.app")
     helper_info = plistlib.loads((args.helper / "Contents/Info.plist").read_bytes())
-    helper_source = Path(__file__).parent / "reach_macos/native/ReachMacOS.swift"
+    helper_source = Path(__file__).parent / "amplifier_reach_macos/native/AmplifierReachMacOS.swift"
     helper_source_hash = hashlib.sha256(helper_source.read_bytes()).hexdigest()
     if helper_info.get("ReachNativeSourceSHA256") != helper_source_hash:
         raise ValueError(
@@ -141,18 +141,18 @@ def package(args):
         )
     expected_arches = {"arm64", "x86_64"} if args.arch == "universal" else {args.arch}
     actual_arches = set(
-        subprocess.check_output(["/usr/bin/lipo", "-archs", str(args.runner / "reach")], text=True).split()
+        subprocess.check_output(["/usr/bin/lipo", "-archs", str(args.runner / "amplifier-reach")], text=True).split()
     )
     if not expected_arches.issubset(actual_arches):
         raise ValueError("Runner architecture does not match the requested archive label")
     helper_arches = set(
         subprocess.check_output(
-            ["/usr/bin/lipo", "-archs", str(args.helper / "Contents/MacOS/reach-macos-helper")], text=True
+            ["/usr/bin/lipo", "-archs", str(args.helper / "Contents/MacOS/amplifier-reach-macos-helper")], text=True
         ).split()
     )
     if not expected_arches.issubset(helper_arches):
         raise ValueError("Native helper architecture does not match the requested archive label")
-    source = Path(__file__).with_name("ReachLauncher.swift")
+    source = Path(__file__).with_name("AmplifierReachLauncher.swift")
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     launcher = getattr(args, "launcher", None)
     if launcher:
@@ -163,36 +163,36 @@ def package(args):
         )
         if not expected_arches.issubset(launcher_arches):
             raise ValueError("Prebuilt launcher architecture does not match the requested archive label")
-    app = args.output / "Reach.app"
+    app = args.output / "Amplifier Reach.app"
     if app.exists():
-        raise ValueError("Output Reach.app already exists; select a fresh staging directory")
+        raise ValueError("Output Amplifier Reach.app already exists; select a fresh staging directory")
     contents = app / "Contents"
     resources = contents / "Resources"
     native = contents / "MacOS"
     native.mkdir(parents=True)
     resources.mkdir()
     shutil.copytree(args.runner, resources / "runner", symlinks=True)
-    shutil.copytree(args.helper, contents / "Helpers/Reach Control.app", symlinks=True)
+    shutil.copytree(args.helper, contents / "Helpers/Amplifier Reach Control.app", symlinks=True)
     (contents / "Info.plist").write_bytes(
         plistlib.dumps(
             {
                 "CFBundleIdentifier": "com.bkrabach.reach",
-                "CFBundleName": "Reach",
-                "CFBundleDisplayName": "Reach",
-                "CFBundleExecutable": "Reach",
+                "CFBundleName": "Amplifier Reach",
+                "CFBundleDisplayName": "Amplifier Reach",
+                "CFBundleExecutable": "Amplifier Reach",
                 "CFBundlePackageType": "APPL",
                 "CFBundleShortVersionString": args.version,
                 "CFBundleVersion": args.version,
                 "LSUIElement": True,
                 "LSMinimumSystemVersion": "13.0",
                 "NSHighResolutionCapable": True,
-                "NSScreenCaptureUsageDescription": "Reach captures selected windows so you and your agents can see and control them.",
+                "NSScreenCaptureUsageDescription": "Amplifier Reach captures selected windows so you and your agents can see and control them.",
                 "ReachSourceRevision": args.source_revision,
             }
         )
     )
     if launcher:
-        shutil.copy2(launcher, native / "Reach")
+        shutil.copy2(launcher, native / "Amplifier Reach")
     else:
         launcher_parts = []
         for arch in sorted(expected_arches):
@@ -201,10 +201,10 @@ def package(args):
                 "/usr/bin/xcrun", "swiftc", "-O", source, "-target", f"{arch}-apple-macos13.0", "-o", piece
             )
             launcher_parts.append(piece)
-        command("/usr/bin/lipo", "-create", *launcher_parts, "-output", native / "Reach")
+        command("/usr/bin/lipo", "-create", *launcher_parts, "-output", native / "Amplifier Reach")
         for piece in launcher_parts:
             piece.unlink()
-    # Preserve the nested helper bundle identity when moving it inside Reach.app.
+    # Preserve the nested helper bundle identity when moving it inside Amplifier Reach.app.
     # Sign executable dependencies inside-out, then their containing bundles.
     entitlements = args.output / "runtime-entitlements.plist"
     entitlements.write_bytes(plistlib.dumps({"com.apple.security.cs.allow-jit": True}))
@@ -258,10 +258,10 @@ def package(args):
         "notarized": False,
         "native_helper_source_sha256": helper_source_hash,
         "native_helper_binary_sha256": hashlib.sha256(
-            (contents / "Helpers/Reach Control.app/Contents/MacOS/reach-macos-helper").read_bytes()
+            (contents / "Helpers/Amplifier Reach Control.app/Contents/MacOS/amplifier-reach-macos-helper").read_bytes()
         ).hexdigest(),
         "launcher_source_sha256": source_hash,
-        "launcher_binary_sha256": hashlib.sha256((native / "Reach").read_bytes()).hexdigest(),
+        "launcher_binary_sha256": hashlib.sha256((native / "Amplifier Reach").read_bytes()).hexdigest(),
         "prebuilt_launcher": bool(launcher),
     }
     archive = args.output / f"reach-{args.version}-macos-{args.arch}.zip"
@@ -289,7 +289,7 @@ if __name__ == "__main__":
     parser.add_argument("--helper", type=Path, required=True)
     parser.add_argument("--launcher", type=Path, help="CI-native launcher with adjacent .source-sha256 file")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--version", default="0.1.3")
+    parser.add_argument("--version", default="0.2.0")
     parser.add_argument("--arch", choices=["arm64", "x86_64", "universal"], default="arm64")
     parser.add_argument("--source-revision", required=True)
     parser.add_argument("--identity")

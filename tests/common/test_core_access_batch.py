@@ -8,12 +8,12 @@ import time
 
 import httpx
 import pytest
-from reach.client import Reach
-from reach.engine import Engine
-from reach.errors import ReachError
-from reach.server import make_server
-from reach.state import Store
-from reach.transport import request
+from amplifier_reach.client import AmplifierReach
+from amplifier_reach.engine import Engine
+from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.server import make_server
+from amplifier_reach.state import Store
+from amplifier_reach.transport import request
 
 
 class Native:
@@ -68,7 +68,7 @@ def test_existing_links_migrate_full_and_pairing_cannot_expand_scope(tmp_path):
     store = Store(tmp_path)
     assert store.link_mode("old") == "full-computer"
     code = store.new_pairing_code(mode="browser-only")
-    with pytest.raises(ReachError) as denied:
+    with pytest.raises(AmplifierReachError) as denied:
         store.pair(code, "caller", mode="full-computer")
     assert denied.value.code == "access_denied"
     link = store.pair(code, "caller")
@@ -95,7 +95,7 @@ def test_browser_mode_blocks_every_full_route_and_batch_preflights(tmp_path):
             "links.list",
             "links.revoke",
         ):
-            with pytest.raises(ReachError) as denied:
+            with pytest.raises(AmplifierReachError) as denied:
                 client.call(method, {"path": str(path), "access_mode": "full-computer"})
             assert denied.value.code == "access_denied"
         for options in (
@@ -105,11 +105,11 @@ def test_browser_mode_blocks_every_full_route_and_batch_preflights(tmp_path):
             {"env": {"LD_PRELOAD": "untrusted"}},
             {"channel": sys.executable},
         ):
-            with pytest.raises(ReachError) as launch:
+            with pytest.raises(AmplifierReachError) as launch:
                 client.call("browser.open", options)
             assert launch.value.code == "access_denied"
         engine._authorize("browser.open", {"channel": "msedge", "headless": True}, "browser-only")
-        with pytest.raises(ReachError):
+        with pytest.raises(AmplifierReachError):
             client.call(
                 "operations.batch",
                 {"steps": [{"method": "files.write", "params": {"path": str(path), "base64": "eA=="}}]},
@@ -118,11 +118,11 @@ def test_browser_mode_blocks_every_full_route_and_batch_preflights(tmp_path):
         interrupted = client.call("control.stop")
         assert interrupted["scope"] == "browser"
         assert engine.store.status("device")["generation"] == 0
-        with pytest.raises(ReachError):
+        with pytest.raises(AmplifierReachError):
             client.call("control.stop", {"scope": "native-window"})
         assert engine.store.status("native-window")["generation"] == 0
         engine.store.revoke(link["link_id"])
-        with pytest.raises(ReachError) as revoked:
+        with pytest.raises(AmplifierReachError) as revoked:
             client.call("system.info")
         assert revoked.value.code == "unauthorized"
     finally:
@@ -143,12 +143,12 @@ def test_late_work_and_queued_input_cancel_but_fresh_observed_work_runs(tmp_path
             queued = pool.submit(engine.call, "desktop.action", {**action, "params": {"text": "queued"}})
             engine.call("control.stop", {"scope": "window"})
             for future in (active, queued):
-                with pytest.raises(ReachError) as cancelled:
+                with pytest.raises(AmplifierReachError) as cancelled:
                     future.result(timeout=2)
                 assert cancelled.value.code == "human_requested"
             assert native.effects == ["old"]
             assert native.released.is_set()
-        with pytest.raises(ReachError) as late:
+        with pytest.raises(AmplifierReachError) as late:
             engine.call("desktop.action", action)
         assert late.value.code == "human_requested"
         native.hold = False
@@ -165,7 +165,7 @@ def test_late_work_and_queued_input_cancel_but_fresh_observed_work_runs(tmp_path
         engine.close()
     restarted = Engine(tmp_path, native, idle_seconds=0)
     try:
-        with pytest.raises(ReachError):
+        with pytest.raises(AmplifierReachError):
             restarted.call("desktop.action", {**action, "work": fresh})
         latest = restarted.call("desktop.observe", {"target": target})["work"]
         restarted.call("desktop.action", {**action, "work": latest, "params": {"text": "restart"}})
@@ -193,7 +193,7 @@ def test_batch_preserves_partial_result_skips_later_effects_and_does_not_replay(
         assert engine.call("operations.batch", {"steps": steps}, request_id="batch") == result
         assert written.read_text() == "changed after batch"
         assert engine.call("operations.get", {"request_id": "batch"})["result"] == result
-        with pytest.raises(ReachError):
+        with pytest.raises(AmplifierReachError):
             engine.call("operations.get", {"request_id": "batch"}, access_mode="browser-only")
     finally:
         engine.close()
@@ -280,7 +280,7 @@ def test_process_stop_terminates_owned_child_and_reports_uncertain_effect(tmp_pa
             else:
                 pytest.fail("owned process did not start")
             engine.call("control.stop")
-            with pytest.raises(ReachError) as cancelled:
+            with pytest.raises(AmplifierReachError) as cancelled:
                 future.result(timeout=2)
             assert cancelled.value.code == "human_requested"
             assert cancelled.value.details["effect"] == "unknown"
@@ -337,7 +337,7 @@ def test_http_and_mcp_enforce_mode_host_origin_and_no_proxy(tmp_path, monkeypatc
                     "id": 1,
                     "method": "tools/call",
                     "params": {
-                        "name": "reach_call",
+                        "name": "amplifier_reach_call",
                         "arguments": {"method": "files.read", "params": {"path": str(tmp_path)}},
                     },
                 },
@@ -352,11 +352,11 @@ def test_http_and_mcp_enforce_mode_host_origin_and_no_proxy(tmp_path, monkeypatc
 
 
 def test_library_default_device_and_absolute_write_receipt(tmp_path, monkeypatch):
-    monkeypatch.setenv("REACH_DEVICE", "chosen")
+    monkeypatch.setenv("AMPLIFIER_REACH_DEVICE", "chosen")
     (tmp_path / "connections.json").write_text(
         json.dumps({"chosen": {"url": "http://localhost:1234", "token": "selected"}})
     )
-    assert Reach(state_dir=tmp_path).token == "selected"
+    assert AmplifierReach(state_dir=tmp_path).token == "selected"
     engine = Engine(tmp_path / "state")
     monkeypatch.chdir(tmp_path)
     try:
@@ -364,7 +364,7 @@ def test_library_default_device_and_absolute_write_receipt(tmp_path, monkeypatch
             "files.write", {"path": "relative.txt", "base64": base64.b64encode(b"test").decode()}
         )
         assert result["result"]["path"] == str(tmp_path / "relative.txt")
-        with pytest.raises(ReachError) as missing:
+        with pytest.raises(AmplifierReachError) as missing:
             engine.call("files.read", {"path": "missing"})
         assert missing.value.code == "filesystem_error"
     finally:

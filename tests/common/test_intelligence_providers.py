@@ -2,11 +2,11 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from reach import intelligence as intel
-from reach.errors import ReachError
-from reach.providers.computer import Geometry, execute_provider_actions, normalize
-from reach.providers.decisions import DecisionCache
-from reach.providers.support import safe_error
+from amplifier_reach import intelligence as intel
+from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.providers.computer import Geometry, execute_provider_actions, normalize
+from amplifier_reach.providers.decisions import DecisionCache
+from amplifier_reach.providers.support import safe_error
 
 
 def test_no_default_task_caps_and_explicit_optional_budgets():
@@ -52,7 +52,7 @@ async def test_human_interrupt_fences_late_model_actions(monkeypatch):
 
     async def execute(method, params):
         calls.append(method)
-        raise ReachError("human_requested", "Human interrupted this operation.")
+        raise AmplifierReachError("human_requested", "Human interrupted this operation.")
 
     async def run(_selection, tools, *_args):
         action = next(t for t in tools if t.name == "reach_action")
@@ -103,9 +103,9 @@ def test_geometry_and_modifier_translation_are_explicit():
     )
     assert action == "click"
     assert params == {"x": 200, "y": 50, "button": "left", "count": 1, "modifiers": ["Control", "Shift"]}
-    with pytest.raises(ReachError, match="outside"):
+    with pytest.raises(AmplifierReachError, match="outside"):
         normalize("openai", {"type": "move", "x": 1000, "y": 2}, geometry)
-    with pytest.raises(ReachError, match="modifiers"):
+    with pytest.raises(AmplifierReachError, match="modifiers"):
         normalize("openai", {"type": "click", "x": 1, "y": 2, "keys": ["Enter"]}, geometry)
 
 
@@ -121,7 +121,7 @@ def test_anthropic_dispatch_checks_toolset_and_preserves_wheel_units():
     assert action == "scroll" and params["unit"] == "wheel_clicks" and params["amount"] == 3
     assert params["modifiers"] == ["Shift"]
     item["toolset_name"] = "custom"
-    with pytest.raises(ReachError, match="Only computer"):
+    with pytest.raises(AmplifierReachError, match="Only computer"):
         normalize("anthropic", item, geometry)
 
 
@@ -225,7 +225,7 @@ async def test_older_helper_cannot_silently_ignore_modifiers():
 
 @pytest.mark.asyncio
 async def test_wait_checks_same_fence_and_stops_promptly(monkeypatch):
-    from reach.providers import computer
+    from amplifier_reach.providers import computer
 
     pauses = []
     calls = []
@@ -238,7 +238,7 @@ async def test_wait_checks_same_fence_and_stops_promptly(monkeypatch):
         if method.endswith("observe"):
             return {"work": {"incarnation": "one", "generations": {"device": 1}}}
         if method == "control.wait_ready" and pauses:
-            raise ReachError("human_requested", "Stopped this task")
+            raise AmplifierReachError("human_requested", "Stopped this task")
         return {}
 
     monkeypatch.setattr(computer.asyncio, "sleep", sleep)
@@ -256,7 +256,7 @@ async def test_wait_checks_same_fence_and_stops_promptly(monkeypatch):
 
 
 def test_task_identity_ignores_observed_geometry_but_not_process(tmp_path):
-    from reach.providers.task_state import TaskState
+    from amplifier_reach.providers.task_state import TaskState
 
     first = TaskState(tmp_path, "same", {"id": "w", "pid": 1, "title": "before"})
     first.save()

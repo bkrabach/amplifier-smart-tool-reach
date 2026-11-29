@@ -32,7 +32,7 @@ observations from intended contracts.
 
 | Platform | Download | Open |
 | --- | --- | --- |
-| macOS Apple silicon / Intel | `amplifier-reach-<version>-macos-arm64.dmg` / `amplifier-reach-<version>-macos-x86_64.dmg` | Copy **Amplifier Reach.app** into Applications and open it. |
+| macOS Apple silicon / Intel | `amplifier-reach-<version>-macos-arm64.dmg` / `amplifier-reach-<version>-macos-x86_64.dmg` | Copy **Amplifier Amplifier Reach.app** into Applications and open it. |
 | Windows x64 / ARM64 | `amplifier-reach-windows-x86_64.zip` / `amplifier-reach-windows-arm64.zip` | Extract the whole folder, then open `amplifier-reach.exe`. WSL is optional. |
 | Linux x64 / ARM64 | `amplifier-reach-linux-x86_64.tar.gz` / `amplifier-reach-linux-aarch64.tar.gz` | Extract the whole folder, then run `amplifier-reach`. |
 
@@ -64,9 +64,9 @@ existing helper.
 ## Use
 
 ```python
-from reach import Reach
+from amplifier_reach import AmplifierReach
 
-computer = Reach()  # private local credentials or saved default connection
+computer = AmplifierReach()  # private local credentials or saved default connection
 page = computer.call("browser.open", {"url": "https://example.com"})["result"]["target"]
 try:
     print(computer.call("browser.observe", {"target": page}))
@@ -91,7 +91,7 @@ there is no default total task-time/action/decision cap.
 - [Update and rollback](docs/UPDATING.md)
 - [Vision and contracts](contracts/README.md)
 - [macOS](platforms/macos/README.md), [Windows](platforms/windows/README.md), [Linux](platforms/linux/README.md)
-- [Contributing](CONTRIBUTING.md), [agent guidance](AGENTS.md), [agent skill](skills/reach/SKILL.md)
+- [Contributing](CONTRIBUTING.md), [agent guidance](AGENTS.md), [agent skill](skills/amplifier-reach/SKILL.md)
 - [Support](SUPPORT.md), [security](SECURITY.md), [Code of Conduct](CODE_OF_CONDUCT.md)
 
 Amplifier Reach stands alone. Host integrations consume its public interfaces.

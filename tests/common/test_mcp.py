@@ -12,11 +12,11 @@ from contextlib import contextmanager
 
 import httpx
 import pytest
-from reach.client import Reach
-from reach.engine import Engine
-from reach.errors import ReachError
-from reach.mcp_server import PROTOCOL_VERSIONS, dispatch, make_http_server, run
-from reach.server import make_server
+from amplifier_reach.client import AmplifierReach
+from amplifier_reach.engine import Engine
+from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.mcp_server import PROTOCOL_VERSIONS, dispatch, make_http_server, run
+from amplifier_reach.server import make_server
 
 
 @contextmanager
@@ -73,11 +73,11 @@ def test_http_initialize_discover_call_stop_and_restart_session(endpoint):
     ready = http.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"})
     assert ready.status_code == 202 and ready.content == b""
     listed = rpc(http, "tools/list").json()["result"]["tools"]
-    assert {x["name"] for x in listed} == {"reach_call", "reach_methods", "reach_stop", "reach_resume"}
-    info = value(rpc(http, "tools/call", {"name": "reach_call", "arguments": {"method": "system.info"}}))
+    assert {x["name"] for x in listed} == {"amplifier_reach_call", "amplifier_reach_methods", "amplifier_reach_stop", "amplifier_reach_resume"}
+    info = value(rpc(http, "tools/call", {"name": "amplifier_reach_call", "arguments": {"method": "system.info"}}))
     assert info["device_id"] == link["device_id"]
     assert (
-        value(rpc(http, "tools/call", {"name": "reach_stop", "arguments": {"scope": "test-window"}}))[
+        value(rpc(http, "tools/call", {"name": "amplifier_reach_stop", "arguments": {"scope": "test-window"}}))[
             "reason"
         ]
         == "human_requested"
@@ -85,7 +85,7 @@ def test_http_initialize_discover_call_stop_and_restart_session(endpoint):
     # Reconnection retains cancellation epochs but never a persistent lock.
     rpc(http, "initialize", {"protocolVersion": "2025-03-26"})
     assert not engine.store.status("test-window")["stopped"]
-    result = value(rpc(http, "tools/call", {"name": "reach_resume", "arguments": {"scope": "test-window"}}))
+    result = value(rpc(http, "tools/call", {"name": "amplifier_reach_resume", "arguments": {"scope": "test-window"}}))
     assert not result["stopped"]
     unknown = rpc(http, "tools/list", headers={"Mcp-Session-Id": "foreign-session"})
     assert unknown.status_code == 404
@@ -125,7 +125,7 @@ def test_http_negotiation_methods_and_error_shapes(endpoint):
     assert rpc(http, "missing-method").json()["error"]["code"] == -32601
     assert rpc(http, "tools/call", {"name": "no-such-tool"}).json()["error"]["code"] == -32602
     assert (
-        rpc(http, "tools/call", {"name": "reach_call", "arguments": {"method": []}}).json()["error"]["code"]
+        rpc(http, "tools/call", {"name": "amplifier_reach_call", "arguments": {"method": []}}).json()["error"]["code"]
         == -32602
     )
     assert rpc(http, "tools/list", headers={"Accept": "text/html"}).status_code == 406
@@ -139,7 +139,7 @@ def test_http_negotiation_methods_and_error_shapes(endpoint):
 def test_stdio_and_http_share_errors_and_notifications_do_not_mutate(monkeypatch):
     class Client:
         def call(self, method, params=None, **kwargs):
-            raise ReachError(
+            raise AmplifierReachError(
                 "outcome_unknown",
                 "Inspect the original operation.",
                 details={"request_id": "original", "state": "uncertain"},
@@ -149,7 +149,7 @@ def test_stdio_and_http_share_errors_and_notifications_do_not_mutate(monkeypatch
         "jsonrpc": "2.0",
         "id": "x",
         "method": "tools/call",
-        "params": {"name": "reach_call", "arguments": {"method": "browser.action"}},
+        "params": {"name": "amplifier_reach_call", "arguments": {"method": "browser.action"}},
     }
     expected = dispatch(Client(), call)
     assert expected["result"]["isError"]
@@ -182,7 +182,7 @@ def test_stdio_preserves_2024_negotiation(monkeypatch):
 def test_http_cli_starts_for_saved_device_without_exposing_credentials(endpoint, tmp_path, request):
     engine, _, _, url = endpoint
     state = tmp_path / "caller"
-    client = Reach.pair(url, engine.store.new_pairing_code(), device="chosen", state_dir=state)
+    client = AmplifierReach.pair(url, engine.store.new_pairing_code(), device="chosen", state_dir=state)
     token = "private-test-adapter-token-" + "z" * 32
     token_file = tmp_path / "token"
     token_file.write_text(token)
@@ -195,7 +195,7 @@ def test_http_cli_starts_for_saved_device_without_exposing_credentials(endpoint,
             # Preserve the real module entry point, but capture the child's stack
             # if startup crosses the old test's threshold. No product timeout changes.
             "import faulthandler, runpy; faulthandler.dump_traceback_later(15); "
-            "runpy.run_module('reach', run_name='__main__')",
+            "runpy.run_module('amplifier-reach', run_name='__main__')",
             "--state-dir",
             str(state),
             "--device",
@@ -262,7 +262,7 @@ def test_http_cli_starts_for_saved_device_without_exposing_credentials(endpoint,
         ) as http:
             assert (
                 value(
-                    rpc(http, "tools/call", {"name": "reach_call", "arguments": {"method": "system.info"}})
+                    rpc(http, "tools/call", {"name": "amplifier_reach_call", "arguments": {"method": "system.info"}})
                 )["device_id"]
                 == client.device_id
             )
@@ -311,7 +311,7 @@ def test_helper_and_adapter_bind_without_reverse_dns(tmp_path, monkeypatch, tls)
         with running(make_server(engine, host="127.0.0.1", port=0, tls=tls)) as target:
             assert target.server_name == "127.0.0.1"
             assert target.server_port == target.socket.getsockname()[1] > 0
-            client = Reach.pair(
+            client = AmplifierReach.pair(
                 f"{'https' if tls else 'http'}://127.0.0.1:{target.server_port}",
                 engine.store.new_pairing_code(),
                 fingerprint=target.fingerprint,
@@ -334,7 +334,7 @@ def test_helper_and_adapter_bind_without_reverse_dns(tmp_path, monkeypatch, tls)
                             rpc(
                                 http,
                                 "tools/call",
-                                {"name": "reach_call", "arguments": {"method": "system.info"}},
+                                {"name": "amplifier_reach_call", "arguments": {"method": "system.info"}},
                             )
                         )["device_id"]
                         == client.device_id
@@ -351,13 +351,13 @@ def test_caller_adapter_uses_pinned_remote_connection_and_rotatable_auth(tmp_pat
     token_file.chmod(0o600)
     try:
         with running(make_server(engine, port=0, tls=True)) as target:
-            client = Reach(
+            client = AmplifierReach(
                 f"https://127.0.0.1:{target.server_port}",
                 token=link["token"],
                 fingerprint=target.fingerprint,
                 state_dir=tmp_path / "caller",
             )
-            with pytest.raises(ReachError, match="Remote listening requires"):
+            with pytest.raises(AmplifierReachError, match="Remote listening requires"):
                 make_http_server(client, token_file, host="0.0.0.0", port=0)
             with running(make_http_server(client, token_file, port=0)) as adapter:
                 with httpx.Client(
@@ -373,7 +373,7 @@ def test_caller_adapter_uses_pinned_remote_connection_and_rotatable_auth(tmp_pat
                             rpc(
                                 http,
                                 "tools/call",
-                                {"name": "reach_call", "arguments": {"method": "system.info"}},
+                                {"name": "amplifier_reach_call", "arguments": {"method": "system.info"}},
                             )
                         )["device_id"]
                         == link["device_id"]
@@ -384,7 +384,7 @@ def test_caller_adapter_uses_pinned_remote_connection_and_rotatable_auth(tmp_pat
                     assert rpc(http, "tools/list").status_code == 200
                     engine.store.revoke(link["link_id"])
                     denied = rpc(
-                        http, "tools/call", {"name": "reach_call", "arguments": {"method": "system.info"}}
+                        http, "tools/call", {"name": "amplifier_reach_call", "arguments": {"method": "system.info"}}
                     ).json()["result"]
                     assert (
                         denied["isError"]
@@ -410,16 +410,16 @@ async def test_official_sdk_http_client_initialize_list_call_and_image(endpoint)
         async with streamable_http_client(url + "/mcp", http_client=http) as transport:
             async with ClientSession(transport[0], transport[1]) as session:
                 initialized = await asyncio.wait_for(session.initialize(), 10)
-                assert initialized.server_info.name == "reach"
+                assert initialized.server_info.name == "amplifier-reach"
                 listed = await session.list_tools()
                 assert len(listed.tools) == 4
-                result = await session.call_tool("reach_call", {"method": "system.info"})
+                result = await session.call_tool("amplifier_reach_call", {"method": "system.info"})
                 assert not result.is_error
                 assert json.loads(result.content[0].text)["device_id"] == link["device_id"]
 
                 async def call(method, params=None):
                     response = await session.call_tool(
-                        "reach_call", {"method": method, "params": params or {}}
+                        "amplifier_reach_call", {"method": method, "params": params or {}}
                     )
                     assert not response.is_error, response
                     return json.loads(response.content[0].text), response
@@ -468,11 +468,11 @@ def test_http_mutation_retry_keeps_request_identity(endpoint, tmp_path):
         "params": {"path": str(destination), "base64": base64.b64encode(b"first").decode()},
         "request_id": "same-operation",
     }
-    first = value(rpc(http, "tools/call", {"name": "reach_call", "arguments": arguments}))
+    first = value(rpc(http, "tools/call", {"name": "amplifier_reach_call", "arguments": arguments}))
     destination.write_text("later state")
-    repeated = value(rpc(http, "tools/call", {"name": "reach_call", "arguments": arguments}))
+    repeated = value(rpc(http, "tools/call", {"name": "amplifier_reach_call", "arguments": arguments}))
     assert first == repeated and destination.read_text() == "later state"
     arguments["params"]["base64"] = base64.b64encode(b"different").decode()
-    conflict = rpc(http, "tools/call", {"name": "reach_call", "arguments": arguments}).json()["result"]
+    conflict = rpc(http, "tools/call", {"name": "amplifier_reach_call", "arguments": arguments}).json()["result"]
     assert conflict["isError"]
     assert json.loads(conflict["content"][0]["text"])["error"]["code"] == "request_conflict"

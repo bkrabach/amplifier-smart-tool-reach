@@ -20,13 +20,13 @@ def test_artifact_architecture_comes_from_pe_header(tmp_path, machine, expected)
     struct.pack_into("<I", data, 0x3C, 128)
     data[128:132] = b"PE\0\0"
     struct.pack_into("<H", data, 132, machine)
-    binary = tmp_path / "reach.exe"
+    binary = tmp_path / "amplifier-reach.exe"
     binary.write_bytes(data)
     assert build.pe_architecture(binary) == expected
 
 
 def test_unknown_machine_is_not_claimed_as_arm(tmp_path):
-    binary = tmp_path / "reach.exe"
+    binary = tmp_path / "amplifier-reach.exe"
     binary.write_bytes(b"not an executable")
     with pytest.raises(ValueError, match="Not a Windows executable"):
         build.pe_architecture(binary)

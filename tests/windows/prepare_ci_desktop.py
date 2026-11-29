@@ -43,7 +43,7 @@ def prepare(backend_root: Path, evidence_dir: Path):
     ):
         raise RuntimeError("This fixture preparation is only for a disposable GitHub Windows ARM runner")
     sys.path.insert(0, str(backend_root.resolve()))
-    from reach_windows.backend import WindowsBackend
+    from amplifier_reach_windows.backend import WindowsBackend
 
     evidence_dir.mkdir(parents=True, exist_ok=True)
     backend = WindowsBackend(evidence_dir / "preparation-state")
@@ -109,7 +109,7 @@ def setup_dialog_snapshot():
         and os.environ.get("RUNNER_ARCH", "").upper() == "ARM64"
     ):
         return {"applicable": False, "windows": []}
-    from reach_windows.backend import WindowsBackend
+    from amplifier_reach_windows.backend import WindowsBackend
 
     backend = WindowsBackend()
     candidates = {target["hwnd"]: target for target in backend.targets()}
@@ -123,7 +123,7 @@ def setup_dialog_snapshot():
 
 
 def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict):
-    """Cancel the observed Reach setup prompt on an isolated hosted ARM runner.
+    """Cancel the observed Amplifier Reach setup prompt on an isolated hosted ARM runner.
 
     The package acceptance uses loopback TLS and needs no inbound firewall rule.
     This handles the normal setup window explicitly; it never changes firewall
@@ -136,7 +136,7 @@ def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict):
         and os.environ.get("RUNNER_ARCH", "").upper() == "ARM64"
     ):
         return {"applicable": False}
-    from reach_windows.backend import WindowsBackend
+    from amplifier_reach_windows.backend import WindowsBackend
 
     evidence_dir.mkdir(parents=True, exist_ok=True)
     backend = WindowsBackend(evidence_dir / "observer-state")
@@ -158,14 +158,14 @@ def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict):
         and old["process_started"] == target["process_started"]
         for old in before["windows"]
     ):
-        raise RuntimeError("Setup dialog existed before the owned Reach launch; leaving it untouched")
+        raise RuntimeError("Setup dialog existed before the owned Amplifier Reach launch; leaving it untouched")
     handle = backend.k.OpenProcess(0x1000, False, target["pid"])
     if not handle:
-        raise RuntimeError("Could not verify the Reach setup dialog process")
+        raise RuntimeError("Could not verify the Amplifier Reach setup dialog process")
     try:
         value, size = C.create_unicode_buffer(32768), W.DWORD(32768)
         if not backend.k.QueryFullProcessImageNameW(handle, 0, value, C.byref(size)):
-            raise RuntimeError("Could not verify the Reach setup dialog executable")
+            raise RuntimeError("Could not verify the Amplifier Reach setup dialog executable")
         expected = Path(os.environ["SystemRoot"]) / "System32" / "PickerHost.exe"
         if Path(value.value) != expected:
             raise RuntimeError("Unexpected executable for the setup dialog: " + value.value)
@@ -178,10 +178,10 @@ def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict):
     backend.u.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
     backend.u.PostMessageW.restype = W.BOOL
     if not backend.u.PostMessageW(backend._resolve(target), 0x10, 0, 0):
-        raise RuntimeError("Windows rejected closing the exact Reach firewall setup dialog")
+        raise RuntimeError("Windows rejected closing the exact Amplifier Reach firewall setup dialog")
     close_state = _wait_for_window_close(backend, hwnd, evidence_dir / "reach-firewall-close.json")
     if not close_state["closed"]:
-        raise RuntimeError("The exact Reach setup prompt did not close; no broader action attempted")
+        raise RuntimeError("The exact Amplifier Reach setup prompt did not close; no broader action attempted")
     result = {
         "applicable": True,
         "matched": True,

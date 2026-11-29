@@ -80,7 +80,7 @@ def native(monkeypatch):
             calls.append(("capture", selected["hwnd"]))
             return {"target": selected, "screenshot": {"base64": base64.b64encode(b"fixture PNG").decode()}}
 
-    monkeypatch.setitem(sys.modules, "reach_windows.backend", SimpleNamespace(WindowsBackend=Backend))
+    monkeypatch.setitem(sys.modules, "amplifier_reach_windows.backend", SimpleNamespace(WindowsBackend=Backend))
     return SimpleNamespace(target=target, state=state, calls=calls)
 
 

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 globalThis.__REACH_EXTENSION_TEST__ = true;
 const { execute, setConnection, isDormant, wireChunks } =
-  await import("../../common/reach/extension/background.js");
+  await import("../../common/amplifier_reach/extension/background.js");
 function request(
   command,
   args = {},

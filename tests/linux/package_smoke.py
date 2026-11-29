@@ -1,4 +1,4 @@
-"""Run with system Python: bundled Reach needs no installed Python dependencies.
+"""Run with system Python: bundled Amplifier Reach needs no installed Python dependencies.
 
 python3 tests/linux/package_smoke.py /absolute/path/reach /owned/output/directory
 Uses only new synthetic state, a private X desktop and a separate browser profile.
@@ -132,13 +132,13 @@ def main():
                     "-geometry",
                     "60x12+150+100",
                     "-title",
-                    "Reach package terminal",
+                    "Amplifier Reach package terminal",
                     "-e",
                     "/bin/sh",
                 ]
             },
         )
-        terminal = window("Reach package terminal")
+        terminal = window("Amplifier Reach package terminal")
         proof = root / "typed-proof.txt"
         command = {"text": f"printf 'Reach package typed this' > {proof}"}
         typed = native(terminal, "type", command)["result"]
@@ -150,7 +150,7 @@ def main():
             fresh = typed["observation"]
             assert fresh["target"]["id"] == terminal["id"]
             assert base64.b64decode(fresh["screenshot"]["base64"]).startswith(b"\x89PNG")
-            current = window("Reach package terminal")
+            current = window("Amplifier Reach package terminal")
             assert current["window_id"] == terminal["window_id"]
             assert not proof.exists()
             typed = native(current, "type", command)["result"]
@@ -160,7 +160,7 @@ def main():
         until = time.monotonic() + 4
         while not proof.exists() and time.monotonic() < until:
             time.sleep(0.05)
-        assert proof.read_text() == "Reach package typed this"
+        assert proof.read_text() == "Amplifier Reach package typed this"
         report["checks"]["native_typing"] = True
         observation = call("desktop.observe", {"target": terminal})
         assert observation["geometry"]["x"] >= 100
@@ -173,14 +173,14 @@ def main():
         page = call(
             "browser.open",
             {
-                "url": "data:text/html,<title>Reach package zoom</title><h1>Native keyboard zoom</h1><p>200 percent proof</p>",
+                "url": "data:text/html,<title>Amplifier Reach package zoom</title><h1>Native keyboard zoom</h1><p>200 percent proof</p>",
                 "headless": False,
                 "display": desktop["display"],
                 "xauthority": desktop["xauthority"],
                 "viewport": {"width": 800, "height": 500},
             },
         )["result"]["target"]
-        browser_window = window("Reach package zoom")
+        browser_window = window("Amplifier Reach package zoom")
         native(browser_window, "keys", {"keys": ["ctrl+0"] + ["ctrl+plus"] * 5})
         time.sleep(0.3)
         zoom = call(
@@ -219,7 +219,7 @@ def main():
         process = None
         launch()
         assert not call("control.status", {"scope": terminal["id"]})["stopped"]
-        assert window("Reach package terminal")["window_id"] == terminal["window_id"]
+        assert window("Amplifier Reach package terminal")["window_id"] == terminal["window_id"]
         try:
             call(
                 "desktop.action",

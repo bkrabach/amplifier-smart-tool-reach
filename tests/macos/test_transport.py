@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 spec = importlib.util.spec_from_file_location(
-    "reach_macos_backend_under_test", Path(__file__).parents[2] / "platforms/macos/reach_macos/backend.py"
+    "reach_macos_backend_under_test", Path(__file__).parents[2] / "platforms/macos/amplifier_reach_macos/backend.py"
 )
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -108,13 +108,13 @@ def test_release_before_use_does_not_launch_helper(backend):
 
 
 def test_app_cli_finds_its_nested_signed_helper_without_compiling(tmp_path, monkeypatch):
-    app = tmp_path / "Reach.app"
-    executable = app / "Contents/Resources/runner/reach"
-    helper = app / "Contents/Helpers/Reach Control.app/Contents/MacOS/reach-macos-helper"
+    app = tmp_path / "Amplifier Reach.app"
+    executable = app / "Contents/Resources/runner/amplifier-reach"
+    helper = app / "Contents/Helpers/Amplifier Reach Control.app/Contents/MacOS/amplifier-reach-macos-helper"
     executable.parent.mkdir(parents=True)
     executable.touch()
     helper.parent.mkdir(parents=True)
     helper.touch()
-    monkeypatch.delenv("REACH_MACOS_HELPER", raising=False)
+    monkeypatch.delenv("AMPLIFIER_REACH_MACOS_HELPER", raising=False)
     monkeypatch.setattr(module.sys, "executable", str(executable))
     assert module.MacOSBackend(tmp_path / "state")._helper_path() == helper

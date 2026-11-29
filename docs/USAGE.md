@@ -35,9 +35,9 @@ return a receipt with `request_id`, `device_id` and `result`. Inspect the effect
 a delivered click or completed model turn does not establish application success.
 
 ```python
-from reach import Reach
+from amplifier_reach import AmplifierReach
 
-computer = Reach(device="laptop")
+computer = AmplifierReach(device="laptop")
 opened = computer.call("browser.open", {"url": "https://example.com", "headless": True})
 page = opened["result"]["target"]
 try:
@@ -59,7 +59,7 @@ returns that result; it is not a new operation. Inspect uncertain effects before
 choosing a new action.
 
 `Engine()` embeds the same library locally; call `Engine.close()` when finished.
-`Reach` connects to a persistent helper. Closing a dashboard view leaves the target
+`Amplifier Reach` connects to a persistent helper. Closing a dashboard view leaves the target
 running. `browser.close` closes the selected tab, including a borrowed tab.
 
 ## Existing Edge profiles and browser investigation
@@ -166,10 +166,10 @@ semantics and return ordered partial results for external model callers too.
 
 ```python
 import asyncio
-from reach import Reach
+from amplifier_reach import AmplifierReach
 
 async def main():
-    computer = Reach(device="laptop")
+    computer = AmplifierReach(device="laptop")
     page = computer.call("browser.open", {"url": "https://example.com"})["result"]["target"]
     try:
         result = await computer.perform("Read the page title and verify it", page,

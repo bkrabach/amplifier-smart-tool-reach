@@ -1,12 +1,12 @@
-"""User-visible setup/navigation behavior against an isolated real Reach server."""
+"""User-visible setup/navigation behavior against an isolated real Amplifier Reach server."""
 
 import threading
 from contextlib import asynccontextmanager
 
 import pytest
+from amplifier_reach.engine import Engine
+from amplifier_reach.server import make_server
 from playwright.async_api import async_playwright, expect
-from reach.engine import Engine
-from reach.server import make_server
 from test_dashboard import HighDpiNative, browser_options
 
 

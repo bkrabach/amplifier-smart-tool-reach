@@ -4,8 +4,8 @@ import json
 import threading
 
 import pytest
-from reach.browser_extension import ExtensionBroker, ExtensionError
-from reach.browser_host import chunks, configure, extension_id, read_frame, write_frame
+from amplifier_reach.browser_extension import ExtensionBroker, ExtensionError
+from amplifier_reach.browser_host import chunks, configure, extension_id, read_frame, write_frame
 
 
 def hello(broker, connection="one", messages=()):
@@ -108,7 +108,7 @@ def test_source_launcher_binds_exact_state_without_interpreter_args(tmp_path):
     import subprocess
     import sys
 
-    from reach.browser_host import host_launcher
+    from amplifier_reach.browser_host import host_launcher
 
     if sys.platform == "win32":
         pytest.skip("POSIX source shim; Windows uses packaged console executable")
@@ -128,7 +128,7 @@ async def test_real_native_host_process_exchanges_scoped_messages(tmp_path):
     import subprocess
     import sys
 
-    from reach.browser_host import host_launcher
+    from amplifier_reach.browser_host import host_launcher
 
     if sys.platform == "win32":
         pytest.skip("POSIX shim qualification; Windows console launcher qualified in package tests")
@@ -191,7 +191,7 @@ async def test_real_native_host_process_exchanges_scoped_messages(tmp_path):
 
 
 def test_profile_discovery_is_metadata_not_runtime_connection(tmp_path):
-    from reach.browser_host import discover_profiles
+    from amplifier_reach.browser_host import discover_profiles
 
     (tmp_path / "Local State").write_text(
         json.dumps(

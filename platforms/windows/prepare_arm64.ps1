@@ -35,7 +35,7 @@ $dumpbin = Join-Path $nativeBin 'dumpbin.exe'
 if (-not (Test-Path $nativeCompiler) -or -not (Test-Path $dumpbin)) {
     throw 'The selected toolset lacks native ARM64 compiler utilities.'
 }
-Export-BuildVariable REACH_ARM64_MSVC_COMPILER $nativeCompiler
+Export-BuildVariable AMPLIFIER_REACH_ARM64_MSVC_COMPILER $nativeCompiler
 Export-BuildVariable CC $nativeCompiler
 Export-BuildVariable CXX $nativeCompiler
 Write-Host "MSVC toolset $env:VCToolsVersion; compiler $((Get-Item $nativeCompiler).VersionInfo.FileVersion) at $nativeCompiler"

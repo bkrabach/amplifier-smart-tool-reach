@@ -19,15 +19,15 @@ spec.loader.exec_module(distribution)
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Requires macOS disk image tools")
 def test_drag_install_disk_image_preserves_application(tmp_path):
-    app = tmp_path / "Reach.app"
-    executable = app / "Contents/MacOS/Reach"
+    app = tmp_path / "Amplifier Reach.app"
+    executable = app / "Contents/MacOS/Amplifier Reach"
     executable.parent.mkdir(parents=True)
     executable.write_text("#!/bin/sh\nexit 0\n")
     executable.chmod(0o755)
     (app / "Contents/Info.plist").write_bytes(
-        plistlib.dumps({"CFBundleIdentifier": "com.bkrabach.reach", "CFBundleExecutable": "Reach"})
+        plistlib.dumps({"CFBundleIdentifier": "com.bkrabach.reach", "CFBundleExecutable": "Amplifier Reach"})
     )
-    image = tmp_path / "Reach.dmg"
+    image = tmp_path / "AmplifierReach.dmg"
     result = distribution.disk_image(app, image)
     assert result["read_only_mount_verified"] and result["applications_shortcut"]
     assert result["sha256"] == hashlib.sha256(image.read_bytes()).hexdigest()
@@ -46,5 +46,5 @@ def test_rejected_notarization_retains_receipt_and_fails(tmp_path, monkeypatch):
     )
     saved = tmp_path / "notarization.json"
     with pytest.raises(RuntimeError, match="did not accept"):
-        distribution.notarize(tmp_path / "Reach.dmg", "local-keychain-profile", saved)
+        distribution.notarize(tmp_path / "AmplifierReach.dmg", "local-keychain-profile", saved)
     assert json.loads(saved.read_text()) == receipt

@@ -1,6 +1,6 @@
 """Exercise an actual Windows download with private state and an owned Edge window.
 
-Run with an installed Reach Python environment. The executable under test supplies
+Run with an installed Amplifier Reach Python environment. The executable under test supplies
 the server/backend; this script is only the HTTP client and fixture launcher.
 """
 
@@ -20,10 +20,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.request import urlopen
 
-from reach.browser import installed_edge
-from reach.errors import ReachError
-from reach.transport import request
-from reach_windows.build_helpers import compile_helper
+from amplifier_reach.browser import installed_edge
+from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.transport import request
+from amplifier_reach_windows.build_helpers import compile_helper
 
 
 def wait_for(fn, description, timeout=20):
@@ -154,10 +154,10 @@ def main():
             assert report["pe_architecture"] == args.expected_architecture
             assert report["system"]["build"]["architecture"] == args.expected_architecture
         with urlopen(local["url"] + "/", timeout=5) as response:
-            assert b"Reach" in response.read()
+            assert b"Amplifier Reach" in response.read()
         wait_for(lambda: edge_pid_path.exists(), "no-argument browser launch")
         dashboard = wait_for(
-            lambda: next((t for t in call("desktop.targets") if "Reach · This device" in t["title"]), None),
+            lambda: next((t for t in call("desktop.targets") if "Amplifier Reach · This device" in t["title"]), None),
             "visible dashboard window",
         )
         report["dashboard_target"] = dashboard
@@ -185,7 +185,7 @@ def main():
         opened = call(
             "browser.open",
             {
-                "url": "data:text/html,<title>Reach packaged browser fixture</title><h1>Packaged browser works</h1>",
+                "url": "data:text/html,<title>Amplifier Reach packaged browser fixture</title><h1>Packaged browser works</h1>",
                 "headless": True,
             },
         )["result"]["target"]
@@ -259,7 +259,7 @@ def main():
         try:
             set_value("must yield", wait_seconds=0)
             raise AssertionError("Recent activity did not yield")
-        except ReachError as error:
+        except AmplifierReachError as error:
             assert error.code == "yielded", error
         # Waiting for idle cannot make a previously chosen action safe to replay.
         # The application may have changed while the person was using it.
@@ -299,7 +299,7 @@ def main():
             {"target": target, "action": "ui.focus", "params": {"selector": {"automation_id": "ReachValue"}}},
         )
         old_work = call("desktop.observe", {"target": target})["work"]
-        interrupted_text = "Reach interrupted " + "x" * 4000
+        interrupted_text = "Amplifier Reach interrupted " + "x" * 4000
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             active = pool.submit(
                 call,
@@ -311,13 +311,13 @@ def main():
                     "work": old_work,
                 },
             )
-            wait_for(lambda: text().startswith("Reach interrupted "), "input began before interruption")
+            wait_for(lambda: text().startswith("Amplifier Reach interrupted "), "input began before interruption")
             interrupted = call("control.stop", {"scope": target["id"]})
             assert interrupted["reason"] == "human_requested"
             try:
                 active.result(timeout=10)
                 raise AssertionError("Interrupted input incorrectly reported success")
-            except ReachError as error:
+            except AmplifierReachError as error:
                 assert error.code == "human_requested", error
                 report["interrupted_input"] = error.as_dict()
         partial_text = text()
@@ -326,7 +326,7 @@ def main():
         try:
             set_value("late input must not run", work=old_work)
             raise AssertionError("Interrupted work was admitted again")
-        except ReachError as error:
+        except AmplifierReachError as error:
             assert error.code == "human_requested", error
         observed = call("desktop.observe", {"target": target})
         fresh = call(
@@ -347,7 +347,7 @@ def main():
         try:
             set_value("pre-restart input must not run", work=before_restart)
             raise AssertionError("Earlier helper incarnation admitted old work")
-        except ReachError as error:
+        except AmplifierReachError as error:
             assert error.code == "human_requested", error
         restarted = call("desktop.observe", {"target": target})
         set_value("fresh work after restart", work=restarted["work"])
@@ -361,7 +361,7 @@ def main():
         # of Playwright's page keyboard API or a screenshot scale change.
         zoom_html = root / "binary-zoom.html"
         zoom_html.write_text(
-            "<!doctype html><h1>Reach binary native keyboard zoom</h1><p id='r'></p>"
+            "<!doctype html><h1>Amplifier Reach binary native keyboard zoom</h1><p id='r'></p>"
             "<script>function show(){document.title='ReachBinaryZoom dpr='+devicePixelRatio.toFixed(3)"
             "+' width='+innerWidth;document.getElementById('r').textContent=document.title;}"
             "setInterval(show,100);show();</script>",

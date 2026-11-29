@@ -8,7 +8,7 @@ final class ModalFixture: NSObject, NSApplicationDelegate {
     @objc func openSheet() {
         guard sheet == nil else { return }
         sheet = NSPanel(contentRect:NSRect(x:0,y:0,width:360,height:150),styleMask:[.titled],backing:.buffered,defer:false)
-        sheet.title = "Reach Modal Sheet"
+        sheet.title = "Amplifier Reach Modal Sheet"
         let field = NSTextField(frame:NSRect(x:20,y:60,width:320,height:26))
         field.setAccessibilityIdentifier("reach-sheet-input")
         sheet.contentView!.addSubview(field)
@@ -20,12 +20,12 @@ final class ModalFixture: NSObject, NSApplicationDelegate {
         // normal app's dialog instead of leaving the fixture without any
         // eligible main window (unlike the real System Settings Open dialog).
         owner = NSWindow(contentRect:NSRect(x:100,y:140,width:600,height:400),styleMask:[.titled,.closable],backing:.buffered,defer:false)
-        owner.title = "Reach Modal Owner"
+        owner.title = "Amplifier Reach Modal Owner"
         owner.makeKeyAndOrderFront(nil)
         owner.makeMain()
         NSApplication.shared.activate(ignoringOtherApps:true)
         panel = NSPanel(contentRect:NSRect(x:180,y:230,width:420,height:230),styleMask:[.titled,.closable],backing:.buffered,defer:false)
-        panel.title = "Reach Modal Fixture"
+        panel.title = "Amplifier Reach Modal Fixture"
         panel.level = .modalPanel
         panel.hidesOnDeactivate = false
         let field = NSTextField(frame:NSRect(x:20,y:140,width:380,height:26))

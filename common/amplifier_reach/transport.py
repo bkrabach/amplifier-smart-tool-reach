@@ -1,0 +1,121 @@
+"""TLS certificates and a tiny authenticated JSON connection."""
+
+import hashlib
+import json
+import socket
+import ssl
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+
+from amplifier_reach.errors import AmplifierReachError
+
+
+def certificate(state_dir):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    root = Path(state_dir)
+    cert, key = root / "certificate.pem", root / "private-key.pem"
+    if not cert.exists() or not key.exists():
+        private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Amplifier Reach device")])
+        now = datetime.now(timezone.utc)
+        signed = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(private.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=5))
+            .not_valid_after(now + timedelta(days=3650))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .sign(private, hashes.SHA256())
+        )
+        key.write_bytes(
+            private.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
+        )
+        key.chmod(0o600)
+        cert.write_bytes(signed.public_bytes(serialization.Encoding.PEM))
+    raw = ssl.PEM_cert_to_DER_cert(cert.read_text())
+    return cert, key, hashlib.sha256(raw).hexdigest()
+
+
+def tls_context(url, fingerprint=None):
+    parsed = urlsplit(url)
+    if not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
+        raise AmplifierReachError("invalid_url", "Use a helper URL without credentials, query or fragment.")
+    if parsed.scheme == "http":
+        if parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+            raise AmplifierReachError(
+                "insecure_route", "Remote helpers require HTTPS. Use the HTTPS pairing link shown by AmplifierReach."
+            )
+        return None
+    if parsed.scheme != "https":
+        raise AmplifierReachError("invalid_url", "Use an http://localhost or https:// device URL.")
+    if not fingerprint:
+        return ssl.create_default_context()
+    # Unverified enrollment fetch is accepted only if its certificate matches the out-of-band pairing fingerprint.
+    fetch = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    fetch.check_hostname = False
+    fetch.verify_mode = ssl.CERT_NONE
+    with socket.create_connection((parsed.hostname, parsed.port or 443), timeout=10) as raw:
+        with fetch.wrap_socket(raw, server_hostname=parsed.hostname) as connection:
+            der = connection.getpeercert(binary_form=True)
+    actual = hashlib.sha256(der).hexdigest()
+    if actual != fingerprint.lower().replace(":", ""):
+        raise AmplifierReachError(
+            "device_identity_changed",
+            "This device's certificate does not match its saved pairing. Verify the target before linking again.",
+        )
+    context = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert(der))
+    context.check_hostname = False  # Stable pinned identity, independent of LAN/Tailscale address changes.
+    return context
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise AmplifierReachError(
+            "redirect_rejected",
+            "The helper redirected this request. Verify its endpoint before changing the saved connection.",
+        )
+
+
+def request(url, path, body=None, token=None, fingerprint=None, timeout=180):
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    req = Request(
+        url.rstrip("/") + path, data=json.dumps(body).encode() if body is not None else None, headers=headers
+    )
+    try:
+        handlers = [HTTPSHandler(context=tls_context(url, fingerprint)), NoRedirect()]
+        if fingerprint or urlsplit(url).hostname in {"localhost", "127.0.0.1", "::1"}:
+            handlers.append(ProxyHandler({}))
+        with build_opener(*handlers).open(req, timeout=timeout) as response:
+            result = json.load(response)
+    except HTTPError as error:
+        try:
+            result = json.load(error)
+        except (ValueError, OSError):
+            raise AmplifierReachError(
+                "http_error", f"Reach returned HTTP {error.code}. Check the helper URL and link."
+            ) from error
+    except (URLError, TimeoutError, OSError) as error:
+        raise AmplifierReachError(
+            "connection_failed",
+            "Could not reach the helper through its saved route. Check that it is running, the route is reachable and its certificate is trusted.",
+            details={"cause": str(error), "effect": "unknown" if body is not None else "none"},
+        ) from error
+    if isinstance(result, dict) and "error" in result:
+        value = result["error"]
+        raise AmplifierReachError(value.get("code", "remote_error"), value["message"], details=value.get("details"))
+    return result

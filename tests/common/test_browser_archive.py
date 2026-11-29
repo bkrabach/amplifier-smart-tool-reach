@@ -2,7 +2,7 @@ import json
 from email.message import EmailMessage
 
 import pytest
-from reach.browser_archive import catalog, convert_mhtml, run_archive
+from amplifier_reach.browser_archive import catalog, convert_mhtml, run_archive
 
 
 async def test_archive_keeps_dormant_inventory_without_wake_and_partial_live_results(tmp_path):

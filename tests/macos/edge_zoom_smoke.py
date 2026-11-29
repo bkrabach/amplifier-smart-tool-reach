@@ -17,8 +17,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from reach.browser import installed_edge
-from reach.errors import ReachError
+from amplifier_reach.browser import installed_edge
+from amplifier_reach.errors import AmplifierReachError
 
 
 class PackagedEngine:
@@ -57,7 +57,7 @@ class PackagedEngine:
             result = json.load(error)
         if "error" in result:
             error = result["error"]
-            raise ReachError(error["code"], error["message"], details=error.get("details"))
+            raise AmplifierReachError(error["code"], error["message"], details=error.get("details"))
         return result
 
     def close(self):
@@ -85,7 +85,7 @@ def main():
     executable = installed_edge()
     if not executable:
         raise RuntimeError("Microsoft Edge is required for the native Edge zoom check")
-    os.environ["REACH_MACOS_HELPER"] = str(args.helper.resolve())
+    os.environ["AMPLIFIER_REACH_MACOS_HELPER"] = str(args.helper.resolve())
     args.output.parent.mkdir(parents=True, exist_ok=True)
     checks = []
     report = {"checks": checks, "started": time.time(), "browser": "Microsoft Edge", "delivery": "native-hid"}
@@ -93,8 +93,8 @@ def main():
         directory = Path(temporary)
         page = directory / "zoom.html"
         page.write_text(
-            "<title>Reach CI Native Zoom</title><h1>Dedicated keyboard zoom fixture</h1>"
-            '<script>function update(){document.title="Reach CI Native Zoom ratio="+'
+            "<title>Amplifier Reach CI Native Zoom</title><h1>Dedicated keyboard zoom fixture</h1>"
+            '<script>function update(){document.title="Amplifier Reach CI Native Zoom ratio="+'
             'devicePixelRatio.toFixed(3)};addEventListener("resize",update);'
             "setInterval(update,100);update()</script>"
         )
@@ -123,7 +123,7 @@ def main():
                     "Selected Edge window Accessibility is unavailable: "
                     + str(view.get("accessibility_error", "no reason supplied"))
                 )
-            match = re.search(r"Reach CI Native Zoom ratio=([0-9.]+)", view["accessibility"].get("title", ""))
+            match = re.search(r"Amplifier Reach CI Native Zoom ratio=([0-9.]+)", view["accessibility"].get("title", ""))
             if not match:
                 raise RuntimeError("Selected Edge window is no longer the owned zoom fixture")
             return float(match[1])
@@ -161,7 +161,7 @@ def main():
                     "desktop.action",
                     {"target": target, "action": "keys", "params": {"keys": value}, "wait_seconds": 30},
                 )
-            except ReachError as error:
+            except AmplifierReachError as error:
                 if error.code != "stopped":
                     # Observe an uncertain result without replaying the key.
                     failure = {"keys": value, "ratio_before": before, "error": str(error)}
@@ -206,7 +206,7 @@ def main():
                     if candidate["pid"] != edge.pid or not candidate.get("onscreen"):
                         continue
                     view = engine.call("desktop.observe", {"target": candidate, "screenshot": False})
-                    if "Reach CI Native Zoom ratio=" in view["accessibility"].get("title", ""):
+                    if "Amplifier Reach CI Native Zoom ratio=" in view["accessibility"].get("title", ""):
                         target = candidate
                         break
                 if target is None:
@@ -226,7 +226,7 @@ def main():
                         "desktop.action",
                         {"target": target, "action": "window_focus", "params": {}, "wait_seconds": 30},
                     )["result"]
-                except ReachError as error:
+                except AmplifierReachError as error:
                     preparation["error"] = str(error)
                     preparation["ratio_after"] = ratio()
                     if str(error) != "Selected app did not acquire foreground focus; input was not sent":
@@ -269,7 +269,7 @@ def main():
             }
             try:
                 key("cmd+=")
-            except ReachError as error:
+            except AmplifierReachError as error:
                 assert error.code == "stopped", error.code
             else:
                 raise AssertionError("Explicit Stop allowed native input")

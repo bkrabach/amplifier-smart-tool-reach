@@ -1,3 +1,3 @@
-from reach.cli import main
+from amplifier_reach.cli import main
 
 raise SystemExit(main())

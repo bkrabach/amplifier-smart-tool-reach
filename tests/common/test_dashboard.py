@@ -4,11 +4,11 @@ import io
 import threading
 
 import pytest
+from amplifier_reach.browser import browser_selection
+from amplifier_reach.engine import Engine
+from amplifier_reach.server import make_server
 from PIL import Image
 from playwright.async_api import async_playwright
-from reach.browser import browser_selection
-from reach.engine import Engine
-from reach.server import make_server
 
 
 def browser_options():
@@ -70,7 +70,7 @@ async def test_dashboard_maps_retina_coordinates_and_allows_fresh_input_after_in
             await page.wait_for_function(
                 "() => document.querySelector('#status').textContent.startsWith('Connected')"
             )
-            await page.locator("#text").fill("Reach")
+            await page.locator("#text").fill("Amplifier Reach")
             await page.locator("#type").click()
             # Wait for both real HTTP actions to finish, rather than asserting dispatch.
             for _ in range(100):
@@ -78,7 +78,7 @@ async def test_dashboard_maps_retina_coordinates_and_allows_fresh_input_after_in
                     break
                 await page.wait_for_timeout(20)
             assert native.actions[0] == ("click", {"x": 20, "y": 10})
-            assert native.actions[1] == ("type", {"text": "Reach"})
+            assert native.actions[1] == ("type", {"text": "Amplifier Reach"})
             await page.locator("#stop").click()
             await page.get_by_role("status").filter(has_text="Current work interrupted").wait_for()
             assert not engine.store.status()["stopped"]
@@ -152,18 +152,18 @@ async def test_real_browser_viewer_click_type_keys_and_observed_form_result(tmp_
             # The displayed screenshot is scaled; click the input's CSS viewport position.
             await screen.click(position={"x": 120 * box["width"] / 1280, "y": 100 * box["height"] / 800})
             await wait_for_read(ui, "document.activeElement.id", "name")
-            await ui.locator("#text").fill("Reach viewer")
+            await ui.locator("#text").fill("Amplifier Reach viewer")
             await ui.locator("#type").click()
-            await wait_for_read(ui, "document.querySelector('#name').value", "Reach viewer")
+            await wait_for_read(ui, "document.querySelector('#name').value", "Amplifier Reach viewer")
             # Keyboard characters and Enter must go through the actual screenshot viewer.
             await screen.focus()
             await ui.keyboard.press("End")
             await ui.keyboard.type("!")
             await ui.keyboard.press("Enter")
-            await wait_for_read(ui, "document.querySelector('output').textContent", "Saved Reach viewer!")
-            assert read("document.querySelector('#name').value") == "Reach viewer!"
+            await wait_for_read(ui, "document.querySelector('output').textContent", "Saved Amplifier Reach viewer!")
+            assert read("document.querySelector('#name').value") == "Amplifier Reach viewer!"
             await ui.locator("#detach").click()
-            assert read("document.querySelector('output').textContent") == "Saved Reach viewer!"
+            assert read("document.querySelector('output').textContent") == "Saved Amplifier Reach viewer!"
             await viewer.close()
     finally:
         server.shutdown()

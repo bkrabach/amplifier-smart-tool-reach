@@ -3,14 +3,14 @@
 from pathlib import Path
 
 import pytest
+from amplifier_reach.browser import configure_browser_cache
 from playwright.async_api import async_playwright
-from reach.browser import configure_browser_cache
 
 
 @pytest.fixture
 async def extension_browser(tmp_path):
     configure_browser_cache()
-    assets = Path(__file__).resolve().parents[2] / "common/reach/extension"
+    assets = Path(__file__).resolve().parents[2] / "common/amplifier_reach/extension"
     async with async_playwright() as pw:
         context = await pw.chromium.launch_persistent_context(
             str(tmp_path / "profile"),

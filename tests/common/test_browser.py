@@ -4,7 +4,7 @@ import threading
 
 import pytest
 import pytest_asyncio
-from reach.browser import BrowserError, BrowserManager
+from amplifier_reach.browser import BrowserError, BrowserManager
 
 
 @pytest_asyncio.fixture
@@ -34,14 +34,14 @@ async def test_observation_and_input_are_bound_to_selected_page(browser):
     assert observed["screenshot"]["width"] == 1280
     assert base64.b64decode(observed["screenshot"]["base64"]).startswith(b"\x89PNG")
     ref = next(e["ref"] for e in observed["elements"] if e["tag"] == "input")
-    await browser.action(first, "type", {"ref": ref, "text": "Reach"})
+    await browser.action(first, "type", {"ref": ref, "text": "Amplifier Reach"})
     await browser.action(first, "keys", {"selector": "#name", "keys": "End"})
     await browser.action(first, "type", {"selector": "#name", "text": "!", "append": True})
     await browser.action(first, "click", {"selector": "button"})
     assert (await browser.observe(first, screenshot=False))["title"] == "clicked"
     assert (await browser.action(first, "eval", {"expression": "document.querySelector('#name').value"}))[
         "result"
-    ] == "Reach!"
+    ] == "Amplifier Reach!"
     assert (await browser.action(second, "eval", {"expression": "document.querySelector('#name').value"}))[
         "result"
     ] == "other page"
@@ -154,7 +154,7 @@ async def test_trusted_external_input_yields_only_affected_page(browser):
     await browser.action(other, "click", {"selector": "button", "wait_seconds": 0})
     await browser.action(target, "click", {"selector": "button", "wait_seconds": 2})
     assert (await browser.observe(target, screenshot=False))["title"] == "saved"
-    # Reach's own input is excluded and does not create a new human pause.
+    # Amplifier Reach's own input is excluded and does not create a new human pause.
     await browser.action(target, "type", {"selector": "input", "text": "agent", "wait_seconds": 0})
 
 
@@ -170,12 +170,12 @@ async def test_browser_viewer_coordinates_and_focused_text_work_on_selected_page
     await browser.observe(first)
     clicked = await browser.action(first, "click", {"x": 70, "y": 60})
     assert clicked["result"]["coordinate_space"] == "CSS viewport pixels"
-    await browser.action(first, "type", {"text": "Reach viewer"})
+    await browser.action(first, "type", {"text": "Amplifier Reach viewer"})
     await browser.action(first, "hover", {"x": 70, "y": 120})
     assert await browser._resolve(first).page.title() == "hovered"
     await browser.action(first, "click", {"x": 70, "y": 120})
     assert await browser._resolve(first).page.title() == "saved"
-    assert await browser._resolve(first).page.locator("input").input_value() == "Reach viewer"
+    assert await browser._resolve(first).page.locator("input").input_value() == "Amplifier Reach viewer"
     assert await browser._resolve(second).page.locator("input").input_value() == "untouched"
 
 

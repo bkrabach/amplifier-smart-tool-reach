@@ -5,8 +5,8 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from reach import intelligence as intel
-from reach.errors import ReachError
+from amplifier_reach import intelligence as intel
+from amplifier_reach.errors import AmplifierReachError
 
 
 def png_data():
@@ -168,7 +168,7 @@ async def test_unsupported_limits_fail_before_runtime(monkeypatch):
 
 def test_model_config_precedence_is_explicit_then_environment_then_file(tmp_path, monkeypatch):
     (tmp_path / "models.json").write_text('{"provider":"openai","model":"file-model"}')
-    monkeypatch.setenv("REACH_MODEL", "environment-model")
+    monkeypatch.setenv("AMPLIFIER_REACH_MODEL", "environment-model")
     assert intel.load_config(state_dir=tmp_path)["model"] == "environment-model"
     assert intel.load_config({"model": "explicit-model"}, tmp_path)["model"] == "explicit-model"
 
@@ -232,7 +232,7 @@ async def test_activity_refresh_replans_without_resume_or_replaying_old_coordina
 
 @pytest.mark.asyncio
 async def test_sustained_activity_waits_without_model_polling_or_stale_action_replay(tmp_path, monkeypatch):
-    from reach.engine import Engine
+    from amplifier_reach.engine import Engine
 
     class Native:
         busy = True
@@ -313,10 +313,10 @@ async def test_waiting_task_never_recovers_stop_or_unknown_effect(monkeypatch, f
     async def executor(method, params):
         calls.append(method)
         if method == "desktop.action":
-            raise ReachError(
+            raise AmplifierReachError(
                 "yielded", "busy", details={"effect": "none", "generations": {"device": 0, "window": 0}}
             )
-        raise ReachError(failure, "do not retry")
+        raise AmplifierReachError(failure, "do not retry")
 
     async def run(_selection, tools, *_args):
         action = next(tool for tool in tools if tool.name == "reach_action")
@@ -337,7 +337,7 @@ async def test_activity_error_without_no_input_and_original_stop_evidence_is_ter
 
     async def executor(method, params):
         calls.append(method)
-        raise ReachError(
+        raise AmplifierReachError(
             "user_active", "activity needs its original no-input and Stop evidence", details=details
         )
 
@@ -370,7 +370,7 @@ async def test_activity_wait_obeys_action_and_elapsed_limits(monkeypatch, limits
 
     async def executor(method, params):
         calls.append((method, params))
-        raise ReachError(
+        raise AmplifierReachError(
             "yielded", "still busy", details={"effect": "none", "generations": {"device": 0, "window": 0}}
         )
 

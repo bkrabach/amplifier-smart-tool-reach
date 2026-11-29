@@ -1,4 +1,4 @@
-"""Check an actual installed folder without importing Reach from the checkout."""
+"""Check an actual installed folder without importing Amplifier Reach from the checkout."""
 
 import argparse
 import errno
@@ -128,7 +128,7 @@ def main():
             result = mcp(
                 "tools/call",
                 {
-                    "name": "reach_call",
+                    "name": "amplifier_reach_call",
                     "arguments": {
                         "method": method,
                         "params": params or {},
@@ -155,10 +155,10 @@ def main():
             assert initialized["protocolVersion"] == "2025-11-25"
             mcp("notifications/initialized")
             assert {tool["name"] for tool in mcp("tools/list")["tools"]} == {
-                "reach_call",
-                "reach_methods",
-                "reach_stop",
-                "reach_resume",
+                "amplifier_reach_call",
+                "amplifier_reach_methods",
+                "amplifier_reach_stop",
+                "amplifier_reach_resume",
             }
             assert mcp_call("system.info")["device_id"] == info["device_id"]
             page = call("browser.open")["result"]["target"]
@@ -177,12 +177,12 @@ def main():
                 {
                     "target": page,
                     "action": "type",
-                    "params": {"selector": "#name", "text": "Reach installed"},
+                    "params": {"selector": "#name", "text": "Amplifier Reach installed"},
                 },
             )
             mcp_call("browser.action", {"target": page, "action": "click", "params": {"selector": "button"}})
             observed = call("browser.observe", {"target": page})
-            assert observed["title"] == "Reach installed"
+            assert observed["title"] == "Amplifier Reach installed"
             assert observed["screenshot"]["base64"]
             call("browser.close", {"target": page})
             call("control.stop")

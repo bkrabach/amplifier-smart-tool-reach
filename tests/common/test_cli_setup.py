@@ -1,18 +1,18 @@
 import json
 
-from reach.cli import main
+from amplifier_reach.cli import main
 
 
 def test_help_selects_parsed_command_not_device_name(capsys):
     assert main(["--device", "open", "--help"]) == 0
     top = capsys.readouterr().out
-    assert '<skill_content name="reach">' in top
+    assert '<skill_content name="amplifier-reach">' in top
     assert main(["--device", "open", "call", "--help"]) == 0
-    assert '# reach call' in capsys.readouterr().out
+    assert '# amplifier-reach call' in capsys.readouterr().out
 
 
 def test_install_diagnostics_do_not_corrupt_result_json(monkeypatch, capsys):
-    import reach.setup as setup
+    import amplifier_reach.setup as setup
 
     def install(*args, **kwargs):
         print("installer progress", file=kwargs["stdout"])

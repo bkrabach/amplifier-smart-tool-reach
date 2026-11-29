@@ -23,7 +23,7 @@ continue using their legacy state folder when it is present. `--state-dir` or
 `AMPLIFIER_REACH_STATE_DIR` selects an explicit location. Pairings do not need to
 be recreated solely because the visible product name changed.
 
-macOS DMGs contain **Amplifier Reach.app**. Copy it to the intended Applications
+macOS DMGs contain **Amplifier Amplifier Reach.app**. Copy it to the intended Applications
 folder, eject the image, and open the installed app. Stable signing/bundle identity
 preserves native grants where the OS allows it. If the OS requests a grant again,
 use the app's setup flow. Windows/Linux archives must remain complete.

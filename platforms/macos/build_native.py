@@ -133,18 +133,18 @@ def build_native(output: Path, revision: str, *, expected_architecture: str | No
         raise ValueError("Native output directory must be empty; preserve earlier qualified products")
     output.mkdir(parents=True, exist_ok=True)
     directory = Path(__file__).parent
-    helper_source = directory / "reach_macos/native/ReachMacOS.swift"
-    launcher_source = directory / "ReachLauncher.swift"
+    helper_source = directory / "amplifier_reach_macos/native/AmplifierReachMacOS.swift"
+    launcher_source = directory / "AmplifierReachLauncher.swift"
     helper_hash = source_hash(helper_source)
     launcher_hash = source_hash(launcher_source)
     spec = importlib.util.spec_from_file_location(
-        "build_reach_helper", directory / "reach_macos/build_helper.py"
+        "build_reach_helper", directory / "amplifier_reach_macos/build_helper.py"
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     app = module.build(output)
-    helper = app / "Contents/MacOS/reach-macos-helper"
-    launcher = output / "Reach"
+    helper = app / "Contents/MacOS/amplifier-reach-macos-helper"
+    launcher = output / "Amplifier Reach"
     subprocess.run(
         [
             "/usr/bin/xcrun",

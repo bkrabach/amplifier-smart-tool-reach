@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "amplifier-smart-tool-reach"
-version = "0.1.3"
+version = "0.2.0"
 description = "Local and remote browser and desktop control for people, agents, and scripts"
 readme = "README.md"
 license = "MIT"
@@ -22,9 +22,9 @@ Repository = "https://github.com/bkrabach/amplifier-smart-tool-reach"
 Documentation = "https://bkrabach.github.io/amplifier-smart-tool-reach/"
 
 [project.scripts]
-reach = "reach.cli:main"
-amplifier-reach = "reach.cli:main"
-amplifier-reach-browser-host = "reach.browser_host:main"
+reach = "amplifier_reach.cli:main"
+amplifier-reach = "amplifier_reach.cli:main"
+amplifier-reach-browser-host = "amplifier_reach.browser_host:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=9", "pytest-asyncio>=1", "ruff>=0.14", "pyinstaller>=6.22"]
@@ -33,7 +33,7 @@ dev = ["pytest>=9", "pytest-asyncio>=1", "ruff>=0.14", "pyinstaller>=6.22"]
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["common/reach", "platforms/macos/reach_macos", "platforms/windows/reach_windows", "platforms/linux/reach_linux"]
+packages = ["common/amplifier_reach", "platforms/macos/amplifier_reach_macos", "platforms/windows/amplifier_reach_windows", "platforms/linux/amplifier_reach_linux"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

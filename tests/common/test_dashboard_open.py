@@ -3,12 +3,12 @@ import threading
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
+import amplifier_reach.browser as browser_module
+import amplifier_reach.dashboard as dashboard_module
 import pytest
-import reach.browser as browser_module
-import reach.dashboard as dashboard_module
-from reach.cli import main
-from reach.engine import Engine
-from reach.server import make_server
+from amplifier_reach.cli import main
+from amplifier_reach.engine import Engine
+from amplifier_reach.server import make_server
 
 
 @pytest.fixture
@@ -37,7 +37,7 @@ def test_reopen_uses_same_local_connection_edge_and_preserves_stop(local_helper,
     state, engine, connection = local_helper
     # A saved remote default must not change which local installation opens.
     (state / "connections.json").write_text(json.dumps({"default": {"url": "https://elsewhere.invalid"}}))
-    monkeypatch.setenv("REACH_STATE_DIR", str(state.parent / "not-selected"))
+    monkeypatch.setenv("AMPLIFIER_REACH_STATE_DIR", str(state.parent / "not-selected"))
     monkeypatch.delenv("BROWSER", raising=False)
     monkeypatch.setattr(browser_module, "installed_edge", lambda: "/installed/edge")
     browser = Mock()

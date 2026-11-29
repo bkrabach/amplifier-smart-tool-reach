@@ -5,12 +5,12 @@ a named private desktop with Xvfb and Openbox. Browser protocol control also wor
 without a desktop. Native Wayland control and AT-SPI accessibility trees are not
 implemented; the capability response says so.
 
-Run `reach setup linux-desktop` for the optional Ubuntu packages: Xvfb, Xauth,
+Run `amplifier-reach setup linux-desktop` for the optional Ubuntu packages: Xvfb, Xauth,
 Openbox, xdotool, xprintidle, scrot, xclip, xterm, xinput and x11-utils. This runs
-the system package manager. A downloaded Reach executable already contains its
+the system package manager. A downloaded Amplifier Reach executable already contains its
 Python dependencies. Microsoft Edge is the preferred browser. Install it from
 [Microsoft](https://www.microsoft.com/edge/download) on Linux x86_64, then run
-`reach setup browser` to detect it. Reach uses a separate profile. When Edge is
+`amplifier-reach setup browser` to detect it. Amplifier Reach uses a separate profile. When Edge is
 unavailable, setup installs Playwright Chromium into the runtime's user cache
 and reports that fallback. Microsoft currently provides no Linux ARM64 Edge
 download, so ARM64 devices use this fallback or an explicitly supplied browser.
@@ -27,11 +27,11 @@ X11 keyboard and pointer input; browser-protocol keys remain a different route.
 
 The activity monitor reads XI2 raw events for the selected display. It excludes
 the X server's XTEST source devices, tracks held physical keys/buttons and cancels
-input at the next action boundary. Reach viewer input is reported through the
+input at the next action boundary. Amplifier Reach viewer input is reported through the
 common control API. Input on another private display does not cancel this one.
 Other programs that inject through XTEST are not classified as physical activity.
 If XI2 monitoring is unavailable, the response reports a weaker idle-timer
-fallback without during-action detection. Stop releases only Reach-held buttons
+fallback without during-action detection. Stop releases only Amplifier Reach-held buttons
 on the active display; it does not release another user's modifiers or sweep all
 desktops. Individual already-delivered OS events cannot be withdrawn.
 

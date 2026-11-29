@@ -10,9 +10,9 @@ import time
 from pathlib import Path
 
 import pytest
+from amplifier_reach_linux.backend import LinuxBackend
+from amplifier_reach_linux.desktop import DesktopManager
 from PIL import Image
-from reach_linux.backend import LinuxBackend
-from reach_linux.desktop import DesktopManager
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux"
@@ -69,7 +69,7 @@ def terminal(backend, desktop):
                 "-geometry",
                 "60x12+150+100",
                 "-title",
-                "Reach synthetic terminal",
+                "Amplifier Reach synthetic terminal",
                 "-e",
                 "/bin/sh",
             ]
@@ -180,7 +180,7 @@ def test_capture_absolute_geometry_and_real_typed_effect(desktop, tmp_path):
     proof = tmp_path / "typed-proof.txt"
     backend.action(target, "type", {"text": f"printf 'Reach typed this' > {proof}"})
     backend.action(target, "keys", {"keys": "Return"})
-    assert wait_for(lambda: proof.read_text() if proof.exists() else None) == "Reach typed this"
+    assert wait_for(lambda: proof.read_text() if proof.exists() else None) == "Amplifier Reach typed this"
 
 
 def test_own_xtest_is_ignored_but_non_xtest_xi2_event_is_seen(desktop):
@@ -322,14 +322,14 @@ def test_interrupted_drag_releases_its_button(desktop, monkeypatch):
 async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_path):
     import asyncio
 
-    from reach.browser import BrowserManager
+    from amplifier_reach.browser import BrowserManager
 
     backend, _, root = desktop
     browser = BrowserManager(tmp_path)
     try:
         try:
             opened = await browser.open(
-                "data:text/html,<title>Reach native zoom proof</title><h1>Reach 200 percent</h1>",
+                "data:text/html,<title>Amplifier Reach native zoom proof</title><h1>Amplifier Reach 200 percent</h1>",
                 headless=False,
                 display=root["display"],
                 xauthority=root["xauthority"],
@@ -337,7 +337,7 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
             )
         except Exception as error:
             if "Executable doesn't exist" in str(error):
-                pytest.skip("Requires reach setup browser")
+                pytest.skip("Requires amplifier-reach setup browser")
             raise
         page = opened["target"]
         native = await asyncio.to_thread(
@@ -346,7 +346,7 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
                 (
                     t
                     for t in backend.targets()
-                    if t.get("kind") == "window" and "Reach native zoom proof" in t.get("title", "")
+                    if t.get("kind") == "window" and "Amplifier Reach native zoom proof" in t.get("title", "")
                 ),
                 None,
             ),
@@ -365,13 +365,13 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
 async def test_native_pointer_modifiers_counts_path_and_wheel_origin(desktop, tmp_path):
     import asyncio
 
-    from reach.browser import BrowserManager
+    from amplifier_reach.browser import BrowserManager
 
     backend, _, root = desktop
     browser = BrowserManager(tmp_path)
     try:
         opened = await browser.open(
-            "data:text/html,<title>Reach pointer protocol fixture</title><body style='height:3000px;background:skyblue'><h1>Pointer fixture</h1><script>window.recorded=[]; for(const type of ['click','dblclick','mousemove','mousedown','mouseup','wheel']) document.addEventListener(type,e=>recorded.push({type,ctrl:e.ctrlKey,shift:e.shiftKey,buttons:e.buttons,x:e.clientX,y:e.clientY,dy:e.deltaY}));</script>",
+            "data:text/html,<title>Amplifier Reach pointer protocol fixture</title><body style='height:3000px;background:skyblue'><h1>Pointer fixture</h1><script>window.recorded=[]; for(const type of ['click','dblclick','mousemove','mousedown','mouseup','wheel']) document.addEventListener(type,e=>recorded.push({type,ctrl:e.ctrlKey,shift:e.shiftKey,buttons:e.buttons,x:e.clientX,y:e.clientY,dy:e.deltaY}));</script>",
             headless=False,
             display=root["display"],
             xauthority=root["xauthority"],
@@ -384,7 +384,7 @@ async def test_native_pointer_modifiers_counts_path_and_wheel_origin(desktop, tm
                 (
                     t
                     for t in backend.targets()
-                    if t.get("kind") == "window" and "Reach pointer protocol fixture" in t.get("title", "")
+                    if t.get("kind") == "window" and "Amplifier Reach pointer protocol fixture" in t.get("title", "")
                 ),
                 None,
             ),

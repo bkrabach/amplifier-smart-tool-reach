@@ -66,7 +66,7 @@ def run(args):
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{args.port}/health", timeout=1) as response:
                     health = json.load(response)
-                if health["name"] == "Reach":
+                if health["name"] == "Amplifier Reach":
                     break
             except (OSError, ValueError):
                 pass
@@ -79,7 +79,7 @@ def run(args):
                 and health["build"]["source_dirty"] is False
             )
         record("bundled_cli_server", health)
-        html = "<title>Reach isolated browser check</title><input id='entry'><button id='copy' onclick='document.querySelector(\"#result\").textContent=document.querySelector(\"#entry\").value'>Copy</button><p id='result'></p>"
+        html = "<title>Amplifier Reach isolated browser check</title><input id='entry'><button id='copy' onclick='document.querySelector(\"#result\").textContent=document.querySelector(\"#entry\").value'>Copy</button><p id='result'></p>"
         opened = call(
             "browser.open",
             {"url": "data:text/html," + urllib.parse.quote(html), "channel": "msedge", "headless": True},
@@ -91,7 +91,7 @@ def run(args):
             {
                 "target": target,
                 "action": "type",
-                "params": {"selector": "#entry", "text": "Reach packaged browser ✓"},
+                "params": {"selector": "#entry", "text": "Amplifier Reach packaged browser ✓"},
             },
         )
         call("browser.action", {"target": target, "action": "click", "params": {"selector": "#copy"}})
@@ -103,7 +103,7 @@ def run(args):
                 "params": {"expression": "document.querySelector('#result').textContent"},
             },
         )["result"]["result"]
-        assert value == "Reach packaged browser ✓", value
+        assert value == "Amplifier Reach packaged browser ✓", value
         record("dom_type_click_and_readback", {"value": value, "native_input": False})
         captured = call("browser.action", {"target": target, "action": "screenshot", "params": {}})["result"][
             "result"

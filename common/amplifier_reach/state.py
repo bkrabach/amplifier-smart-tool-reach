@@ -1,0 +1,214 @@
+"""Small durable store. No secrets or application state live in the checkout."""
+
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+from amplifier_reach.errors import AmplifierReachError
+
+ACCESS_MODES = {"browser-only", "full-computer"}
+
+
+def access_mode(value):
+    if value not in ACCESS_MODES:
+        raise AmplifierReachError("invalid_access_mode", "Choose browser-only or full-computer access.")
+    return value
+
+
+def state_directory():
+    explicit = os.getenv("AMPLIFIER_REACH_STATE_DIR") or os.getenv("REACH_STATE_DIR")
+    if explicit:
+        return Path(explicit).expanduser()
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
+        current, legacy = base / "Amplifier Reach", base / "Reach"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library/Application Support"
+        current, legacy = base / "Amplifier Reach", base / "Reach"
+    else:
+        base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+        current, legacy = base / "amplifier-reach", base / "reach"
+    # Keep identity, pairings and certificates where an existing installation
+    # wrote them. Do not copy a live database or create two authorities.
+    return legacy if not current.exists() and (legacy / "reach.sqlite3").exists() else current
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+class Store:
+    def __init__(self, path=None):
+        self.path = Path(path or state_directory())
+        self.path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.db = self.path / "reach.sqlite3"
+        with self.connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS stops (scope TEXT PRIMARY KEY, generation INTEGER, stopped INTEGER);
+                CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, digest TEXT, state TEXT, result TEXT, updated REAL);
+                CREATE TABLE IF NOT EXISTS links (id TEXT PRIMARY KEY, name TEXT, token_hash TEXT, created REAL);
+                CREATE TABLE IF NOT EXISTS pairing (id INTEGER PRIMARY KEY CHECK(id=1), code_hash TEXT, expires REAL, attempts INTEGER);
+            """)
+            db.execute(
+                "INSERT OR IGNORE INTO settings VALUES (?, ?)",
+                ("device_id", json.dumps(secrets.token_hex(16))),
+            )
+            for table in ("links", "pairing", "operations"):
+                if "access_mode" not in {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
+                    db.execute(
+                        f"ALTER TABLE {table} ADD COLUMN access_mode TEXT NOT NULL DEFAULT 'full-computer'"
+                    )
+            # Older installs persisted Stop. Preserve the epoch/audit identity,
+            # but a past interruption never locks out new work.
+            db.execute("UPDATE stops SET stopped=0 WHERE stopped != 0")
+        if os.name != "nt":
+            self.db.chmod(0o600)
+
+    def connect(self):
+        db = sqlite3.connect(self.db, timeout=15)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def get(self, key, default=None):
+        with self.connect() as db:
+            row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def set(self, key, value):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
+
+    def status(self, scope="device"):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM stops WHERE scope=?", (scope,)).fetchone()
+        return {**dict(row), "stopped": False} if row else {"scope": scope, "generation": 0, "stopped": False}
+
+    def stop(self, scope="device"):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "INSERT INTO stops VALUES (?,1,0) ON CONFLICT(scope) DO UPDATE SET generation=generation+1,stopped=0",
+                (scope,),
+            )
+        return self.status(scope)
+
+    def resume(self, scope, generation):
+        return {
+            **self.status(scope),
+            "deprecated": True,
+            "message": "New work can proceed after idle and a fresh observation. Resume is unnecessary.",
+        }
+
+    def check_stopped(self, scopes):
+        pass  # Compatibility: admission is fenced by epochs, never a stopped latch.
+
+    def begin_operation(self, request_id, method, params, mode="full-computer"):
+        fingerprint = digest([method, params])
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM operations WHERE id=?", (request_id,)).fetchone()
+            if row:
+                if mode == "browser-only" and row["access_mode"] != "browser-only":
+                    raise AmplifierReachError("access_denied", "This operation receipt requires full-computer access.")
+                if row["digest"] != fingerprint:
+                    raise AmplifierReachError("request_conflict", "Request ID was already used for different work.")
+                if row["state"] == "complete":
+                    return json.loads(row["result"])
+                raise AmplifierReachError(
+                    "outcome_unknown",
+                    "This request was already started. Observe the target before submitting new work.",
+                    details={"request_id": request_id, "state": row["state"]},
+                )
+            db.execute(
+                "INSERT INTO operations VALUES (?,?,?,?,?,?)",
+                (request_id, fingerprint, "started", None, time.time(), access_mode(mode)),
+            )
+        return None
+
+    def finish_operation(self, request_id, result, state="complete"):
+        with self.connect() as db:
+            db.execute(
+                "UPDATE operations SET state=?,result=?,updated=? WHERE id=?",
+                (state, json.dumps(result), time.time(), request_id),
+            )
+
+    def operation(self, request_id, mode="full-computer"):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT id,state,result,updated,access_mode FROM operations WHERE id=?", (request_id,)
+            ).fetchone()
+        if not row:
+            raise AmplifierReachError("not_found", "No operation with that request ID exists on this device.")
+        if mode == "browser-only" and row["access_mode"] != "browser-only":
+            raise AmplifierReachError("access_denied", "This receipt requires full-computer access.")
+        item = dict(row)
+        item["result"] = json.loads(item["result"]) if item["result"] else None
+        return item
+
+    def new_pairing_code(self, ttl=300, *, mode="full-computer"):
+        code = f"{secrets.randbelow(100000000):08d}"
+        with self.connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO pairing VALUES (1,?,?,0,?)",
+                (digest(code), time.time() + ttl, access_mode(mode)),
+            )
+        return code
+
+    def pair(self, code, name, *, mode=None):
+        failed = False
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM pairing WHERE id=1").fetchone()
+            if not row or row["expires"] < time.time() or row["attempts"] >= 10:
+                raise AmplifierReachError("pairing_expired", "Open a new pairing code on the target device.")
+            if not secrets.compare_digest(row["code_hash"], digest(str(code))):
+                db.execute("UPDATE pairing SET attempts=attempts+1 WHERE id=1")
+                failed = True
+            else:
+                selected_mode = access_mode(mode or row["access_mode"])
+                if row["access_mode"] == "browser-only" and selected_mode != "browser-only":
+                    raise AmplifierReachError("access_denied", "This pairing code grants browser-only access.")
+                token = secrets.token_urlsafe(32)
+                link_id = secrets.token_hex(8)
+                db.execute(
+                    "INSERT INTO links VALUES (?,?,?,?,?)",
+                    (link_id, str(name)[:120], digest(token), time.time(), selected_mode),
+                )
+                db.execute("DELETE FROM pairing")
+        if failed:
+            raise AmplifierReachError(
+                "pairing_rejected", "That code did not match. Check the target device's current pairing code."
+            )
+        return {
+            "link_id": link_id,
+            "token": token,
+            "device_id": self.get("device_id"),
+            "access_mode": selected_mode,
+        }
+
+    def link_mode(self, link_id):
+        with self.connect() as db:
+            row = db.execute("SELECT access_mode FROM links WHERE id=?", (link_id,)).fetchone()
+        if not row:
+            raise AmplifierReachError("unauthorized", "This link is missing or revoked. Pair with the target again.")
+        return access_mode(row["access_mode"])
+
+    def authenticate(self, token):
+        with self.connect() as db:
+            rows = db.execute("SELECT id,token_hash FROM links").fetchall()
+        return next((r["id"] for r in rows if secrets.compare_digest(r["token_hash"], digest(token))), None)
+
+    def links(self):
+        with self.connect() as db:
+            return [dict(r) for r in db.execute("SELECT id,name,created,access_mode FROM links")]
+
+    def revoke(self, link_id):
+        with self.connect() as db:
+            count = db.execute("DELETE FROM links WHERE id=?", (link_id,)).rowcount
+        return {"revoked": bool(count), "link_id": link_id}

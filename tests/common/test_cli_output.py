@@ -5,11 +5,11 @@ import threading
 from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
-from reach.cli import main
-from reach.client import Reach
-from reach.engine import Engine
-from reach.errors import ReachError
-from reach.server import make_server
+from amplifier_reach.cli import main
+from amplifier_reach.client import AmplifierReach
+from amplifier_reach.engine import Engine
+from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.server import make_server
 
 TITLE = "Window\u200b — café 日本語 🧪"
 
@@ -21,7 +21,7 @@ def title_helper(tmp_path):
 
         def targets(self):
             if self.fail:
-                raise ReachError("target_unavailable", "Cannot read " + TITLE, details={"title": TITLE})
+                raise AmplifierReachError("target_unavailable", "Cannot read " + TITLE, details={"title": TITLE})
             return [{"id": "owned-fixture", "kind": "window", "title": TITLE}]
 
         def release_inputs(self):
@@ -33,7 +33,7 @@ def title_helper(tmp_path):
     thread.start()
     state = tmp_path / "caller"
     try:
-        Reach.pair(
+        AmplifierReach.pair(
             f"http://127.0.0.1:{server.server_port}",
             engine.store.new_pairing_code(),
             state_dir=state,

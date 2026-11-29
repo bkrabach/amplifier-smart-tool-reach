@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
-    "reach_windows_backend", Path(__file__).parents[2] / "platforms/windows/reach_windows/backend.py"
+    "reach_windows_backend", Path(__file__).parents[2] / "platforms/windows/amplifier_reach_windows/backend.py"
 )
 backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
