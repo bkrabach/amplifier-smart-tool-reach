@@ -210,6 +210,13 @@ On macOS, `native.request_permissions` opens the exact native grant flow. OS con
 and browser-managed policy may require the actual user; do not report a grant
 before the capability readback confirms it.
 
+macOS may also show a separate screen-access confirmation after setup. An agent
+with existing authorized native access can use the supported system UI to handle
+it. Identify the exact dialog and control, yield to human activity, then verify
+both the dialog's disappearance and a successful capture. A failed application
+window lookup does not by itself mean a person must intervene. If the available
+OS controls genuinely require the person, ask only for that remaining action.
+
 For existing Edge profiles:
 
 1. Start the helper and run `amplifier-reach setup extension` on the target. It
