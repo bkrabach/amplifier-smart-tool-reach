@@ -11,7 +11,7 @@ async function update() {
   try {
     const s = await chrome.runtime.sendMessage({ type: "status" });
     status.textContent = s.connected
-      ? "Connected to Amplifier AmplifierReach."
+      ? "Connected to Amplifier Reach."
       : s.error || "Open Amplifier Reach on this device to connect.";
   } catch {
     status.textContent = "Extension is starting…";
