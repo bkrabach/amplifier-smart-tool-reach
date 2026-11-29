@@ -323,10 +323,6 @@ class BrowserManager:
             options["channel"] = selection["channel"]
         if selection["executable_path"]:
             options["executable_path"] = selection["executable_path"]
-        if sys.platform == "darwin":
-            from reach_macos.browser_launch import owned_browser_launch_args
-
-            options["args"] = owned_browser_launch_args()
         if display or xauthority:
             launch_env = dict(os.environ)
             if display:

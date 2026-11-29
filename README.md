@@ -5,6 +5,7 @@ agents and scripts, locally or across devices.
 
 [Project site](https://bkrabach.github.io/amplifier-smart-tool-reach/) ·
 [Downloads](https://github.com/bkrabach/amplifier-smart-tool-reach/releases) ·
+[Smart Tools catalog](https://microsoft.github.io/amplifier-smart-tools-catalog/tools/reach/) ·
 [Vision](docs/VISION.md) · [Contracts](contracts/README.md)
 
 Reach lets a capable agent control a browser or desktop directly, or delegate a

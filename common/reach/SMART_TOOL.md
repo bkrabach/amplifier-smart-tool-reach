@@ -1,7 +1,7 @@
 ---
 smart_tool_format: 1
 name: reach
-version: 0.1.3
+version: 0.1.2
 description: >
   Controls local and remote browsers and desktops through ordinary tools or
   natural-language tasks. Use it to operate apps, automate web flows, inspect
@@ -57,9 +57,6 @@ change your system default browser. An explicit `channel` (for example `msedge` 
 `chromium`) or `executable_path` overrides the automatic choice; a failed explicit
 or Edge launch is reported without silently switching browsers. Existing browser
 sessions are attached only through their selected CDP endpoint.
-
-On macOS, Reach-created browsers skip startup application-bundle cloning.
-Reopen these browsers after updating Edge or Chrome.
 
 ```python
 from reach import Reach

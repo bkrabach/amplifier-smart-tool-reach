@@ -43,6 +43,49 @@ updated as part of this release. Earlier provider, MCP and physical-device resul
 remain attributed to their original versions in the
 [0.1.1 receipt](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.1.1/QUALIFICATION.json).
 
+## Standalone-agent acceptance
+
+Additional checks used released 0.1.2 callers, separately from package CI:
+
+| Route | Observed result |
+| --- | --- |
+| Fresh project → existing macOS 0.1.2 helper | Installed Python library, synthetic Edge form input/click/readback, native keyboard zoom to 200% and back to 100%. CLI discovery passed; a connected MCP agent host was not tested. |
+| Raspberry Pi ARM64 host → temporary local helper | Public 0.1.2 CLI identity/capabilities and stdio MCP initialization/tool discovery passed (four tools, 28 operations listed); no desktop input. |
+| Linux ARM64 agent → existing Windows x64 0.1.1 helper | Public 0.1.2 CLI controlled a synthetic Edge form; independent readback verified native keyboard zoom to 200% and reset to 100%. Initial focus failures remain recorded. |
+
+The Pi's managed-agent route remains unqualified. Constellation Instance 0.22.17
+with Runtime 0.15.16 registers HTTP MCP endpoints, while Reach 0.1.2 provides a
+stdio adapter. Its workspace could not launch the host executable, and attaching
+that stdio adapter was rejected before creating the requested session. Direct
+stdio initialization succeeded; `system.info` returned expected `not_linked`
+before pairing. Reach's remote HTTPS device API is not an HTTP MCP endpoint.
+No pairing or remote desktop action occurred in that attempt.
+
+Pi-to-laptop and WSL-to-laptop control also remain pending at Windows Security
+setup. The optional native Windows local-caller check was not run. Temporary
+test links, profiles, callers and credentials were removed; the extracted Pi
+client remains for later testing. Existing installations and Stop records were
+preserved.
+
+These checks retain source `abf76f473f870c485683b8fc173f9d7d07d26059` for 0.1.2
+and `1f43f6c6d2cd8b4aff42aa87de04ed3738ae74db` for the Windows 0.1.1 helper.
+They do not qualify a later package or prove managed HTTP MCP integration.
+
+## Open Mac startup warning
+
+Tracked in [issue #5](https://github.com/bkrabach/amplifier-smart-tool-reach/issues/5).
+
+A physical Mac reported an App Management warning while Reach opened installed
+Microsoft Edge. Browser form control and native keyboard zoom still passed.
+Two proposed launch-flag fixes passed package CI but reproduced the warning
+when tested through a freshly started signed Reach app. They were withdrawn;
+no 0.1.3 release was published. The earlier same-process experiment that showed
+no new warning was insufficient evidence of a fix.
+
+The recorded macOS denials identify the Edge application bundle but do not
+identify the triggering filesystem operation. App Management permissions were
+not changed. The normal installation was restored to the published 0.1.2 build.
+
 ## Limits and history
 
 Linux native control uses X11; Wayland-native input and AT-SPI trees are unavailable.

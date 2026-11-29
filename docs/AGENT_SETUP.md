@@ -51,9 +51,18 @@ commands and MCP. Keep the complete downloaded folder or app together.
 
 ## 3. Choose the calling interface
 
-### MCP
+### MCP over stdio
 
-In an agent host that accepts `mcpServers` configuration, use an absolute
+Reach's `mcp` command uses **stdio**. The agent host must be able to launch the
+executable on the caller. Reach's remote HTTPS listener on port **7332** serves
+the device API; it is **not an HTTP MCP endpoint**.
+
+An HTTP-only MCP host needs a supported transport adapter. Reach does not include
+one. Confirm that integration before pairing; do not use the device API address
+as an MCP URL. A working host CLI alone does not prove a sandboxed or managed
+agent can launch it.
+
+In an agent host that accepts stdio `mcpServers` configuration, use an absolute
 executable path on the **caller**:
 
 ```json
@@ -130,3 +139,4 @@ See [recovery semantics](USAGE.md#yield-stop-and-recovery).
 | Connection fails | Confirm the helper is running and its copied address is reachable from the caller. |
 | A native permission is missing | Open Reach on the target and finish the setup shown there. |
 | No tools appear in the agent | Check that host's MCP connection/error log; a skill file alone does not connect MCP. |
+| Host accepts only HTTP MCP or rejects local programs | Use a supported transport adapter or host integration. Port 7332 is the device API, not MCP. |
