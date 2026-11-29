@@ -395,7 +395,45 @@ async def test_native_pointer_modifiers_counts_path_and_wheel_origin(desktop, tm
         page_state = "({title:document.title,ready:document.readyState,focus:document.hasFocus(),visibility:document.visibilityState,ratio:devicePixelRatio,innerWidth,innerHeight,outerWidth,outerHeight,screenX,screenY,recording:Array.isArray(window.recorded),agent:navigator.userAgent})"
         before = (await browser.action(page, "eval", {"expression": page_state}))["result"]
         assert before["recording"] is True
-        native_before = await asyncio.to_thread(backend.observe, target)
+        # DOM readiness can precede a usable native browser surface: hosted CI
+        # returned a completely white window while readyState was complete.
+        # Observe the known synthetic canvas at every intended input point
+        # before delivering any pointer input. Readback after lost input cannot
+        # repair that admission error, and we never replay the gesture sequence.
+        first_native = await asyncio.to_thread(backend.observe, target)
+        native_before = first_native
+        paint_deadline = time.monotonic() + 10
+        while True:
+            painted = Image.open(io.BytesIO(base64.b64decode(native_before["screenshot"]["base64"]))).convert(
+                "RGB"
+            )
+            ready = all(
+                painted.getpixel(point) == (135, 206, 235)
+                for point in [(220, 250), (200, 250), (250, 290), (300, 250), (330, 300)]
+            )
+            if ready:
+                break
+            if time.monotonic() >= paint_deadline:
+                for name, captured in [("before", first_native), ("failure", native_before)]:
+                    (tmp_path / f"owned-pointer-{name}.png").write_bytes(
+                        base64.b64decode(captured["screenshot"]["base64"])
+                    )
+                (tmp_path / "owned-pointer-metadata.json").write_text(
+                    json.dumps(
+                        {
+                            "phase": "native-paint-readiness",
+                            "input_delivered": False,
+                            "target": target,
+                            "browser_selection": page.get("browser_selection"),
+                            "page": before,
+                            "geometry": native_before["geometry"],
+                        },
+                        indent=2,
+                    )
+                )
+                pytest.fail("The owned browser canvas never painted; no pointer input was sent")
+            await asyncio.sleep(0.1)
+            native_before = await asyncio.to_thread(backend.observe, target)
         receipts = []
 
         async def native_action(name, params):
