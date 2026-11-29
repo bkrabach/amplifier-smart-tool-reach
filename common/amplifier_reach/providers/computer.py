@@ -91,7 +91,9 @@ def _number(value, label):
 def keys(value, *, modifiers=False):
     items = value.split("+") if isinstance(value, str) else value
     if not isinstance(items, list) or any(not isinstance(v, str) or not v for v in items):
-        raise AmplifierReachError("invalid_provider_action", "Supply key names as an array or a + joined chord.")
+        raise AmplifierReachError(
+            "invalid_provider_action", "Supply key names as an array or a + joined chord."
+        )
     result = [_KEYS.get(v.upper(), v) for v in items]
     if modifiers and any(v not in {"Control", "Alt", "Shift", "Meta"} for v in result):
         raise AmplifierReachError(
@@ -156,7 +158,9 @@ def normalize(provider, item, geometry, *, version=None):
         raise AmplifierReachError("invalid_provider_action", "Each provider action must be an object.")
     if provider == "anthropic":
         if item.get("type") != "tool_use" or item.get("toolset_name") != "computer":
-            raise AmplifierReachError("wrong_toolset", "Only computer tool_use blocks belong to this adapter.")
+            raise AmplifierReachError(
+                "wrong_toolset", "Only computer tool_use blocks belong to this adapter."
+            )
         action, args = item.get("name"), item.get("input", {})
     else:
         action, args = item.get("type"), item
@@ -213,7 +217,9 @@ def normalize(provider, item, geometry, *, version=None):
         return "hover", {**geometry.point(point), "modifiers": modifiers}
     if action == "scroll":
         if point is None:
-            raise AmplifierReachError("fresh_coordinate_required", "Scroll needs a current target coordinate.")
+            raise AmplifierReachError(
+                "fresh_coordinate_required", "Scroll needs a current target coordinate."
+            )
         if provider == "openai":
             return "scroll", {
                 **geometry.delta(args.get("scroll_x", 0), args.get("scroll_y", 0)),
@@ -285,12 +291,22 @@ def observation_geometry(observation):
     body = _body(observation)
     shot = body.get("screenshot", {})
     rect = body.get("geometry", body.get("target", {}).get("geometry", {}))
-    viewport = body.get("viewport", {}) or rect.get("target_rect", {})
-    if not viewport and "viewport_width" in rect:
-        viewport = {"width": rect["viewport_width"], "height": rect["viewport_height"]}
+    offset_x = offset_y = 0
     if body.get("target", {}).get("kind") == "browser":
-        rect = viewport or rect
-    return Geometry(shot.get("width"), shot.get("height"), rect.get("width"), rect.get("height"))
+        # A crop/full-page image can start away from the viewport origin. Only
+        # explicitly declared target_rect offsets are input coordinates; native
+        # window geometry x/y are desktop positions and remain target-relative.
+        declared = rect.get("target_rect")
+        if declared:
+            rect = declared
+            offset_x, offset_y = rect.get("x", 0), rect.get("y", 0)
+        elif body.get("viewport"):
+            rect = body["viewport"]
+        elif "viewport_width" in rect:
+            rect = {"width": rect["viewport_width"], "height": rect["viewport_height"]}
+    return Geometry(
+        shot.get("width"), shot.get("height"), rect.get("width"), rect.get("height"), offset_x, offset_y
+    )
 
 
 def _require_features(action, params, advertised):

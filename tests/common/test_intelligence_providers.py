@@ -320,3 +320,28 @@ async def test_partial_physical_activity_waits_then_replans_without_replaying(mo
         "replacement chosen from fresh view",
     ]
     assert result["receipts"][1]["effect"] == "unknown"
+
+
+def test_observation_mapping_preserves_crop_and_full_page_origin():
+    from amplifier_reach.providers.computer import observation_geometry
+
+    observation = {
+        "target": {"kind": "browser"},
+        "screenshot": {"width": 400, "height": 200},
+        "geometry": {"target_rect": {"x": 75, "y": 40, "width": 200, "height": 100}},
+    }
+    cropped = observation_geometry(observation)
+    assert cropped.point([100, 50]) == {"x": 125, "y": 65}
+    observation["geometry"]["target_rect"].update(x=-20, y=-300, width=800, height=1000)
+    observation["screenshot"].update(width=1600, height=2000)
+    full_page = observation_geometry(observation)
+    assert full_page.point([400, 800]) == {"x": 180, "y": 100}
+    # Native monitor/window origins are not offsets inside the bound window.
+    native = observation_geometry(
+        {
+            "target": {"kind": "window"},
+            "screenshot": {"width": 400, "height": 200},
+            "geometry": {"x": 1000, "y": 300, "width": 200, "height": 100},
+        }
+    )
+    assert native.point([100, 50]) == {"x": 50, "y": 25}
