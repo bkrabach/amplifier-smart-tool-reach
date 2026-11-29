@@ -1,7 +1,7 @@
 ---
 smart_tool_format: 1
 name: reach
-version: 0.1.1
+version: 0.1.2
 description: >
   Controls local and remote browsers and desktops through ordinary tools or
   natural-language tasks. Use it to operate apps, automate web flows, inspect
