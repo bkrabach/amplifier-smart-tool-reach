@@ -77,14 +77,16 @@ Tracked in [issue #5](https://github.com/bkrabach/amplifier-smart-tool-reach/iss
 
 A physical Mac reported an App Management warning while Reach opened installed
 Microsoft Edge. Browser form control and native keyboard zoom still passed.
-Two proposed launch-flag fixes passed package CI but reproduced the warning
-when tested through a freshly started signed Reach app. They were withdrawn;
-no 0.1.3 release was published. The earlier same-process experiment that showed
-no new warning was insufficient evidence of a fix.
+Two proposed launch-flag fixes passed package CI but still produced AppBundles
+authorization-denial logs. Those tests did not observe a new visible warning;
+the earlier claim that they reproduced it was too strong. Neither candidate was
+qualified as a warning fix, and both were withdrawn without a 0.1.3 release.
 
-The recorded macOS denials identify the Edge application bundle but do not
-identify the triggering filesystem operation. App Management permissions were
-not changed. The normal installation was restored to the published 0.1.2 build.
+A later, single startup trace on restored 0.1.2 recorded Edge's denied attempt
+to link its installed executable and write a quarantine attribute on a temporary
+path. This narrows the investigation; authorization logs alone do not establish
+whether a user-visible notification appeared. App Management permissions were
+not changed, and the normal installation remains on published 0.1.2.
 
 ## Limits and history
 
