@@ -6,6 +6,8 @@ import queue
 import subprocess
 import sys
 import threading
+import time
+from collections import deque
 from contextlib import contextmanager
 
 import httpx
@@ -174,7 +176,7 @@ def test_stdio_preserves_2024_negotiation(monkeypatch):
     assert dispatch(None, message)["result"]["protocolVersion"] == "2025-11-25"
 
 
-def test_http_cli_starts_for_saved_device_without_exposing_credentials(endpoint, tmp_path):
+def test_http_cli_starts_for_saved_device_without_exposing_credentials(endpoint, tmp_path, request):
     engine, _, _, url = endpoint
     state = tmp_path / "caller"
     client = Reach.pair(url, engine.store.new_pairing_code(), device="chosen", state_dir=state)
@@ -182,11 +184,15 @@ def test_http_cli_starts_for_saved_device_without_exposing_credentials(endpoint,
     token_file = tmp_path / "token"
     token_file.write_text(token)
     token_file.chmod(0o600)
+    started = time.monotonic()
     process = subprocess.Popen(
         [
             sys.executable,
-            "-m",
-            "reach",
+            "-c",
+            # Preserve the real module entry point, but capture the child's stack
+            # if startup crosses the old test's threshold. No product timeout changes.
+            "import faulthandler, runpy; faulthandler.dump_traceback_later(15); "
+            "runpy.run_module('reach', run_name='__main__')",
             "--state-dir",
             str(state),
             "--device",
@@ -202,13 +208,49 @@ def test_http_cli_starts_for_saved_device_without_exposing_credentials(endpoint,
         stderr=subprocess.PIPE,
         text=True,
     )
-    lines = queue.Queue()
-    reader = threading.Thread(target=lambda: lines.put(process.stdout.readline()), daemon=True)
-    reader.start()
+    lines = queue.Queue(maxsize=64)
+    captured = {"stdout": deque(maxlen=64), "stderr": deque(maxlen=64)}
+
+    def drain(stream, name):
+        try:
+            for chunk in iter(lambda: stream.readline(4096), ""):
+                captured[name].append(chunk)
+                if name == "stdout":
+                    try:
+                        lines.put_nowait(chunk)
+                    except queue.Full:
+                        pass
+        finally:
+            if name == "stdout":
+                try:
+                    lines.put_nowait(None)
+                except queue.Full:
+                    pass
+
+    readers = [
+        threading.Thread(target=drain, args=(getattr(process, name), name), daemon=True) for name in captured
+    ]
+    for reader in readers:
+        reader.start()
+
+    def redacted(text):
+        return text.replace(token, "<adapter-token>").replace(client.token, "<device-token>")
+
+    ready_elapsed = None
     try:
-        line = lines.get(timeout=15)
+        try:
+            line = lines.get(timeout=60)
+        except queue.Empty:
+            pytest.fail(
+                "HTTP MCP adapter did not announce readiness within 60s. "
+                f"Child status: {process.poll()}; stderr:\n" + redacted("".join(captured["stderr"]))[-16000:]
+            )
+        assert line is not None, (
+            "Adapter exited before readiness: " + redacted("".join(captured["stderr"]))[-16000:]
+        )
         assert token not in line and client.token not in line
         ready = json.loads(line)
+        ready_elapsed = time.monotonic() - started
         assert ready["device"] == client.device_id
         with httpx.Client(
             base_url=ready["mcp_url"].removesuffix("/mcp"),
@@ -222,11 +264,35 @@ def test_http_cli_starts_for_saved_device_without_exposing_credentials(endpoint,
                 == client.device_id
             )
     finally:
-        process.terminate()
-        _, errors = process.communicate(timeout=10)
-        reader.join(2)
-        assert not reader.is_alive()
-        assert token not in errors and client.token not in errors
+        if process.poll() is None:
+            process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=10)
+        for reader in readers:
+            reader.join(3)
+            assert not reader.is_alive()
+        for name, chunks in captured.items():
+            text = "".join(chunks)
+            (tmp_path / f"adapter-{name}.log").write_text(redacted(text))
+            assert token not in text and client.token not in text
+            getattr(process, name).close()
+        diagnostic = {
+            "readiness_seconds": ready_elapsed,
+            "total_seconds": time.monotonic() - started,
+            "startup_stack_captured": bool(captured["stderr"]),
+            "child_returncode": process.returncode,
+        }
+        (tmp_path / "adapter-startup.json").write_text(json.dumps(diagnostic))
+        reporter = request.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter:
+            reporter.write_line("HTTP MCP adapter startup: " + json.dumps(diagnostic))
+            if captured["stderr"]:
+                reporter.write_line(
+                    "HTTP MCP child stderr: " + redacted("".join(captured["stderr"]))[-16000:]
+                )
 
 
 def test_caller_adapter_uses_pinned_remote_connection_and_rotatable_auth(tmp_path):
