@@ -52,7 +52,7 @@ class Indicator:
 
     def update(self, state):
         with self._lock:
-            self._write(state if state in {"working", "waiting", "cancelling", "idle"} else "working")
+            self._write("idle" if not self._active else state if state in {"working", "waiting", "cancelling", "idle"} else "working")
 
     def end(self):
         with self._lock:
