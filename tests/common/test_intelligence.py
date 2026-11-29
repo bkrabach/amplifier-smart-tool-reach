@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 from reach import intelligence as intel
@@ -346,6 +347,16 @@ async def test_activity_error_without_no_input_and_original_stop_evidence_is_ter
 @pytest.mark.parametrize("limits", [{"max_actions": 2}, {"max_seconds": 0.04}])
 async def test_activity_wait_obeys_action_and_elapsed_limits(monkeypatch, limits):
     calls = []
+    elapsed = 0.0
+
+    async def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    # Windows timers can wake just before a deadline. Exercise the budget
+    # boundary directly instead of depending on a real 40 ms sleep.
+    monkeypatch.setattr(intel, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(intel, "asyncio", SimpleNamespace(sleep=sleep))
 
     async def executor(method, params):
         calls.append((method, params))
@@ -364,5 +375,7 @@ async def test_activity_wait_obeys_action_and_elapsed_limits(monkeypatch, limits
     result = await intel.perform("save", {"id": "window"}, executor, limits=limits)
     assert result["limit_reached"] is True
     assert result["status"] == "partial"
-    assert len(calls) == 2
+    assert [method for method, _ in calls] == ["desktop.action", "control.wait_ready"]
+    if "max_seconds" in limits:
+        assert elapsed == limits["max_seconds"]
     assert all(params.get("wait_seconds", 0) <= limits.get("max_seconds", 120) for _, params in calls)
