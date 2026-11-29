@@ -360,3 +360,71 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
         assert backend.observe(native)["screenshot"]["width"] > 0
     finally:
         await browser.close()
+
+
+async def test_native_pointer_modifiers_counts_path_and_wheel_origin(desktop, tmp_path):
+    import asyncio
+
+    from reach.browser import BrowserManager
+
+    backend, _, root = desktop
+    browser = BrowserManager(tmp_path)
+    try:
+        opened = await browser.open(
+            "data:text/html,<title>Reach pointer protocol fixture</title><body style='height:3000px;background:skyblue'><h1>Pointer fixture</h1><script>window.recorded=[]; for(const type of ['click','dblclick','mousemove','mousedown','mouseup','wheel']) document.addEventListener(type,e=>recorded.push({type,ctrl:e.ctrlKey,shift:e.shiftKey,buttons:e.buttons,x:e.clientX,y:e.clientY,dy:e.deltaY}));</script>",
+            headless=False,
+            display=root["display"],
+            xauthority=root["xauthority"],
+            viewport={"width": 800, "height": 500},
+        )
+        page = opened["target"]
+        target = await asyncio.to_thread(
+            wait_for,
+            lambda: next(
+                (
+                    t
+                    for t in backend.targets()
+                    if t.get("kind") == "window" and "Reach pointer protocol fixture" in t.get("title", "")
+                ),
+                None,
+            ),
+        )
+        await asyncio.to_thread(
+            backend.action,
+            target,
+            "click",
+            {"x": 220, "y": 250, "button": "left", "count": 2, "modifiers": ["Control", "Shift"]},
+        )
+        await asyncio.to_thread(
+            backend.action,
+            target,
+            "drag",
+            {
+                "path": [{"x": 200, "y": 250}, {"x": 250, "y": 290}, {"x": 300, "y": 250}],
+                "modifiers": ["Shift"],
+            },
+        )
+        await asyncio.to_thread(backend.action, target, "hover", {"x": 330, "y": 300})
+        await asyncio.to_thread(
+            backend.action,
+            target,
+            "scroll",
+            {"unit": "wheel_clicks", "direction": "down", "amount": 2, "origin": {"x": 330, "y": 300}},
+        )
+        await asyncio.sleep(0.15)
+        events = (await browser.action(page, "eval", {"expression": "recorded"}))["result"]
+        assert any(e["type"] == "dblclick" and e["ctrl"] and e["shift"] for e in events), events
+        assert any(e["type"] == "mousemove" and e["buttons"] == 1 and e["shift"] for e in events), events
+        assert any(
+            e["type"] == "wheel" and e["dy"] > 0 and not e["ctrl"] and not e["shift"] for e in events
+        ), events
+        assert not backend._held_buttons and not backend._held_keys
+        with pytest.raises(ValueError, match="not pixel"):
+            await asyncio.to_thread(
+                backend.action,
+                target,
+                "scroll",
+                {"unit": "pixels", "delta_y": 100, "origin": {"x": 330, "y": 300}},
+            )
+    finally:
+        await browser.close()

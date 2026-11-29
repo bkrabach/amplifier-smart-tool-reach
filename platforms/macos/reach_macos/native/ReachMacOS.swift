@@ -368,7 +368,7 @@ func keyEvent(_ key: CGKeyCode, down: Bool, flags: CGEventFlags = []) throws {
         else if heldKeys.remove(key) != nil { emit(event) }
     }
 }
-let keyCodes: [String: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,"c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,"4":21,"6":22,"5":23,"=":24,"9":25,"7":26,"-":27,"8":28,"0":29,"]":30,"o":31,"u":32,"[":33,"i":34,"p":35,"enter":36,"return":36,"l":37,"j":38,"'":39,"k":40,";":41,"\\":42,",":43,"/":44,"n":45,"m":46,".":47,"tab":48,"space":49,"`":50,"backspace":51,"escape":53,"esc":53,"delete":117,"home":115,"end":119,"pageup":116,"pagedown":121,"left":123,"right":124,"down":125,"up":126,"f1":122,"f2":120,"f3":99,"f4":118,"f5":96,"f6":97,"f7":98,"f8":100,"f9":101,"f10":109,"f11":103,"f12":111]
+let keyCodes: [String: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,"c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,"4":21,"6":22,"5":23,"=":24,"equal":24,"plus":24,"9":25,"7":26,"-":27,"8":28,"0":29,"]":30,"o":31,"u":32,"[":33,"i":34,"p":35,"enter":36,"return":36,"l":37,"j":38,"'":39,"k":40,";":41,"\\":42,",":43,"/":44,"n":45,"m":46,".":47,"tab":48,"space":49,"`":50,"backspace":51,"escape":53,"esc":53,"delete":117,"home":115,"end":119,"pageup":116,"pagedown":121,"left":123,"right":124,"down":125,"up":126,"arrowleft":123,"arrowright":124,"arrowdown":125,"arrowup":126,"f1":122,"f2":120,"f3":99,"f4":118,"f5":96,"f6":97,"f7":98,"f8":100,"f9":101,"f10":109,"f11":103,"f12":111]
 func parseKeys(_ value: String) throws -> (CGKeyCode, CGEventFlags, [CGKeyCode]) {
     let parts = value.lowercased().split(separator:"+").map(String.init)
     guard let last = parts.last, let code = keyCodes[last] else { throw Failure("Unsupported key name. Use cmd+= for zoom in, cmd+- for zoom out, or a named key such as enter") }
@@ -488,17 +488,19 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
             guard bounds(try selected(target)) == bounds(row) else { throw Failure("Selected window moved; re-observe before continuing") }
         }
         if name == "keys" || name == "key" {
-            let chord = params["keys"] as? String ?? params["key"] as? String ?? ""
+            let chord = params["keys"] as? String ?? (params["keys"] as? [String])?.joined(separator:"+") ?? params["key"] as? String ?? ""
             let (code,flags,modifiers) = try parseKeys(chord)
-            try guardInput("before key chord")
-            for modifier in modifiers { try guardInput("before modifier down"); try keyEvent(modifier,down:true,flags:flags) }
-            try guardInput("before key down"); try keyEvent(code,down:true,flags:flags)
-            Thread.sleep(forTimeInterval:0.02)
-            // Release is mandatory cleanup. Some apps cannot answer AX focus
-            // queries while processing the held chord; waiting here strands
-            // the key until that query times out. Stop may already release it.
-            try keyEvent(code,down:false,flags:flags)
-            for modifier in modifiers.reversed() { try keyEvent(modifier,down:false) }
+            let repetitions = params["repeat"] as? Int ?? 1
+            guard (1...100).contains(repetitions) else { throw Failure("repeat must be between 1 and 100") }
+            for _ in 0..<repetitions {
+                try guardInput("before key chord")
+                for modifier in modifiers { try guardInput("before modifier down"); try keyEvent(modifier,down:true,flags:flags) }
+                try guardInput("before key down"); try keyEvent(code,down:true,flags:flags)
+                Thread.sleep(forTimeInterval:0.02)
+                // Mandatory release cannot wait for an AX query on the receiving app.
+                try keyEvent(code,down:false,flags:flags)
+                for modifier in modifiers.reversed() { try keyEvent(modifier,down:false) }
+            }
         } else if name == "type" || name == "type_text" {
             guard let text = params["text"] as? String, text.utf16.count <= 100000 else { throw Failure("type requires text of at most 100000 UTF-16 units") }
             // Unicode key events avoid changing the person's clipboard.
@@ -511,8 +513,19 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
                 locked { heldKeys.insert(0); emit(down) }
                 locked { if heldKeys.remove(0) != nil { emit(up) } }
             }
-        } else if name == "click" || name == "drag" || name == "scroll" {
-            let p = try point(params,row)
+        } else if ["click","drag","scroll","hover","move"].contains(name) {
+            let path = params["path"] as? [[String:Any]]
+            if name == "drag", let path { guard path.count >= 2 else { throw Failure("drag requires at least two path points") } }
+            let origin = params["origin"] as? [String:Any] ?? path?.first ?? params
+            let p = try point(origin,row)
+            // Validate every path point before any modifier or mouse button is held.
+            let dragPoints: [CGPoint]
+            if name == "drag" {
+                dragPoints = try path?.map { try point($0,row) } ?? [p,point(params,row,x:"to_x",y:"to_y")]
+            } else { dragPoints=[] }
+            let names = params["modifiers"] as? [String] ?? []
+            guard Set(names).count == names.count, names.allSatisfy({ ["Control","Alt","Shift","Meta"].contains($0) }) else { throw Failure("modifiers must be distinct Control, Alt, Shift or Meta names") }
+            let (_,mouseFlags,mouseModifiers) = try parseKeys((names + ["a"]).joined(separator:"+"))
             let selectedWindow = try axWindow(row)
             func pointerMatches(_ at: CGPoint) throws -> Bool {
                 try guardInput()
@@ -540,14 +553,34 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
                 guard ready else { throw Failure("Selected window is covered at the requested point; pointer input was not sent") }
             }
             try guardPointer(p)
-            if name == "scroll" {
-                let dy = params["delta_y"] as? Int ?? 0; let dx = params["delta_x"] as? Int ?? 0
-                guard abs(dy) <= 100000 && abs(dx) <= 100000, let event = CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:2,wheel1:Int32(dy),wheel2:Int32(dx),wheel3:0) else { throw Failure("Invalid scroll delta") }
+            for modifier in mouseModifiers { try guardInput(); try keyEvent(modifier,down:true,flags:mouseFlags) }
+            defer { for modifier in mouseModifiers.reversed() { try? keyEvent(modifier,down:false) } }
+            if name == "hover" || name == "move" {
+                guard let event=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:p,mouseButton:.left) else { throw Failure("Cannot create native pointer event") }
+                event.flags=mouseFlags; emit(event)
+            } else if name == "scroll" {
+                let unit = params["unit"] as? String ?? "pixels"
+                var dy = (params["delta_y"] as? NSNumber)?.doubleValue ?? 0
+                var dx = (params["delta_x"] as? NSNumber)?.doubleValue ?? 0
+                if unit == "wheel_clicks" || unit == "lines" {
+                    let amount = (params["amount"] as? NSNumber)?.doubleValue ?? 1
+                    guard amount.isFinite && amount >= 0 else { throw Failure("Scroll amount must be nonnegative and finite") }
+                    switch params["direction"] as? String {
+                    case "down": dy=amount; dx=0
+                    case "up": dy = -amount; dx=0
+                    case "right": dx=amount; dy=0
+                    case "left": dx = -amount; dy=0
+                    default: throw Failure("Line scroll requires up, down, left or right direction")
+                    }
+                } else if unit != "pixels" { throw Failure("Scroll units must be pixels, lines, or wheel_clicks (one Quartz line event per click)") }
+                // Public deltas follow document directions: positive y scrolls down.
+                guard dy.isFinite && dx.isFinite && abs(dy) <= 100000 && abs(dx) <= 100000,
+                      let event = CGEvent(scrollWheelEvent2Source:nil,units:unit == "pixels" ? .pixel : .line,wheelCount:2,wheel1:Int32(-dy.rounded()),wheel2:Int32(-dx.rounded()),wheel3:0) else { throw Failure("Invalid scroll delta") }
                 // Establish the hover recipient before posting a wheel event.
                 guard let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:p,mouseButton:.left) else { throw Failure("Cannot create native pointer event") }
-                emit(move)
+                move.flags=mouseFlags; emit(move)
                 try guardPointer(p)
-                event.location=p; emit(event)
+                event.location=p; event.flags=mouseFlags; emit(event)
             } else {
                 let buttonName = params["button"] as? String ?? "left"
                 guard ["left","right","middle"].contains(buttonName) else { throw Failure("button must be left, right, or middle") }
@@ -560,25 +593,30 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
                 for n in 1...repetitions {
                     try guardPointer(p)
                     guard let down=CGEvent(mouseEventSource:nil,mouseType:downType,mouseCursorPosition:p,mouseButton:button) else { throw Failure("Cannot create pointer event") }
+                    down.flags=mouseFlags
                     down.setIntegerValueField(.mouseEventClickState,value:Int64(n))
                     locked { heldButtons.insert(number); emit(down) }
                     var destination=p
                     if name == "drag" {
-                        destination=try point(params,row,x:"to_x",y:"to_y")
                         let duration=params["duration"] as? Double ?? 0.3
                         guard duration.isFinite && duration >= 0 && duration <= 10 else { throw Failure("drag duration must be 0–10 seconds") }
-                        let steps=max(1,Int(duration/0.01))
-                        for step in 1...steps {
-                            try guardInput()
-                            let fraction=Double(step)/Double(steps)
-                            let at=CGPoint(x:p.x+(destination.x-p.x)*fraction,y:p.y+(destination.y-p.y)*fraction)
-                            try guardPointer(at)
-                            let type: CGEventType = number == 1 ? .rightMouseDragged : (number == 2 ? .otherMouseDragged : .leftMouseDragged)
-                            if let drag=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:at,mouseButton:button) { emit(drag) }
-                            Thread.sleep(forTimeInterval:duration/Double(steps))
+                        let segmentDuration=duration/Double(dragPoints.count-1)
+                        for index in 1..<dragPoints.count {
+                            let from=dragPoints[index-1]; destination=dragPoints[index]
+                            let steps=max(1,Int(segmentDuration/0.01))
+                            for step in 1...steps {
+                                try guardInput()
+                                let fraction=Double(step)/Double(steps)
+                                let at=CGPoint(x:from.x+(destination.x-from.x)*fraction,y:from.y+(destination.y-from.y)*fraction)
+                                try guardPointer(at)
+                                let type: CGEventType = number == 1 ? .rightMouseDragged : (number == 2 ? .otherMouseDragged : .leftMouseDragged)
+                                if let drag=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:at,mouseButton:button) { drag.flags=mouseFlags; emit(drag) }
+                                Thread.sleep(forTimeInterval:segmentDuration/Double(steps))
+                            }
                         }
                     }
                     if let up=CGEvent(mouseEventSource:nil,mouseType:upType,mouseCursorPosition:destination,mouseButton:button) {
+                        up.flags=mouseFlags
                         up.setIntegerValueField(.mouseEventClickState,value:Int64(n))
                         locked { if heldButtons.remove(number) != nil { emit(up) } }
                     }
@@ -653,7 +691,8 @@ func handle(_ request: [String: Any], admitted: UInt64) throws -> Any {
         refreshMonitorAfterGrant()
         return ["platform":"macos","native":true,"model_required":false,"accessibility":AXIsProcessTrusted(),
                 "screen_capture":CGPreflightScreenCaptureAccess(),"input_monitoring":eventTap != nil,
-                "actions":["keys","type","click","scroll","drag","accessibility","set_value","app_open","window_focus","window_close","window_minimize","clipboard_read","clipboard_write"],
+                "actions":["keys","type","click","hover","move","scroll","drag","accessibility","set_value","app_open","window_focus","window_close","window_minimize","clipboard_read","clipboard_write"],
+                "input_features":["click_count":true,"key_repeat":true,"modifiers":true,"drag_path":true,"scroll_origin":true,"scroll_units":["pixels","lines","wheel_clicks"],"wheel_click_definition":"one Quartz line unit per click","hover":true],
                 "background_actions":["accessibility","set_value","window_close","window_minimize"],
                 "native_input_scope":"desktop","pointer_coordinates":"window-local-points",
                 "permission_setup":permissionSetup()] as [String:Any]

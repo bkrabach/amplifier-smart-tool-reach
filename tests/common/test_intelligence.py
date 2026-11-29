@@ -1,10 +1,20 @@
 import asyncio
+import base64
+import io
 import json
 from types import SimpleNamespace
 
 import pytest
 from reach import intelligence as intel
 from reach.errors import ReachError
+
+
+def png_data():
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (10, 10), "red").save(buffer, format="PNG")
+    return base64.b64encode(buffer.getvalue()).decode()
 
 
 @pytest.mark.asyncio
@@ -166,14 +176,14 @@ def test_model_config_precedence_is_explicit_then_environment_then_file(tmp_path
 @pytest.mark.asyncio
 async def test_nested_screenshot_becomes_native_image_part(monkeypatch):
     async def executor(*_args):
-        return {"result": {"result": {"mime_type": "image/png", "base64": "aW1hZ2U=", "width": 10}}}
+        return {"result": {"result": {"mime_type": "image/png", "base64": png_data(), "width": 10}}}
 
     async def run(_selection, tools, *_args):
         action = next(t for t in tools if t.name == "reach_action")
         parts = await action.handler({"action": "screenshot", "params": {}}, None)
         assert [p.type for p in parts] == ["text", "image"]
-        assert "aW1hZ2U=" not in parts[0].text
-        assert parts[1].data == "aW1hZ2U="
+        assert png_data() not in parts[0].text
+        assert parts[1].data == png_data()
         return {"state": "success", "usage": None}
 
     monkeypatch.setattr(intel, "_run_agent", run)
@@ -194,7 +204,7 @@ async def test_activity_refresh_replans_without_resume_or_replaying_old_coordina
                     "effect": "none",
                     "observation": {
                         "button": {"x": 80, "y": 90},
-                        "screenshot": {"mime_type": "image/png", "base64": "aW1hZ2U="},
+                        "screenshot": {"mime_type": "image/png", "base64": png_data()},
                     },
                 }
             }

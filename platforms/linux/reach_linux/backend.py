@@ -2,6 +2,7 @@
 
 import base64
 import json
+import math
 import os
 import re
 import shutil
@@ -25,6 +26,7 @@ class LinuxBackend:
         self._monitors = {}
         self._active_target = None
         self._held_buttons = set()
+        self._held_keys = set()
         self._input_lock = threading.RLock()
 
     def set_cancel_event(self, event):
@@ -40,6 +42,15 @@ class LinuxBackend:
             "accessibility": False,
             "activity_sensor": "xinput_xi2_raw" if shutil.which("xinput") else "idle_fallback",
             "activity_limits": "XI2 excludes XTEST sources. Reach viewer input is reported separately; other synthetic injectors are not physical activity.",
+            "input_features": {
+                "click_count": True,
+                "key_repeat": True,
+                "modifiers": True,
+                "drag_path": True,
+                "scroll_origin": True,
+                "scroll_units": ["wheel_clicks"],
+                "hover": True,
+            },
             "wayland_native": False,
             "wayland_remedy": "Use a Reach private desktop or browser protocol on this build.",
             "actions": [
@@ -47,6 +58,8 @@ class LinuxBackend:
                 "keys",
                 "type",
                 "click",
+                "hover",
+                "move",
                 "scroll",
                 "drag",
                 "focus",
@@ -204,7 +217,7 @@ class LinuxBackend:
                 with self._input_lock:
                     active = self._active_target
                     if active is not None and self._env(active)["DISPLAY"] == display:
-                        self.cancel.set()
+                        self.release_inputs()
 
             monitor = InputMonitor(env, on_activity)
             self._monitors[display] = monitor
@@ -245,6 +258,12 @@ class LinuxBackend:
         # modifiers or all private displays can interfere with another caller.
         with self._input_lock:
             if self._active_target is not None:
+                for key in list(self._held_keys):
+                    try:
+                        self._run(self._active_target, ["xdotool", "keyup", key])
+                    except RuntimeError:
+                        pass
+                    self._held_keys.discard(key)
                 for button in list(self._held_buttons):
                     try:
                         self._run(self._active_target, ["xdotool", "mouseup", str(button)])
@@ -267,12 +286,130 @@ class LinuxBackend:
             return self._action(target, action, params)
         finally:
             with self._input_lock:
+                for key in list(self._held_keys):
+                    try:
+                        self._run(target, ["xdotool", "keyup", key])
+                    finally:
+                        self._held_keys.discard(key)
                 for button in list(self._held_buttons):
                     try:
                         self._run(target, ["xdotool", "mouseup", str(button)])
                     finally:
                         self._held_buttons.discard(button)
                 self._active_target = None
+
+    def _pointer_action(self, target, action, params):
+        geometry = self._geometry(target)
+        button = {"left": 1, "middle": 2, "right": 3, "back": 8, "forward": 9}.get(
+            params.get("button"), params.get("button", 1)
+        )
+        if type(button) is not int or button not in {1, 2, 3, 8, 9}:
+            raise ValueError("button must be left, middle, right, back or forward.")
+        count = params.get("count", 1)
+        if type(count) is not int or not 1 <= count <= 3:
+            raise ValueError("count must be 1, 2 or 3.")
+        mapping = {"Control": "Control_L", "Alt": "Alt_L", "Shift": "Shift_L", "Meta": "Super_L"}
+        modifiers = params.get("modifiers", [])
+        if not isinstance(modifiers, list) or any(key not in mapping for key in modifiers):
+            raise ValueError("modifiers must be a list of Control, Alt, Shift or Meta.")
+
+        def point(value):
+            if not isinstance(value, dict):
+                raise ValueError("A pointer coordinate needs x and y.")
+            x, y = value.get("x"), value.get("y")
+            if any(type(v) not in (int, float) or not math.isfinite(v) for v in [x, y]):
+                raise ValueError("Pointer coordinates must be finite numbers.")
+            if not 0 <= x < geometry["width"] or not 0 <= y < geometry["height"]:
+                raise ValueError("Pointer coordinate is outside the selected window; observe again.")
+            return round(x + geometry["x"]), round(y + geometry["y"])
+
+        path = params.get("path")
+        if action == "drag":
+            if path is None:
+                path = [
+                    {"x": params.get("x"), "y": params.get("y")},
+                    {"x": params.get("to_x"), "y": params.get("to_y")},
+                ]
+            if not isinstance(path, list) or len(path) < 2:
+                raise ValueError("drag needs a path with at least two points.")
+            points = [point(item) for item in path]
+        else:
+            location = params.get("origin", params)
+            if action == "scroll" and "x" not in location:
+                location = {"x": geometry["width"] / 2, "y": geometry["height"] / 2}
+            points = [point(location)]
+        if action == "scroll":
+            unit = params.get("unit", "wheel_clicks")
+            if unit != "wheel_clicks" or "delta_x" in params or "delta_y" in params:
+                raise ValueError(
+                    "X11 scroll supports integer wheel_clicks, not pixel deltas. Use direction/amount or a browser pixel-scroll route."
+                )
+            direction = params.get("direction")
+            if direction is None:
+                delta = params.get("delta", params.get("dy", 3))
+                direction, amount = ("down" if delta >= 0 else "up"), abs(delta)
+            else:
+                amount = params.get("amount", 1)
+            if direction not in {"up", "down", "left", "right"} or type(amount) is not int or amount < 0:
+                raise ValueError("scroll requires up/down/left/right and a nonnegative integer amount.")
+            wheel_button = {"up": 4, "down": 5, "left": 6, "right": 7}[direction]
+
+        def check():
+            if self.cancel.is_set():
+                raise RuntimeError("Pointer input interrupted; observe before a new attempt.")
+            self._check(target)
+            if self._geometry(target) != geometry:
+                raise RuntimeError("Selected window moved; observe before a new attempt.")
+            if target.get("window_id"):
+                active = self._run(target, ["xdotool", "getactivewindow"])
+                if int(active) != int(target["window_id"]):
+                    raise RuntimeError("Selected window lost focus; no further pointer input was sent.")
+
+        def move(at):
+            with self._input_lock:
+                check()
+                self._run(target, ["xdotool", "mousemove", str(at[0]), str(at[1])])
+
+        try:
+            for modifier in modifiers:
+                with self._input_lock:
+                    check()
+                    key = mapping[modifier]
+                    self._held_keys.add(key)
+                    self._run(target, ["xdotool", "keydown", key])
+            move(points[0])
+            if action == "scroll":
+                for _ in range(amount):
+                    with self._input_lock:
+                        check()
+                        self._run(target, ["xdotool", "click", str(wheel_button)])
+            elif action in {"click", "drag"}:
+                for _ in range(count if action == "click" else 1):
+                    with self._input_lock:
+                        check()
+                        self._held_buttons.add(button)
+                        self._run(target, ["xdotool", "mousedown", str(button)])
+                    if action == "drag":
+                        for first, last in zip(points, points[1:]):
+                            for step in range(1, 11):
+                                move(
+                                    (
+                                        round(first[0] + (last[0] - first[0]) * step / 10),
+                                        round(first[1] + (last[1] - first[1]) * step / 10),
+                                    )
+                                )
+                    with self._input_lock:
+                        self._run(target, ["xdotool", "mouseup", str(button)])
+                        self._held_buttons.discard(button)
+        finally:
+            # Cleanup never waits for focus/identity/idle admission.
+            with self._input_lock:
+                for held in list(self._held_buttons):
+                    self._run(target, ["xdotool", "mouseup", str(held)])
+                    self._held_buttons.discard(held)
+                for key in list(self._held_keys):
+                    self._run(target, ["xdotool", "keyup", key])
+                    self._held_keys.discard(key)
 
     def _action(self, target, action, params):
         self._check(target)
@@ -304,7 +441,17 @@ class LinuxBackend:
                 keys = [keys]
             if not keys:
                 raise ValueError("key requires keys, a string or list of xdotool key combinations.")
-            for key in keys:
+            repeat = params.get("repeat", 1)
+            if type(repeat) is not int or not 1 <= repeat <= 100:
+                raise ValueError("repeat must be an integer from 1 to 100.")
+            for key in keys * repeat:
+                key = (
+                    str(key)
+                    .replace("Meta", "super")
+                    .replace("Enter", "Return")
+                    .replace("Arrow", "")
+                    .replace("Space", "space")
+                )
                 if self.cancel.is_set():
                     raise RuntimeError("Key sequence yielded to user activity or Stop.")
                 self._run(target, ["xdotool", "key", str(key)])
@@ -313,46 +460,8 @@ class LinuxBackend:
                 if self.cancel.is_set():
                     raise RuntimeError("Typing yielded to user activity or Stop.")
                 self._run(target, ["xdotool", "type", "--delay", "1", "--", chunk])
-        elif action == "click":
-            geometry = self._geometry(target)
-            x, y = int(params["x"]) + geometry["x"], int(params["y"]) + geometry["y"]
-            self._run(
-                target,
-                ["xdotool", "mousemove", "--sync", str(x), str(y), "click", str(params.get("button", 1))],
-            )
-        elif action == "scroll":
-            delta = int(params.get("delta", params.get("dy", 3)))
-            for _ in range(min(abs(delta), 100)):
-                if self.cancel.is_set():
-                    raise RuntimeError("Scroll yielded to user activity or Stop.")
-                self._run(target, ["xdotool", "click", "5" if delta > 0 else "4"])
-        elif action == "drag":
-            g = self._geometry(target)
-            self._run(
-                target,
-                [
-                    "xdotool",
-                    "mousemove",
-                    str(int(params["x"]) + g["x"]),
-                    str(int(params["y"]) + g["y"]),
-                    "mousedown",
-                    "1",
-                ],
-            )
-            with self._input_lock:
-                self._held_buttons.add(1)
-            try:
-                for n in range(1, 11):
-                    if self.cancel.is_set():
-                        raise RuntimeError("Drag yielded to user activity or Stop.")
-                    x = params["x"] + (params["to_x"] - params["x"]) * n / 10 + g["x"]
-                    y = params["y"] + (params["to_y"] - params["y"]) * n / 10 + g["y"]
-                    self._run(target, ["xdotool", "mousemove", str(int(x)), str(int(y))])
-            finally:
-                with self._input_lock:
-                    if 1 in self._held_buttons:
-                        self._run(target, ["xdotool", "mouseup", "1"])
-                        self._held_buttons.discard(1)
+        elif action in {"click", "hover", "move", "scroll", "drag"}:
+            self._pointer_action(target, action, params)
         elif action == "close":
             self._run(target, ["xdotool", "windowclose", str(target["window_id"])])
         elif action != "focus":

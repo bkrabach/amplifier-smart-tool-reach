@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import ctypes as C
 import json
+import math
 import os
 import struct
 import subprocess
@@ -125,6 +126,10 @@ KEYS = {
     "pageup": 0x21,
     "pagedown": 0x22,
     "left": 0x25,
+    "arrowleft": 0x25,
+    "arrowup": 0x26,
+    "arrowright": 0x27,
+    "arrowdown": 0x28,
     "up": 0x26,
     "right": 0x27,
     "down": 0x28,
@@ -351,6 +356,8 @@ class WindowsBackend:
                 "key",
                 "type",
                 "click",
+                "hover",
+                "move",
                 "scroll",
                 "drag",
                 "focus",
@@ -364,6 +371,15 @@ class WindowsBackend:
                 "clipboard.read",
                 "clipboard.write",
             ],
+            "input_features": {
+                "click_count": True,
+                "key_repeat": True,
+                "modifiers": True,
+                "drag_path": True,
+                "scroll_origin": True,
+                "scroll_units": ["wheel_clicks", "wheel_delta"],
+                "hover": True,
+            },
             "background": {
                 "ui.set_value": "background=true: UIA2 ValuePattern with automatic focus disabled; app-dependent",
                 "native_input": False,
@@ -708,6 +724,8 @@ class WindowsBackend:
             and geometry["y"] <= y < geometry["y"] + geometry["height"]
         ):
             raise WindowsBackendError("Pointer coordinates lie outside the selected window")
+        if not self.u.MonitorFromPoint(W.POINT(x, y), 0):
+            raise WindowsBackendError("Pointer coordinate is outside the physical monitors; observe again.")
         hit = self.u.WindowFromPoint(W.POINT(x, y))
         if self.u.GetAncestor(hit, 2) != hwnd:
             raise WindowsBackendError(
@@ -725,10 +743,17 @@ class WindowsBackend:
             self._send(INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, 0xC001, 0, INPUT_TAG)))
 
     def _button(self, name, up=False):
-        flags = {"left": (2, 4), "right": (8, 16), "middle": (32, 64)}
+        flags = {
+            "left": (2, 4),
+            "right": (8, 16),
+            "middle": (32, 64),
+            "back": (0x80, 0x100),
+            "forward": (0x80, 0x100),
+        }
         if name not in flags:
-            raise ValueError("button must be left, right or middle")
-        self._send(INPUT(type=0, mi=MOUSEINPUT(0, 0, 0, flags[name][up], 0, INPUT_TAG)))
+            raise ValueError("button must be left, right, middle, back or forward")
+        data = 1 if name == "back" else 2 if name == "forward" else 0
+        self._send(INPUT(type=0, mi=MOUSEINPUT(0, 0, data, flags[name][up], 0, INPUT_TAG)))
 
     def release_inputs(self):
         with self._input_lock:
@@ -750,6 +775,115 @@ class WindowsBackend:
             if errors:
                 raise WindowsBackendError("Could not release all held input: " + "; ".join(errors))
 
+    def _pointer_action(self, hwnd, action, params):
+        modifiers = params.get("modifiers", [])
+        mapping = {"Control": 0x11, "Alt": 0x12, "Shift": 0x10, "Meta": 0x5B}
+        if (
+            not isinstance(modifiers, list)
+            or any(key not in mapping for key in modifiers)
+            or len(set(modifiers)) != len(modifiers)
+        ):
+            raise ValueError("modifiers must be distinct Control, Alt, Shift or Meta names")
+        button = params.get("button", "left")
+        if button not in {"left", "middle", "right", "back", "forward"}:
+            raise ValueError("Unsupported pointer button")
+        count = params.get("count", 1)
+        if type(count) is not int or not 1 <= count <= 3:
+            raise ValueError("count must be 1, 2 or 3")
+        geometry = self._geometry(hwnd)
+        path = params.get("path")
+        if action == "drag":
+            if path is None:
+                path = [
+                    {"x": params.get("x"), "y": params.get("y")},
+                    {"x": params.get("to_x"), "y": params.get("to_y")},
+                ]
+            if not isinstance(path, list) or len(path) < 2:
+                raise ValueError("drag needs at least two path points")
+        else:
+            origin = params.get("origin", params)
+            if action == "scroll" and "x" not in origin:
+                origin = {"x": geometry["width"] // 2, "y": geometry["height"] // 2}
+            path = [origin]
+        # Validate the whole path before pressing any key or button.
+        points = [
+            self._point(hwnd, {**point, "coordinate_space": params.get("coordinate_space", "window")})
+            for point in path
+        ]
+        if action == "scroll":
+            unit = params.get("unit", "wheel_delta")
+            if unit == "pixels" or "delta_x" in params or "delta_y" in params:
+                raise ValueError(
+                    "Windows SendInput scroll uses wheel_delta (120 per notch) or wheel_clicks, not pixels. Use those units or a browser pixel-scroll route."
+                )
+            if unit == "wheel_clicks":
+                direction, amount = params.get("direction"), params.get("amount", 1)
+                if (
+                    direction not in {"up", "down", "left", "right"}
+                    or type(amount) not in (int, float)
+                    or not math.isfinite(amount)
+                    or amount < 0
+                ):
+                    raise ValueError("wheel_clicks requires direction and a nonnegative finite amount")
+                delta = round(amount * 120) * (-1 if direction in {"down", "left"} else 1)
+                horizontal = direction in {"left", "right"}
+            elif unit == "wheel_delta":
+                delta = params.get("delta", params.get("amount", -120))
+                if type(delta) is not int:
+                    raise ValueError("wheel_delta must be an integer (120 per notch)")
+                horizontal = bool(params.get("horizontal", False))
+            else:
+                raise ValueError("Scroll unit must be wheel_delta or wheel_clicks")
+
+        def check_geometry():
+            self._check(hwnd)
+            if self._geometry(hwnd) != geometry:
+                raise WindowsBackendError("Selected window moved during input; observe again")
+
+        try:
+            for name in modifiers:
+                with self._input_lock:
+                    check_geometry()
+                    vk = mapping[name]
+                    if self.u.GetAsyncKeyState(vk) & 0x8000:
+                        raise WindowsBackendError("A requested modifier is already held; wait for idle")
+                    self._held_keys.append((vk, 0))
+                    self._key_event(vk)
+            self._move(hwnd, *points[0])
+            if action == "scroll":
+                with self._input_lock:
+                    check_geometry()
+                    self._send(
+                        INPUT(
+                            type=0,
+                            mi=MOUSEINPUT(
+                                0, 0, delta & 0xFFFFFFFF, 0x1000 if horizontal else 0x800, 0, INPUT_TAG
+                            ),
+                        )
+                    )
+            elif action in {"click", "drag"}:
+                for _ in range(count if action == "click" else 1):
+                    with self._input_lock:
+                        check_geometry()
+                        self._held_buttons.add(button)
+                        self._button(button)
+                    if action == "drag":
+                        for first, last in zip(points, points[1:]):
+                            for step in range(1, 21):
+                                check_geometry()
+                                x, y = (
+                                    round(first[0] + (last[0] - first[0]) * step / 20),
+                                    round(first[1] + (last[1] - first[1]) * step / 20),
+                                )
+                                self._point(hwnd, {"x": x, "y": y, "coordinate_space": "screen"})
+                                self._move(hwnd, x, y)
+                                time.sleep(0.01)
+                    with self._input_lock:
+                        self._button(button, True)
+                        self._held_buttons.discard(button)
+        finally:
+            self.release_inputs()
+
     def action(self, target, action, params):
         aliases = {"press": "key", "keys": "key", "type_text": "type", "activate": "focus"}
         action = aliases.get(action, action)
@@ -765,13 +899,17 @@ class WindowsBackend:
                     return self._uia(hwnd, action, params)
                 if action.startswith("clipboard."):
                     return self._clipboard(hwnd, action, params)
-                if action not in ("key", "type", "click", "scroll", "drag", "focus"):
+                if action not in ("key", "type", "click", "hover", "move", "scroll", "drag", "focus"):
                     raise WindowsBackendError(
                         f"Unsupported Windows action {action!r}; inspect capabilities()"
                     )
                 self._foreground(hwnd)
                 if action == "key":
-                    self._chord(hwnd, params.get("keys", params.get("key", "")))
+                    repeat = params.get("repeat", 1)
+                    if type(repeat) is not int or not 1 <= repeat <= 100:
+                        raise ValueError("repeat must be an integer from 1 to 100")
+                    for _ in range(repeat):
+                        self._chord(hwnd, params.get("keys", params.get("key", "")))
                 elif action == "type":
                     encoded = str(params["text"]).encode("utf-16-le")
                     for (scan,) in struct.iter_unpack("<H", encoded):
@@ -782,44 +920,8 @@ class WindowsBackend:
                             self._key_event(0, True, scan)
                             self._held_keys.pop()
                         time.sleep(0.002)
-                elif action in ("click", "drag"):
-                    x, y = self._point(hwnd, params)
-                    self._move(hwnd, x, y)
-                    button = params.get("button", "left")
-                    if button not in ("left", "right", "middle"):
-                        raise ValueError("button must be left, right or middle")
-                    with self._input_lock:
-                        self._check(hwnd)
-                        self._held_buttons.add(button)
-                        self._button(button)
-                    if action == "drag":
-                        tx, ty = self._point(hwnd, params, "to_")
-                        for step in range(1, 21):
-                            self._move(hwnd, round(x + (tx - x) * step / 20), round(y + (ty - y) * step / 20))
-                            time.sleep(0.01)
-                    self.release_inputs()
-                elif action == "scroll":
-                    location = params
-                    if "x" not in params:
-                        geometry = self._geometry(hwnd)
-                        location = {"x": geometry["width"] // 2, "y": geometry["height"] // 2}
-                    self._move(hwnd, *self._point(hwnd, location))
-                    amount = int(params.get("delta", params.get("amount", -120)))
-                    with self._input_lock:
-                        self._check(hwnd)
-                        self._send(
-                            INPUT(
-                                type=0,
-                                mi=MOUSEINPUT(
-                                    0,
-                                    0,
-                                    amount & 0xFFFFFFFF,
-                                    0x1000 if params.get("horizontal") else 0x800,
-                                    0,
-                                    INPUT_TAG,
-                                ),
-                            )
-                        )
+                elif action in ("click", "drag", "hover", "move", "scroll"):
+                    self._pointer_action(hwnd, action, params)
                 return {
                     "target": self._window(hwnd),
                     "action": action,

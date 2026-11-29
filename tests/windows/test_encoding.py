@@ -124,5 +124,66 @@ class EncodingTests(unittest.TestCase):
         self.assertTrue(all(x < 0 for x, _ in checked))
 
 
+class PointerProtocolTests(unittest.TestCase):
+    def fixture(self):
+        instance = object.__new__(backend.WindowsBackend)
+        instance._input_lock = threading.RLock()
+        instance._held_keys = []
+        instance._held_buttons = set()
+        instance.u = SimpleNamespace(GetAsyncKeyState=lambda key: 0)
+        instance._geometry = lambda hwnd: {"x": 10, "y": 20, "width": 500, "height": 500}
+        instance._point = lambda hwnd, point: (point["x"], point["y"])
+        instance._check = lambda hwnd=None: None
+        events = []
+        instance._move = lambda hwnd, x, y: events.append(("move", x, y))
+        instance._button = lambda name, up=False: events.append(("button", name, up))
+        instance._key_event = lambda key, up=False, scan=0: events.append(("key", key, up))
+        instance._send = lambda event: events.append(("wheel", event.mi.mouseData, event.mi.dwFlags))
+        return instance, events
+
+    def test_modified_double_click_releases_owned_modifier_and_each_button(self):
+        instance, events = self.fixture()
+        instance._pointer_action(10, "click", {"x": 20, "y": 30, "count": 2, "modifiers": ["Control"]})
+        self.assertEqual(events[0], ("key", 0x11, False))
+        self.assertEqual(
+            [e for e in events if e[0] == "button"], [("button", "left", False), ("button", "left", True)] * 2
+        )
+        self.assertEqual(events[-1], ("key", 0x11, True))
+        self.assertFalse(instance._held_keys or instance._held_buttons)
+
+    def test_drag_visits_intermediate_point_and_releases_after_interruption(self):
+        instance, events = self.fixture()
+        with patch.object(backend.time, "sleep"):
+            instance._pointer_action(
+                10,
+                "drag",
+                {
+                    "path": [{"x": 10, "y": 10}, {"x": 50, "y": 80}, {"x": 100, "y": 10}],
+                    "modifiers": ["Shift"],
+                },
+            )
+        self.assertIn(("move", 50, 80), events)
+        self.assertIn(("move", 100, 10), events)
+        self.assertFalse(instance._held_keys or instance._held_buttons)
+        instance._move = lambda *args: (_ for _ in ()).throw(backend.WindowsBackendError("interrupted"))
+        with self.assertRaisesRegex(backend.WindowsBackendError, "interrupted"):
+            instance._pointer_action(10, "click", {"x": 20, "y": 30, "modifiers": ["Control"]})
+        self.assertFalse(instance._held_keys or instance._held_buttons)
+
+    def test_wheel_units_are_not_pixel_approximations(self):
+        instance, events = self.fixture()
+        with self.assertRaisesRegex(ValueError, "not pixels"):
+            instance._pointer_action(
+                10, "scroll", {"unit": "pixels", "delta_y": 12, "origin": {"x": 10, "y": 10}}
+            )
+        self.assertEqual(events, [])
+        instance._pointer_action(
+            10,
+            "scroll",
+            {"unit": "wheel_clicks", "direction": "down", "amount": 2, "origin": {"x": 10, "y": 10}},
+        )
+        self.assertEqual(events[-1], ("wheel", (-240) & 0xFFFFFFFF, 0x800))
+
+
 if __name__ == "__main__":
     unittest.main()
