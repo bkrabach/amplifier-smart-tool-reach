@@ -43,7 +43,7 @@ PATH. Use the full executable path, or prefix commands in a source checkout with
 | macOS app | `/Applications/Amplifier Reach.app/Contents/Resources/runner/amplifier-reach` (adjust if installed under your home Applications folder) |
 | Windows extracted archive | `C:\path\to\reach\amplifier-reach.exe` |
 | Linux extracted archive | `/path/to/amplifier-reach/amplifier-reach` |
-| Source checkout, macOS/Linux | `/path/to/amplifier-smart-tool-reach/.venv/bin/reach` |
+| Source checkout, macOS/Linux | `/path/to/amplifier-smart-tool-reach/.venv/bin/amplifier-reach` |
 | Source checkout, Windows | `C:\path\to\amplifier-smart-tool-reach\.venv\Scripts\amplifier-reach.exe` |
 
 On macOS, `Contents/MacOS/Amplifier Reach` launches the app; use the CLI path above for
@@ -62,8 +62,8 @@ executable path on the **caller**:
 ```json
 {
   "mcpServers": {
-    "reach-laptop": {
-      "command": "/absolute/path/to/reach",
+    "amplifier-reach-laptop": {
+      "command": "/absolute/path/to/amplifier-reach",
       "args": ["--device", "laptop", "mcp"]
     }
   }
@@ -79,9 +79,9 @@ one JSON string.
 
 Amplifier Reach's default state directory is `~/Library/Application Support/Amplifier Reach` on
 macOS, `%LOCALAPPDATA%\Amplifier Reach` on Windows and
-`${XDG_STATE_HOME:-~/.local/state}/reach` on Linux. If you paired using a custom
+`${XDG_STATE_HOME:-~/.local/state}/amplifier-reach` on Linux. If you paired using a custom
 directory, add `"--state-dir", "/absolute/path/to/state"` **before** `"mcp"` too.
-Keep that directory private and persistent; it contains the device credentials.
+Existing installations reuse their legacy state directory when present. Keep that directory private and persistent; it contains the device credentials.
 Each named MCP entry selects one saved device. Configure another entry for
 another device.
 
@@ -92,8 +92,8 @@ same saved connection that already passed `call system.info`. Create a private
 random token file once. On macOS or Linux:
 
 ```sh
-(umask 077; openssl rand -hex 32 > "$HOME/.reach-mcp-token")
-amplifier-reach --device laptop mcp --http --token-file "$HOME/.reach-mcp-token"
+(umask 077; openssl rand -hex 32 > "$HOME/.amplifier-reach-mcp-token")
+amplifier-reach --device laptop mcp --http --token-file "$HOME/.amplifier-reach-mcp-token"
 ```
 
 On Windows PowerShell, use a private folder in your user profile:
