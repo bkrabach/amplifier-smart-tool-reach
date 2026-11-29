@@ -10,13 +10,28 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
-    "reach_windows_backend", Path(__file__).parents[2] / "platforms/windows/amplifier_reach_windows/backend.py"
+    "reach_windows_backend",
+    Path(__file__).parents[2] / "platforms/windows/amplifier_reach_windows/backend.py",
 )
 backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
 
 
 class EncodingTests(unittest.TestCase):
+    def test_only_proven_activity_has_recoverable_marker(self):
+        instance = backend.WindowsBackend.__new__(backend.WindowsBackend)
+        instance._cancel = threading.Event()
+        instance._interrupted = threading.Event()
+        instance._active_scope = None
+        instance._interrupted.set()
+        with self.assertRaises(backend.ActivityInterrupted) as error:
+            instance._check()
+        self.assertEqual(error.exception.code, "activity_interrupted")
+        instance._cancel.set()
+        with self.assertRaises(backend.WindowsBackendError) as error:
+            instance._check()
+        self.assertIsNone(getattr(error.exception, "code", None))
+
     def test_zoom_chord_has_control_and_physical_equal_key(self):
         self.assertEqual(backend.key_codes("Ctrl+equal"), [0x11, 0xBB])
         self.assertEqual(backend.key_codes(["Ctrl", "0"]), [0x11, 0x30])

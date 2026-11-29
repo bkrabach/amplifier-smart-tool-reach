@@ -265,3 +265,58 @@ def test_task_identity_ignores_observed_geometry_but_not_process(tmp_path):
     second.close()
     with pytest.raises(ValueError, match="different target"):
         TaskState(tmp_path, "same", {"id": "w", "pid": 2})
+
+
+@pytest.mark.asyncio
+async def test_partial_physical_activity_waits_then_replans_without_replaying(monkeypatch):
+    calls = []
+    old_work = {"incarnation": "same", "generations": {"device": 0, "one": 0}}
+
+    async def execute(method, params):
+        calls.append((method, params))
+        if method.endswith("observe"):
+            return {"work": old_work, "text": "fresh"}
+        if method.endswith("action") and params["params"]["text"] == "whole original text":
+            raise AmplifierReachError(
+                "activity_interrupted",
+                "Physical input interrupted typing",
+                details={"effect": "unknown", "generations": old_work["generations"], "work": old_work},
+            )
+        if method == "control.wait_ready":
+            assert params["work"] == old_work
+            return {
+                "status": "not_started",
+                "code": "reobserve_required",
+                "effect": "none",
+                "observation": {"text": "whole "},
+                "work": old_work,
+            }
+        return {"delivered": True}
+
+    async def run(_selection, tools, *_args):
+        by_name = {tool.name: tool for tool in tools}
+        await by_name["reach_observe"].handler({}, None)
+        result = await by_name["reach_action"].handler(
+            {"action": "type", "params": {"text": "whole original text"}}, None
+        )
+        payload = json.loads(result[0].text)
+        assert payload["prior_action"]["code"] == "activity_interrupted"
+        assert payload["observation"]["text"] == "whole "
+        await by_name["reach_action"].handler(
+            {"action": "type", "params": {"text": "replacement chosen from fresh view"}}, None
+        )
+        await by_name["reach_observe"].handler({}, None)
+        await by_name["submit_result"].handler(
+            {"status": "completed", "summary": "replanned", "evidence": "fresh"}, None
+        )
+        return {"state": "success"}
+
+    monkeypatch.setattr(intel, "_run_agent", run)
+    result = await intel.perform("finish typing", {"id": "one"}, execute)
+    assert result["status"] == "completed"
+    assert result["error"] is None
+    assert [p["params"]["text"] for m, p in calls if m.endswith("action")] == [
+        "whole original text",
+        "replacement chosen from fresh view",
+    ]
+    assert result["receipts"][1]["effect"] == "unknown"

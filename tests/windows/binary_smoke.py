@@ -44,6 +44,12 @@ def main():
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--evidence-dir", required=True, type=Path)
     parser.add_argument("--expected-architecture", choices=["arm64", "x86_64"])
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=7331,
+        help="Owned local listener; TLS uses port+1. Default also tests no-argument launch.",
+    )
     parser.add_argument("--wsl-host", help="Also call the native helper over this address from installed WSL")
     parser.add_argument(
         "--remote-hold-seconds", type=float, default=0, help="Bounded window for a second caller's acceptance"
@@ -110,7 +116,10 @@ def main():
         # Keep native dependency diagnostics visible without mixing them into
         # the helper's JSON startup protocol.
         with (root / f"server-{number}.stderr.log").open("w", encoding="utf-8") as diagnostics:
-            process = subprocess.Popen([str(args.binary)], env=env, stdout=log, stderr=diagnostics)
+            command = [str(args.binary)]
+            if args.port != 7331:
+                command += ["serve", "--open", "--remote", "--port", str(args.port)]
+            process = subprocess.Popen(command, env=env, stdout=log, stderr=diagnostics)
         wait_for(lambda: (state_dir / "local-connection.json").exists(), "local connection")
         local = json.loads((state_dir / "local-connection.json").read_text())
         wait_for(lambda: request(local["url"], "/health"), "binary health")
@@ -157,13 +166,15 @@ def main():
             assert b"Amplifier Reach" in response.read()
         wait_for(lambda: edge_pid_path.exists(), "no-argument browser launch")
         dashboard = wait_for(
-            lambda: next((t for t in call("desktop.targets") if "Amplifier Reach · This device" in t["title"]), None),
+            lambda: next(
+                (t for t in call("desktop.targets") if "Amplifier Reach · This device" in t["title"]), None
+            ),
             "visible dashboard window",
         )
         report["dashboard_target"] = dashboard
-        passed("no-argument executable starts dashboard and opens dedicated Edge guest")
+        passed("executable starts dashboard and opens dedicated Edge guest", no_arguments=args.port == 7331)
         connection = call("system.connection")
-        remote_url = "https://127.0.0.1:7332"
+        remote_url = f"https://127.0.0.1:{args.port + 1}"
         remote = request(
             remote_url,
             "/pair",
@@ -218,7 +229,7 @@ def main():
             remote_config.write_text(
                 json.dumps(
                     {
-                        "url": "https://" + args.wsl_host + ":7332/call",
+                        "url": "https://" + args.wsl_host + f":{args.port + 1}/call",
                         "token": remote["token"],
                         "target": target,
                         "certificate": (state_dir / "certificate.pem").read_text(),
@@ -311,7 +322,9 @@ def main():
                     "work": old_work,
                 },
             )
-            wait_for(lambda: text().startswith("Amplifier Reach interrupted "), "input began before interruption")
+            wait_for(
+                lambda: text().startswith("Amplifier Reach interrupted "), "input began before interruption"
+            )
             interrupted = call("control.stop", {"scope": target["id"]})
             assert interrupted["reason"] == "human_requested"
             try:

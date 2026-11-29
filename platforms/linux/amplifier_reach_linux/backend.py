@@ -18,6 +18,10 @@ from amplifier_reach_linux.activity import InputMonitor
 from amplifier_reach_linux.desktop import DesktopManager
 
 
+class ActivityInterrupted(RuntimeError):
+    code = "activity_interrupted"
+
+
 class LinuxBackend:
     def __init__(self, state_dir=None):
         self.state_dir = Path(state_dir or Path.home() / ".local/state/reach")
@@ -25,6 +29,7 @@ class LinuxBackend:
         self._synthetic = {}
         self._monitors = {}
         self._active_target = None
+        self._physical_interrupted = False
         self._held_buttons = set()
         self._held_keys = set()
         self._input_lock = threading.RLock()
@@ -214,10 +219,14 @@ class LinuxBackend:
                 monitor.close()
 
             def on_activity():
-                with self._input_lock:
-                    active = self._active_target
-                    if active is not None and self._env(active)["DISPLAY"] == display:
-                        self.release_inputs()
+                # Mark cancellation before waiting for an in-flight X11 command's
+                # lock. Otherwise a rapid sequence can finish before the sensor
+                # gets the lock and the user's interruption would be lost.
+                active = self._active_target
+                if active is not None and self._env(active)["DISPLAY"] == display:
+                    self._physical_interrupted = True
+                    self.cancel.set()
+                    self.release_inputs()
 
             monitor = InputMonitor(env, on_activity)
             self._monitors[display] = monitor
@@ -280,6 +289,7 @@ class LinuxBackend:
     def action(self, target, action, params):
         with self._input_lock:
             self._active_target = dict(target)
+            self._physical_interrupted = False
         try:
             # Start the display sensor even for direct backend consumers.
             self.activity(target)
@@ -297,6 +307,14 @@ class LinuxBackend:
                     finally:
                         self._held_buttons.discard(button)
                 self._active_target = None
+
+    def _check_cancel(self):
+        if self.cancel.is_set():
+            if self._physical_interrupted:
+                raise ActivityInterrupted(
+                    "Input yielded to physical activity; observe partial effects after idle before continuing."
+                )
+            raise RuntimeError("Input cancelled; observe the target before continuing.")
 
     def _pointer_action(self, target, action, params):
         geometry = self._geometry(target)
@@ -355,8 +373,7 @@ class LinuxBackend:
             wheel_button = {"up": 4, "down": 5, "left": 6, "right": 7}[direction]
 
         def check():
-            if self.cancel.is_set():
-                raise RuntimeError("Pointer input interrupted; observe before a new attempt.")
+            self._check_cancel()
             self._check(target)
             if self._geometry(target) != geometry:
                 raise RuntimeError("Selected window moved; observe before a new attempt.")
@@ -413,8 +430,7 @@ class LinuxBackend:
 
     def _action(self, target, action, params):
         self._check(target)
-        if self.cancel.is_set():
-            raise RuntimeError("Input cancelled; observe the target before continuing.")
+        self._check_cancel()
         if action == "open":
             argv = params.get("argv")
             if not isinstance(argv, list) or not argv:
@@ -452,13 +468,11 @@ class LinuxBackend:
                     .replace("Arrow", "")
                     .replace("Space", "space")
                 )
-                if self.cancel.is_set():
-                    raise RuntimeError("Key sequence yielded to user activity or Stop.")
+                self._check_cancel()
                 self._run(target, ["xdotool", "key", str(key)])
         elif action == "type":
             for chunk in [str(params["text"])[i : i + 32] for i in range(0, len(str(params["text"])), 32)]:
-                if self.cancel.is_set():
-                    raise RuntimeError("Typing yielded to user activity or Stop.")
+                self._check_cancel()
                 self._run(target, ["xdotool", "type", "--delay", "1", "--", chunk])
         elif action in {"click", "hover", "move", "scroll", "drag"}:
             self._pointer_action(target, action, params)

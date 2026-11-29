@@ -178,7 +178,7 @@ def test_capture_absolute_geometry_and_real_typed_effect(desktop, tmp_path):
         > 0.8
     )
     proof = tmp_path / "typed-proof.txt"
-    backend.action(target, "type", {"text": f"printf 'Reach typed this' > {proof}"})
+    backend.action(target, "type", {"text": f"printf 'Amplifier Reach typed this' > {proof}"})
     backend.action(target, "keys", {"keys": "Return"})
     assert wait_for(lambda: proof.read_text() if proof.exists() else None) == "Amplifier Reach typed this"
 
@@ -306,7 +306,7 @@ def test_interrupted_drag_releases_its_button(desktop, monkeypatch):
         try:
             backend.action(target, "drag", {"x": 10, "y": 10, "to_x": 100, "to_y": 100})
         except RuntimeError as error:
-            errors.append(str(error))
+            errors.append(error)
 
     thread = threading.Thread(target=drag)
     thread.start()
@@ -314,6 +314,7 @@ def test_interrupted_drag_releases_its_button(desktop, monkeypatch):
     inject_device_key(backend, target)
     thread.join(timeout=2)
     assert not thread.is_alive() and errors
+    assert errors[0].code == "activity_interrupted"
     assert not backend._held_buttons
     state = run(target, ["xinput", "query-state", "Virtual core XTEST pointer"])
     assert "button[1]=up" in state
@@ -384,7 +385,8 @@ async def test_native_pointer_modifiers_counts_path_and_wheel_origin(desktop, tm
                 (
                     t
                     for t in backend.targets()
-                    if t.get("kind") == "window" and "Amplifier Reach pointer protocol fixture" in t.get("title", "")
+                    if t.get("kind") == "window"
+                    and "Amplifier Reach pointer protocol fixture" in t.get("title", "")
                 ),
                 None,
             ),

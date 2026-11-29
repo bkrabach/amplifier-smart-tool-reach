@@ -541,7 +541,8 @@ async def perform(
         raise IntelligenceError("invalid_instruction", "Provide a nonempty task instruction.")
     if not isinstance(target, dict) or not target.get("id", target.get("page_id", target.get("window_id"))):
         raise IntelligenceError(
-            "target_required", "Select a concrete Amplifier Reach target before requesting a model-backed task."
+            "target_required",
+            "Select a concrete Amplifier Reach target before requesting a model-backed task.",
         )
     budget = _limits(limits)
     config = load_config(config, state_dir)
@@ -582,9 +583,11 @@ async def perform(
             raise api.ToolFailed("Amplifier Reach task limit reached; no further device call was dispatched.")
         return remaining
 
-    def no_input_activity(error):
+    def recoverable_activity(error):
         details = getattr(error, "details", {}) or {}
         generations = details.get("generations")
+        if getattr(error, "code", None) == "activity_interrupted":
+            return details.get("effect") == "unknown" and isinstance(generations, dict) and bool(generations)
         return (
             getattr(error, "code", None) in {"yielded", "user_active"}
             and getattr(error, "outcome", None) != "unknown"
@@ -639,7 +642,7 @@ async def perform(
             try:
                 result = await executor("control.wait_ready", wait_params)
             except Exception as exc:
-                if no_input_activity(exc):
+                if recoverable_activity(exc):
                     receipts.append(
                         {
                             "method": "control.wait_ready",
@@ -665,6 +668,14 @@ async def perform(
                 )
                 tool_failure(exc)
             receipts.append({"method": "control.wait_ready", "status": "not_started", "result": result})
+            if getattr(error, "code", None) == "activity_interrupted":
+                # Keep partial effects visible to the model. This is a fresh
+                # observation and replan, never an automatic replay of old input.
+                return {
+                    **result,
+                    "prior_action": error.as_dict(),
+                    "continuation": "Observe partial effects and choose new actions; do not replay the interrupted action.",
+                }
             return result
 
     async def execute(method, params):
@@ -689,14 +700,14 @@ async def perform(
         try:
             result = await executor(method, arguments)
         except Exception as exc:
-            if method.endswith(".action") and no_input_activity(exc):
+            if method.endswith(".action") and recoverable_activity(exc):
                 receipts.append(
                     {
                         "method": method,
                         "action": params.get("action"),
-                        "status": "not_started",
+                        "status": "interrupted" if exc.code == "activity_interrupted" else "not_started",
                         "code": exc.code,
-                        "effect": "none",
+                        "effect": "unknown" if exc.code == "activity_interrupted" else "none",
                     }
                 )
                 return await wait_after_activity(exc, params)

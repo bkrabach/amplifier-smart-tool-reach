@@ -25,7 +25,8 @@ var references: [String: (AXUIElement, String)] = [:]
 
 struct Failure: Error, CustomStringConvertible {
     let description: String
-    init(_ message: String) { description = message }
+    let code: String?
+    init(_ message: String, code: String? = nil) { description = message; self.code = code }
 }
 func locked<T>(_ body: () throws -> T) rethrows -> T {
     stateLock.lock(); defer { stateLock.unlock() }; return try body()
@@ -264,7 +265,7 @@ func releaseInputs(cancel: Bool = true) {
 func checkInterruption(_ initial: UInt64, _ human: Double) throws {
     try locked {
         if generation != initial { throw Failure("Native action cancelled; any already-delivered input may have taken effect") }
-        if lastHuman > human || !physicalKeys.isEmpty || !physicalButtons.isEmpty { throw Failure("Yielded to physical user input; re-observe after idle before continuing") }
+        if lastHuman > human || !physicalKeys.isEmpty || !physicalButtons.isEmpty { throw Failure("Yielded to physical user input; re-observe after idle before continuing", code:"activity_interrupted") }
     }
 }
 func inputApplicationFrontmost(_ pid: pid_t, _ initial: UInt64, _ human: Double) throws -> Bool {
@@ -310,7 +311,7 @@ func native<T>(_ target: [String: Any], admitted: UInt64, _ body: (UInt64, Doubl
     let ax = try axWindow(row)
     let currentActivity = activity(target)
     guard (currentActivity["desktop_idle_seconds"] as? Double ?? 0) >= 1 else {
-        throw Failure("Yielded: the desktop is in use; retry automatically after idle and a fresh observation")
+        throw Failure("Yielded: the desktop is in use; retry automatically after idle and a fresh observation", code:"activity_interrupted")
     }
     try checkInterruption(initial,human)
     guard let app = NSRunningApplication(processIdentifier: pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0)) else { throw Failure("Target app exited") }
@@ -718,7 +719,11 @@ DispatchQueue.global(qos:.userInitiated).async {
         let admitted = locked { generation }
         DispatchQueue.global(qos:.userInitiated).async {
             do { reply(["id":id,"result":try handle(request,admitted:admitted)]) }
-            catch { reply(["id":id,"error":String(describing:error)]) }
+            catch {
+                var failure: [String:Any] = ["id":id,"error":String(describing:error)]
+                if let code = (error as? Failure)?.code { failure["error_code"] = code }
+                reply(failure)
+            }
         }
     }
     releaseInputs(); exit(0)

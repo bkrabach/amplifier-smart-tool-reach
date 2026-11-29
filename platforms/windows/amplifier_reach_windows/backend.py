@@ -27,6 +27,10 @@ class WindowsBackendError(RuntimeError):
     """A concrete native failure, including possible partial input delivery."""
 
 
+class ActivityInterrupted(WindowsBackendError):
+    code = "activity_interrupted"
+
+
 ULONG_PTR = C.c_size_t
 LRESULT = C.c_ssize_t
 INPUT_TAG = 0x52454143
@@ -592,13 +596,13 @@ class WindowsBackend:
                 "Windows input stopped by cancellation; prior delivered events may have taken effect"
             )
         if self._interrupted.is_set():
-            raise WindowsBackendError(
+            raise ActivityInterrupted(
                 "Windows input yielded to human activity; observe again after idle before continuing"
             )
         if self._active_scope not in (None, "none") and self._held_conflicts(
             self._active_hwnd, self._active_scope
         ):
-            raise WindowsBackendError(
+            raise ActivityInterrupted(
                 "Windows input yielded to held human activity; wait for keys and buttons to be released before retrying"
             )
         if hwnd and not self.u.IsWindowEnabled(hwnd):

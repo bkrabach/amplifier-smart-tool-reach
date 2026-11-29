@@ -16,6 +16,12 @@ import uuid
 from pathlib import Path
 
 
+class NativeInputError(RuntimeError):
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
 class MacOSBackend:
     def __init__(self, state_dir: Path | None = None):
         self.state_dir = Path(state_dir or Path.home() / ".reach" / "macos")
@@ -177,7 +183,7 @@ class MacOSBackend:
                 except queue.Empty:
                     continue
                 if reply.get("error"):
-                    raise RuntimeError(reply["error"])
+                    raise NativeInputError(reply["error"], reply.get("error_code"))
                 return reply.get("result")
         except (BrokenPipeError, OSError) as exc:
             raise RuntimeError("Native helper connection failed; observe before retrying a mutation") from exc

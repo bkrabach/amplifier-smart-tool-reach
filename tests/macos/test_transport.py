@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 spec = importlib.util.spec_from_file_location(
-    "reach_macos_backend_under_test", Path(__file__).parents[2] / "platforms/macos/amplifier_reach_macos/backend.py"
+    "reach_macos_backend_under_test",
+    Path(__file__).parents[2] / "platforms/macos/amplifier_reach_macos/backend.py",
 )
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -26,6 +27,8 @@ write=threading.Lock()
 def reply(value):
  with write:print(json.dumps(value),flush=True)
 def action(request):
+ if request.get('action')=='activity':
+  reply({'id':request['id'],'error':'Physical activity interrupted input','error_code':'activity_interrupted'});return
  if request.get('action')=='disconnect':os._exit(1)
  if request.get('action')=='close_pipe_before_exit':
   os.close(sys.stdout.fileno());__import__('time').sleep(.3);os._exit(1)
@@ -118,3 +121,9 @@ def test_app_cli_finds_its_nested_signed_helper_without_compiling(tmp_path, monk
     monkeypatch.delenv("AMPLIFIER_REACH_MACOS_HELPER", raising=False)
     monkeypatch.setattr(module.sys, "executable", str(executable))
     assert module.MacOSBackend(tmp_path / "state")._helper_path() == helper
+
+
+def test_physical_activity_marker_survives_native_transport(backend):
+    with pytest.raises(module.NativeInputError) as captured:
+        backend.action({"id": "fixture"}, "activity", {})
+    assert captured.value.code == "activity_interrupted"
