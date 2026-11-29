@@ -240,3 +240,43 @@ def test_native_host_registers_supported_browser_user_data_paths(tmp_path, monke
     manifest = json.loads(Path(result["native_host_manifest"]).read_text())
     assert manifest["allowed_origins"] == [f"chrome-extension://{extension_id()}/"]
     assert not any(p.exists() for p in paths)
+
+
+async def test_focused_protocol_input_uses_read_only_presence_and_background_does_not(tmp_path):
+    from amplifier_reach.browser import BrowserError, BrowserManager
+
+    manager = BrowserManager(tmp_path)
+    target = {"profile_id": "p", "connection_id": "c", "tab_id": 1, "route": "browser_extension"}
+    focused = False
+    probes = []
+
+    async def sensor(_):
+        probes.append("read-only")
+        return {"available": True, "idle_seconds": 5 if len(probes) == 1 else 0, "source": "fixture-physical"}
+
+    async def command(name, selected, args, check_cancel):
+        if name == "activity":
+            return {"tab_active": focused, "window_focused": focused}
+        await check_cancel(selected)
+        return {"delivery": "cdp"}
+
+    manager.set_activity_sensor(sensor)
+    manager.extension.command = command
+    result = await manager.action(target, "click", {"x": 1, "y": 1})
+    assert result["result"]["physical_activity_sensor"]["used"] is False
+    assert probes == []
+    focused = True
+    with pytest.raises(BrowserError) as error:
+        await manager.action(target, "click", {"x": 1, "y": 1})
+    assert error.value.code == "activity_interrupted"
+    assert error.value.outcome == "unknown"
+    assert len(probes) == 2
+
+
+async def test_browser_caller_cannot_set_internal_activity_expectations(tmp_path):
+    from amplifier_reach.browser import BrowserError, BrowserManager
+
+    manager = BrowserManager(tmp_path)
+    with pytest.raises(BrowserError) as error:
+        await manager.action({"profile_id": "p"}, "expect_input", {"events": []})
+    assert error.value.code == "unsupported_action"

@@ -5,21 +5,48 @@ export async function pageOperation(command, args = {}) {
     e.code = code;
     throw e;
   };
-  let state = globalThis.__amplifierReach;
+  let state = globalThis.__amplifierReachPage2;
   if (!state) {
     state = {
       document: crypto.randomUUID(),
       refs: new Map(),
       epoch: 0,
       lastHuman: 0,
-      agent: false,
+      expected: [],
+      activitySequence: 0,
     };
-    Object.defineProperty(globalThis, "__amplifierReach", { value: state });
-    for (const name of ["pointerdown", "keydown", "wheel", "input"])
+    Object.defineProperty(globalThis, "__amplifierReachPage2", {
+      value: state,
+    });
+    for (const name of [
+      "pointerdown",
+      "pointerup",
+      "pointermove",
+      "keydown",
+      "keyup",
+      "wheel",
+      "input",
+    ])
       addEventListener(
         name,
         (e) => {
-          if (e.isTrusted && !state.agent) state.lastHuman = Date.now();
+          if (!e.isTrusted) return;
+          const now = Date.now();
+          state.expected = state.expected.filter((item) => item.expires >= now);
+          const index = state.expected.findIndex(
+            (item) =>
+              item.type === e.type &&
+              Object.entries(item).every(
+                ([key, value]) =>
+                  key === "expires" || key === "type" || e[key] === value,
+              ),
+          );
+          if (index >= 0) {
+            state.expected.splice(index, 1);
+            return;
+          }
+          state.lastHuman = now;
+          state.activitySequence++;
         },
         { capture: true, passive: true },
       );
@@ -98,56 +125,60 @@ export async function pageOperation(command, args = {}) {
     "focus",
     "rect",
   ]);
-  if (args.page_document && args.page_document !== state.document)
-    fail(
-      "stale_document",
-      "The page was replaced; observe the current document.",
-    );
-  if (
-    mutate.has(command) &&
-    Date.now() - state.lastHuman < (args.idle_ms ?? 1000)
-  )
-    fail(
-      "user_active",
-      "This page is in use; wait until idle and observe again.",
-    );
-  if (
-    args.observed_activity != null &&
-    mutate.has(command) &&
-    state.lastHuman > args.observed_activity
-  )
-    fail(
-      "reobserve_required",
-      "Human input changed this page; observe before sending new input.",
-    );
-  const envelope = (value) => ({
-    ...value,
-    page_document: state.document,
-    generation: state.epoch,
-    observed_activity: state.lastHuman,
-    geometry: {
-      viewport_width: innerWidth,
-      viewport_height: innerHeight,
-      device_scale_factor: devicePixelRatio,
-      scroll_x: scrollX,
-      scroll_y: scrollY,
-    },
-    observed_at: new Date().toISOString(),
-  });
   try {
+    if (args.page_document && args.page_document !== state.document)
+      fail(
+        "stale_document",
+        "The page was replaced; observe the current document.",
+      );
+    if (
+      mutate.has(command) &&
+      Date.now() - state.lastHuman < (args.idle_ms ?? 1000)
+    )
+      fail(
+        "user_active",
+        "This page is in use; wait until idle and observe again.",
+      );
+    if (
+      args.observed_activity != null &&
+      mutate.has(command) &&
+      state.lastHuman > args.observed_activity
+    )
+      fail(
+        "reobserve_required",
+        "Human input changed this page; observe before sending new input.",
+      );
+    const envelope = (value) => ({
+      ...value,
+      page_document: state.document,
+      generation: state.epoch,
+      observed_activity: state.lastHuman,
+      geometry: {
+        viewport_width: innerWidth,
+        viewport_height: innerHeight,
+        device_scale_factor: devicePixelRatio,
+        scroll_x: scrollX,
+        scroll_y: scrollY,
+      },
+      observed_at: new Date().toISOString(),
+    });
     if (command === "activity")
       return {
         idle_seconds: state.lastHuman
           ? (Date.now() - state.lastHuman) / 1000
           : null,
         last_activity: state.lastHuman,
+        activity_sequence: state.activitySequence,
         scope: "page",
         attribution:
-          "trusted DOM events outside own protocol input; native chrome requires OS sensing",
+          "Exact expected protocol events are matched once; unmatched events interrupt. Identical simultaneous physical events require OS sensing to distinguish.",
       };
-    if (command === "mark_input") {
-      state.agent = !!args.active;
-      return { active: state.agent };
+    if (command === "expect_input") {
+      if (args.clear) state.expected = [];
+      for (const event of args.events || [])
+        state.expected.push({ ...event, expires: Date.now() + 2000 });
+      state.expected = state.expected.slice(-128);
+      return { pending: state.expected.length };
     }
     if (command === "snapshot" || command === "query") {
       state.epoch++;
@@ -338,7 +369,18 @@ export async function pageOperation(command, args = {}) {
       __error: {
         code: e.code || "page_error",
         message: String(e.message || e),
-        outcome: mutate.has(command) ? "unknown" : "failed",
+        outcome: [
+          "user_active",
+          "reobserve_required",
+          "stale_reference",
+          "stale_document",
+          "ambiguous_element",
+          "element_required",
+        ].includes(e.code)
+          ? "not_started"
+          : mutate.has(command)
+            ? "unknown"
+            : "failed",
       },
     };
   }

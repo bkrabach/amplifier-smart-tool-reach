@@ -9,10 +9,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib.util
+import inspect
 import math
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import time
 import uuid
@@ -72,13 +74,45 @@ def browser_selection(channel: str | None = None, executable_path: str | None = 
 
 
 def open_dashboard_browser(url: str) -> bool:
-    """Prefer Edge for the human dashboard, preserving an explicit BROWSER choice."""
+    """Prefer Edge; browser child output must never mix with CLI JSON."""
     import webbrowser
 
-    edge = None if os.environ.get("BROWSER") else installed_edge()
-    if edge:
-        return webbrowser.BackgroundBrowser(edge).open(url)
-    return webbrowser.open(url)
+    override = os.environ.get("BROWSER")
+    commands = []
+    if override:
+        for choice in override.split(os.pathsep):
+            try:
+                controller = webbrowser.get(choice)
+            except webbrowser.Error:
+                continue
+            if getattr(controller, "name", None) and hasattr(controller, "args"):
+                commands.append([controller.name, *[arg.replace("%s", url) for arg in controller.args]])
+            elif sys.platform == "darwin":
+                name = getattr(controller, "name", "default")
+                commands.append(["/usr/bin/open", *([] if name == "default" else ["-a", name]), url])
+    elif edge := installed_edge():
+        commands.append([edge, url])
+    elif sys.platform == "darwin":
+        commands.append(["/usr/bin/open", url])
+    elif sys.platform == "win32":
+        os.startfile(url)
+        return True
+    elif opener := shutil.which("xdg-open"):
+        commands.append([opener, url])
+    for command in commands:
+        try:
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=sys.platform != "win32",
+            )
+            if process.poll() in {None, 0}:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def configure_browser_cache() -> str:
@@ -189,7 +223,7 @@ EXTENSION_ACTIONS = tuple(
     sorted(
         EXTENSION_READ
         | set(
-            "click type key keys hover drag select check scroll back forward reload navigate tab_open tab_close tab_activate attach detach extension_reload fetch_bytes grab_image download investigation_start investigation_stop response_body eval retain_snapshot archive archive_convert profiles tab_move tab_update tab_duplicate tab_group tab_ungroup group_update window_create window_update window_close bookmark_create bookmark_update bookmark_remove session_restore reading_list_add reading_list_remove download_cancel download_pause download_resume download_erase".split()
+            "click type key keys hover drag select check scroll back forward reload navigate tab_open tab_close tab_activate attach detach extension_reload fetch_bytes grab_image download investigation_start investigation_stop response_body eval retain_snapshot archive archive_convert profiles new_tab close_tab cookies downloads reload_extension tab_move tab_update tab_duplicate tab_group tab_ungroup group_update window_create window_update window_close bookmark_create bookmark_update bookmark_remove session_restore reading_list_add reading_list_remove download_cancel download_pause download_resume download_erase".split()
         )
     )
 )
@@ -235,12 +269,17 @@ class BrowserManager:
         self._start_lock = asyncio.Lock()
         self._cancel_event = None
         self._stop_checker = None
+        self._activity_sensor = None
         from .browser_extension import ExtensionBroker
 
         self.extension = ExtensionBroker(self.state_dir)
 
     def set_cancel_event(self, event):
         self._cancel_event = event
+
+    def set_activity_sensor(self, callback):
+        """Internal read-only physical presence; this never grants native input."""
+        self._activity_sensor = callback
 
     def set_stop_checker(self, callback):
         self._stop_checker = callback
@@ -275,7 +314,12 @@ class BrowserManager:
                 "key_repeat": False,
                 "scroll_units": ["pixels"],
             },
-            "physical_input_attribution": "best-effort trusted DOM events outside own input; native chrome/overlapping input needs OS sensor",
+            "physical_input_attribution": {
+                "extension_dom": "Trusted page events; silent operations do not reserve the desktop.",
+                "extension_cdp": "Exact expected events are matched once; unmatched input interrupts between dispatch steps. Identical simultaneous events and browser chrome require an OS sensor.",
+                "os_sensor": "Read-only native presence when already available; checked per focused-tab CDP burst.",
+                "playwright": "Best-effort trusted DOM events; not proof of concurrent physical-input attribution.",
+            },
             "background": "page-bound protocol operations; native dialogs unsupported",
             "extension": {
                 "available": True,
@@ -399,7 +443,16 @@ class BrowserManager:
         try:
             context = await pw.chromium.launch_persistent_context(str(profile), **options)
         except Exception as exc:
+            # Playwright closes failed launches before rejecting. Remove only
+            # this newly allocated profile, never another browser's state.
+            cleanup_error = None
+            try:
+                shutil.rmtree(profile.parent)
+            except OSError as error:
+                cleanup_error = str(error)
             detail = str(exc).split("Call log:", 1)[0].strip()[:2000]
+            if cleanup_error:
+                detail += f" Owned failed profile retained at {profile.resolve()}: {cleanup_error}. Close its process before removing it."
             raise BrowserError(
                 "browser_launch_failed",
                 f"{selection['name']} launch failed. Run `amplifier-reach setup browser`, or select an installed "
@@ -663,6 +716,10 @@ class BrowserManager:
                 "This browser route does not support key repeat; send explicit atomic chords.",
             )
         if target.get("route") == "browser_extension" or target.get("profile_id"):
+            if action not in EXTENSION_ACTIONS:
+                raise BrowserError(
+                    "unsupported_action", f"Browser extension action {action!r} is unsupported."
+                )
             if params.get("route") == "native":
                 raise BrowserError(
                     "unsupported_route",
@@ -687,7 +744,9 @@ class BrowserManager:
                 }
                 value = await self._extension_command(action, target, params)
             return {
-                "status": "completed",
+                "status": value.get("status", "completed")
+                if isinstance(value, dict) and action in {"archive", "archive_convert"}
+                else "completed",
                 "route": "browser_extension",
                 "target": target,
                 "action": action,
@@ -1036,9 +1095,67 @@ class BrowserManager:
     async def _extension_command(self, command, target, params):
         from .browser_extension import ExtensionError
 
+        async def sample():
+            value = self._activity_sensor(target)
+            return await value if inspect.isawaitable(value) else value
+
+        protocol_input = command in {"click", "type", "key", "keys", "hover", "scroll", "drag"} and (
+            params.get("trusted")
+            or params.get("modifiers")
+            or params.get("count", 1) > 1
+            or params.get("button", "left") != "left"
+            or command == "drag"
+            or command in {"click", "hover"}
+            and params.get("x") is not None
+            or command == "scroll"
+            and params.get("origin")
+        )
+        sensor = None
+        next_sample = 0.0
+
+        async def check(current, force=False):
+            nonlocal next_sample
+            self._check_cancel(current)
+            if sensor is not None and (force or time.monotonic() >= next_sample):
+                next_sample = time.monotonic() + 0.1
+                now = await sample()
+                if not now.get("available"):
+                    raise BrowserError(
+                        "activity_monitor_unavailable",
+                        "Physical activity monitoring was lost during browser input; observe before choosing new work.",
+                        outcome="unknown",
+                    )
+                changed = (
+                    sensor.get("activity_marker") is not None
+                    and now.get("activity_marker") != sensor["activity_marker"]
+                )
+                if changed or float(now["idle_seconds"]) < 1:
+                    raise BrowserError(
+                        "activity_interrupted",
+                        "Human input overlapped browser protocol input. Wait for idle and observe; do not replay this input.",
+                        outcome="unknown",
+                    )
+
         try:
             self._check_cancel(target)
-            result = await self.extension.command(command, target, params, self._check_cancel)
+            if protocol_input and self._activity_sensor is not None:
+                activity = await self.extension.command("activity", target, {}, self._check_cancel)
+                if activity.get("tab_active") and activity.get("window_focused"):
+                    probe = await sample()
+                    if probe.get("available"):
+                        if float(probe["idle_seconds"]) < 1:
+                            raise BrowserError(
+                                "user_active",
+                                "You are using this browser window. Retry after idle and a fresh observation.",
+                            )
+                        sensor = probe
+            result = await self.extension.command(command, target, params, check)
+            await check(target, force=True)
+            if protocol_input and isinstance(result, dict):
+                result["physical_activity_sensor"] = {
+                    "used": sensor is not None,
+                    "source": sensor.get("source") if sensor else None,
+                }
             if command == "screenshot" and result.get("base64"):
                 data = base64.b64decode(result["base64"])
                 if data.startswith(b"\x89PNG"):

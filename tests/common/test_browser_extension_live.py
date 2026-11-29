@@ -65,6 +65,7 @@ async def test_real_extension_observes_without_refresh_preserves_other_tab_and_r
     await first.evaluate("window.unsaved='original'; document.querySelector('input').value='draft'")
     tabs = await call("tabs")
     target = next(t for t in tabs if t["url"].endswith("/one"))
+    assert target["debugger_attached"] is False
     observation = await call("snapshot", target)
     assert observation["text"] == "Save"
     assert await first.evaluate("window.unsaved") == "original"
@@ -83,6 +84,7 @@ async def test_real_extension_observes_without_refresh_preserves_other_tab_and_r
     after = next(t for t in await call("tabs") if t["tab_id"] == target["tab_id"])
     assert after["auto_discardable"] == target["auto_discardable"]
     assert after["active"] == target["active"]
+    assert after["debugger_attached"] is False
 
 
 async def test_real_extension_lazy_cdp_mhtml_and_capture_preserve_document(extension_browser):
@@ -120,6 +122,11 @@ async def test_real_extension_lazy_cdp_mhtml_and_capture_preserve_document(exten
     assert full["geometry"]["target_rect"]["y"] == -100
     assert full["geometry"]["target_rect"]["height"] >= 1800
     assert full["scroll_unchanged"] is True
+    assert next(t for t in await call("tabs") if t["tab_id"] == target["tab_id"])["debugger_attached"] is True
+    await call("detach", target)
+    assert (
+        next(t for t in await call("tabs") if t["tab_id"] == target["tab_id"])["debugger_attached"] is False
+    )
 
     assert screenshot["scroll_unchanged"]
     assert await page.evaluate("window.volatile") == "present"
@@ -313,3 +320,44 @@ async def test_real_extension_native_host_broker_roundtrip_and_reconnect(
         server.server_close()
         thread.join(timeout=5)
         engine.close()
+
+
+async def test_extension_protocol_input_matches_only_own_events_and_releases_on_other_input(
+    extension_browser,
+):
+    context, call = extension_browser
+    await context.route(
+        "https://presence.test/**",
+        lambda route: route.fulfill(
+            body='<title>Presence fixture</title><input id=text><div id=pad style="margin:30px;width:500px;height:200px;background:skyblue">Pad</div><script>window.events=[];for(const kind of ["pointerdown","pointerup"])addEventListener(kind,e=>events.push({type:e.type,buttons:e.buttons}));</script>',
+            content_type="text/html",
+        ),
+    )
+    page = await context.new_page()
+    await page.goto("https://presence.test/one")
+    target = next(t for t in await call("tabs") if t["url"] == page.url)
+    await call("type", target, {"selector": "#text", "text": "protocol text", "trusted": True})
+    assert await page.locator("input").input_value() == "protocol text"
+    driver = next(p for p in context.pages if p.url.startswith("chrome-extension://"))
+    await driver.evaluate("""() => {
+      const original=chrome.debugger.sendCommand.bind(chrome.debugger);
+      let injected=false;
+      chrome.debugger.sendCommand=async(target,method,args)=>{
+        const result=await original(target,method,args);
+        if(!injected&&method==='Input.dispatchMouseEvent'&&args.type==='mousePressed'){
+          injected=true;
+          await original(target,'Input.dispatchKeyEvent',{type:'keyDown',key:'x',text:'x'});
+          await original(target,'Input.dispatchKeyEvent',{type:'keyUp',key:'x'});
+        }
+        return result;
+      };
+    }""")
+    with pytest.raises(Exception, match="Human input overlapped"):
+        await call(
+            "drag", target, {"path": [{"x": 100, "y": 100}, {"x": 120, "y": 120}, {"x": 140, "y": 140}]}
+        )
+    events = await page.evaluate("events")
+    assert any(e["type"] == "pointerdown" for e in events)
+    assert events[-1] == {"type": "pointerup", "buttons": 0}
+    # The second controller sent real trusted protocol events. This is a
+    # deterministic overlap regression, not a claimed physical-human test.

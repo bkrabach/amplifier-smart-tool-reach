@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import inspect
 import json
 import os
 import secrets
@@ -238,7 +239,9 @@ class ExtensionBroker:
             deadline = time.monotonic() + timeout
             while not pending.event.is_set():
                 if check_cancel:
-                    check_cancel(target)
+                    checked = check_cancel(target)
+                    if inspect.isawaitable(checked):
+                        await checked
                 if time.monotonic() >= deadline:
                     raise ExtensionError(
                         "browser_timeout",

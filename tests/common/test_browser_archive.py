@@ -94,3 +94,50 @@ def test_archive_read_is_chunked_and_confined_to_archive(tmp_path):
         return  # Windows without symlink privilege still exercises lexical confinement.
     with pytest.raises(ValueError, match="relative artifact"):
         read_artifact(tmp_path, archive_id, "link")
+
+
+async def test_archive_names_absolute_sidecars_and_interruption_recovery(tmp_path, monkeypatch):
+    import base64
+    from pathlib import Path
+
+    from amplifier_reach.browser import BrowserError, BrowserManager
+
+    monkeypatch.chdir(tmp_path)
+    interrupted = False
+
+    async def command(name, target, args):
+        if name == "tabs":
+            return [{"tab_id": 1, "document_id": "d"}]
+        if name == "windows":
+            return {}
+        if name == "screenshot":
+            return {"base64": base64.b64encode(b"fixture-png").decode(), "geometry": {"x": 0}}
+        if interrupted:
+            raise BrowserError("human_requested", "Cancelled")
+        return {"text": "retained"}
+
+    result = await run_archive("relative-state", command, {"profile_id": "p"}, captures=["screenshot"])
+    manifest = json.loads(Path(result["manifest"]["path"]).read_text())
+    shot = manifest["tabs"][0]["captures"]["screenshot"]
+    assert Path(result["archive_root"]).is_absolute()
+    assert Path(shot["path"]).is_absolute() and Path(shot["path"]).exists()
+    assert Path(shot["sidecar"]["path"]).is_absolute() and Path(shot["sidecar"]["path"]).exists()
+    interrupted = True
+    with pytest.raises(BrowserError) as failure:
+        await run_archive("relative-state", command, {"profile_id": "p"}, depth=1)
+    recovery = failure.value.details["recovery"]
+    assert Path(recovery["manifest"]["path"]).exists()
+    assert json.loads(Path(recovery["manifest"]["path"]).read_text())["status"] == "interrupted"
+    manager = BrowserManager(tmp_path / "wrapper")
+
+    async def partial(name, target, args):
+        if name == "tabs":
+            return [{"tab_id": 1}]
+        if name == "windows":
+            return {}
+        raise BrowserError("document_unavailable", "Inspect the current document")
+
+    manager._extension_command = partial
+    wrapped = await manager.action({"profile_id": "p"}, "archive", {"depth": 1})
+    assert wrapped["status"] == "partial"
+    assert wrapped["result"]["status"] == "partial"

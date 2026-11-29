@@ -49,7 +49,7 @@ def _write(path, data):
 def _directory(state_dir, archive_id):
     if not isinstance(archive_id, str) or not re.fullmatch(r"[a-f0-9]{32}", archive_id):
         raise ValueError("Select an archive_id returned by archive.")
-    return Path(state_dir) / "browser-archives" / archive_id
+    return Path(state_dir).expanduser().resolve() / "browser-archives" / archive_id
 
 
 async def run_archive(
@@ -90,7 +90,7 @@ async def run_archive(
             if name == "screenshot" and result.get("base64"):
                 file = _write(path.with_suffix(".png"), base64.b64decode(result["base64"]))
                 meta = {k: v for k, v in result.items() if k != "base64"}
-                _write(path.with_suffix(".json"), meta)
+                file["sidecar"] = _write(path.with_suffix(".json"), meta)
             elif name == "mhtml":
                 file = _write(path.with_suffix(".mhtml"), result["data"])
             else:
@@ -99,7 +99,13 @@ async def run_archive(
         except Exception as exc:
             if getattr(exc, "code", None) in {"human_requested", "cancelled"}:
                 manifest["status"] = "interrupted"
-                _write(folder / "manifest.json", manifest)
+                recovery = {
+                    "archive_id": archive_id,
+                    "archive_root": str(folder),
+                    "manifest": _write(folder / "manifest.json", manifest),
+                }
+                exc.details = {**getattr(exc, "details", {}), "recovery": recovery}
+                exc.recovery = recovery
                 raise
             return {
                 "status": "unavailable",
@@ -145,6 +151,7 @@ async def run_archive(
     file = _write(folder / "manifest.json", manifest)
     return {
         "archive_id": archive_id,
+        "archive_root": str(folder),
         "status": manifest["status"],
         "manifest": file,
         "tabs_inventoried": len(tabs) if tabs is not None else None,

@@ -124,16 +124,72 @@ def test_dashboard_prefers_edge_but_respects_browser_environment(monkeypatch, ov
         monkeypatch.setenv("BROWSER", override)
     else:
         monkeypatch.delenv("BROWSER", raising=False)
-    edge = Mock()
-    factory = Mock(return_value=edge)
-    default = Mock()
-    monkeypatch.setattr(webbrowser, "BackgroundBrowser", factory)
-    monkeypatch.setattr(webbrowser, "open", default)
-    browser_module.open_dashboard_browser("http://127.0.0.1:7331/")
+    launcher = Mock(return_value=Mock(poll=Mock(return_value=None)))
+    monkeypatch.setattr(browser_module.subprocess, "Popen", launcher)
+    selected = Mock(return_value=SimpleNamespace(name="explicit-test-browser", args=["%s"]))
+    monkeypatch.setattr(webbrowser, "get", selected)
+    assert browser_module.open_dashboard_browser("http://127.0.0.1:7331/")
+    assert launcher.call_args.args[0] == [
+        "explicit-test-browser" if override else "/installed/edge",
+        "http://127.0.0.1:7331/",
+    ]
+    assert launcher.call_args.kwargs["stdout"] == browser_module.subprocess.DEVNULL
+    assert launcher.call_args.kwargs["stderr"] == browser_module.subprocess.DEVNULL
     if override:
-        factory.assert_not_called()
-        default.assert_called_once_with("http://127.0.0.1:7331/")
+        selected.assert_called_once_with(override)
     else:
-        factory.assert_called_once_with("/installed/edge")
-        edge.open.assert_called_once_with("http://127.0.0.1:7331/")
-        default.assert_not_called()
+        selected.assert_not_called()
+
+
+async def test_failed_browser_launch_reclaims_only_its_new_profile(tmp_path, monkeypatch):
+    manager = BrowserManager(tmp_path)
+    existing = tmp_path / "browsers/retained/profile"
+    existing.mkdir(parents=True)
+    (existing / "keep").write_text("existing browser")
+
+    class Chromium:
+        async def launch_persistent_context(self, profile, **kwargs):
+            from pathlib import Path
+
+            (Path(profile) / "partial").write_text("owned failed launch")
+            raise RuntimeError("Executable missing")
+
+    class Driver:
+        chromium = Chromium()
+
+    async def start():
+        return Driver()
+
+    monkeypatch.setattr(manager, "_start", start)
+    with pytest.raises(BrowserError, match="setup browser"):
+        await manager.open(executable_path="/missing/browser")
+    assert list((tmp_path / "browsers").iterdir()) == [existing.parent]
+    assert (existing / "keep").read_text() == "existing browser"
+
+
+def test_dashboard_browser_override_keeps_output_out_of_caller_stream(tmp_path, monkeypatch, capfd):
+    import os
+    import shlex
+    import sys
+    import time
+
+    if os.name == "nt":
+        pytest.skip("POSIX BROWSER command fixture")
+    script = tmp_path / "browser.py"
+    received = tmp_path / "url.txt"
+    script.write_text(
+        'import sys\nfrom pathlib import Path\nprint("launcher stdout")\nprint("launcher stderr",file=sys.stderr)\nPath(sys.argv[1]).write_text(sys.argv[2])\n'
+    )
+    monkeypatch.setenv("BROWSER", shlex.join([sys.executable, str(script), str(received), "%s"]))
+    monkeypatch.setattr(
+        browser_module,
+        "installed_edge",
+        lambda: (_ for _ in ()).throw(AssertionError("Explicit browser wins")),
+    )
+    assert browser_module.open_dashboard_browser("http://localhost/#synthetic-token")
+    deadline = time.monotonic() + 3
+    while not received.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert received.read_text() == "http://localhost/#synthetic-token"
+    output = capfd.readouterr()
+    assert not output.out and not output.err

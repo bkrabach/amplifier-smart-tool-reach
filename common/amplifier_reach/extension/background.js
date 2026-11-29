@@ -168,6 +168,8 @@ async function tabInfo(tab) {
     asleep: isDormant(tab),
     status: tab.status,
     auto_discardable: tab.autoDiscardable,
+    debugger_attached: attached.has(tab.id),
+    investigation_started_at: recordings.get(tab.id)?.started_at || null,
     audible: tab.audible,
     muted: tab.mutedInfo?.muted,
     last_accessed: tab.lastAccessed,
@@ -329,17 +331,35 @@ async function trusted(request, command) {
       "Human input changed the page; observe again.",
     );
   await attach(request);
-  await page(request, "mark_input", { active: true });
+  let sent = false;
+  const activityCheck = async () => {
+    check(request);
+    const current = await page(request, "activity", {});
+    if (current.activity_sequence !== activity.activity_sequence)
+      failure(
+        "activity_interrupted",
+        "Human input overlapped browser input. Some input may have arrived; wait for idle and observe before choosing new work.",
+        sent ? "unknown" : "not_started",
+      );
+  };
+  const expect = async (events) => page(request, "expect_input", { events });
+  const step = async (method, args, events = []) => {
+    await activityCheck();
+    await expect(events);
+    check(request);
+    sent = true;
+    await chrome.debugger.sendCommand({ tabId }, method, args);
+    await activityCheck();
+  };
   const held = [];
   let button = null,
     lastPoint = null;
   try {
     if (command === "type") {
       await page(request, "focus", p);
-      check(request);
-      await chrome.debugger.sendCommand({ tabId }, "Input.insertText", {
-        text: p.text,
-      });
+      await step("Input.insertText", { text: p.text }, [
+        { type: "input", data: p.text, inputType: "insertText" },
+      ]);
       return { delivery: "cdp", native_shortcut: false };
     }
     if (command === "key") {
@@ -355,17 +375,35 @@ async function trusted(request, command) {
       const flag = (k) => ({ Alt: 1, Control: 2, Meta: 4, Shift: 8 })[k] || 0;
       let modifiers = 0;
       for (const key of normalized) {
-        check(request);
         modifiers |= flag(key);
-        await chrome.debugger.sendCommand({ tabId }, "Input.dispatchKeyEvent", {
-          type: "keyDown",
-          key,
-          modifiers,
-          ...(key.length === 1 && !modifiers ? { text: key } : {}),
-        });
-        held.push(key);
+        held.push(key); // A lost dispatch reply still requires a best-effort release.
+        const expected = [
+          { type: "keydown", key },
+          { type: "keyup", key },
+        ];
+        if (key.length === 1 && !modifiers)
+          expected.push({ type: "input", data: key, inputType: "insertText" });
+        await step(
+          "Input.dispatchKeyEvent",
+          {
+            type: "keyDown",
+            key,
+            modifiers,
+            ...(key.length === 1 && !modifiers ? { text: key } : {}),
+          },
+          expected,
+        );
       }
-      return { delivery: "cdp", keys: normalized, native_shortcut: false };
+      await releaseKeys(tabId, held);
+      held.length = 0;
+      await activityCheck();
+      return {
+        delivery: "cdp",
+        keys: normalized,
+        native_shortcut: false,
+        activity_attribution:
+          "expected-events; identical physical events remain ambiguous without OS sensor",
+      };
     }
     let point = { x: p.x, y: p.y };
     if (p.ref || p.selector) {
@@ -400,33 +438,61 @@ async function trusted(request, command) {
       0,
     );
     lastPoint = point;
-    check(request);
-    await chrome.debugger.sendCommand({ tabId }, "Input.dispatchMouseEvent", {
-      type: "mouseMoved",
-      ...point,
-      modifiers,
-    });
+    await step(
+      "Input.dispatchMouseEvent",
+      { type: "mouseMoved", ...point, modifiers },
+      [{ type: "pointermove", clientX: point.x, clientY: point.y }],
+    );
     if (command === "hover") return { delivery: "cdp" };
     if (command === "scroll") {
-      check(request);
-      await chrome.debugger.sendCommand({ tabId }, "Input.dispatchMouseEvent", {
-        type: "mouseWheel",
-        ...point,
-        deltaX: p.delta_x ?? 0,
-        deltaY: p.delta_y ?? 500,
-        modifiers,
-      });
+      await step(
+        "Input.dispatchMouseEvent",
+        {
+          type: "mouseWheel",
+          ...point,
+          deltaX: p.delta_x ?? 0,
+          deltaY: p.delta_y ?? 500,
+          modifiers,
+        },
+        [
+          {
+            type: "wheel",
+            clientX: point.x,
+            clientY: point.y,
+            deltaX: p.delta_x ?? 0,
+            deltaY: p.delta_y ?? 500,
+          },
+        ],
+      );
       return { delivery: "cdp" };
     }
     button = p.button || "left";
-    check(request);
-    await chrome.debugger.sendCommand({ tabId }, "Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      ...point,
-      button,
-      clickCount: p.count || 1,
-      modifiers,
-    });
+    const buttonNumber = { left: 0, middle: 1, right: 2 }[button];
+    const end = command === "drag" ? p.path.at(-1) : point;
+    await step(
+      "Input.dispatchMouseEvent",
+      {
+        type: "mousePressed",
+        ...point,
+        button,
+        clickCount: p.count || 1,
+        modifiers,
+      },
+      [
+        {
+          type: "pointerdown",
+          clientX: point.x,
+          clientY: point.y,
+          button: buttonNumber,
+        },
+        {
+          type: "pointerup",
+          clientX: end.x,
+          clientY: end.y,
+          button: buttonNumber,
+        },
+      ],
+    );
     if (command === "drag")
       for (const next of p.path.slice(1)) {
         if (!valid(next))
@@ -435,11 +501,9 @@ async function trusted(request, command) {
             "Drag left the selected viewport.",
             "unknown",
           );
-        check(request);
         point = next;
         lastPoint = next;
-        await chrome.debugger.sendCommand(
-          { tabId },
+        await step(
           "Input.dispatchMouseEvent",
           {
             type: "mouseMoved",
@@ -448,6 +512,7 @@ async function trusted(request, command) {
             buttons: button === "left" ? 1 : 2,
             modifiers,
           },
+          [{ type: "pointermove", clientX: point.x, clientY: point.y }],
         );
       }
     // Releasing held input must not wait on cancellation/focus queries.
@@ -459,7 +524,12 @@ async function trusted(request, command) {
       modifiers,
     });
     button = null;
-    return { delivery: "cdp" };
+    await activityCheck();
+    return {
+      delivery: "cdp",
+      activity_attribution:
+        "expected-events; identical physical events remain ambiguous without OS sensor",
+    };
   } finally {
     await releaseKeys(tabId, held);
     if (button)
@@ -480,7 +550,7 @@ async function trusted(request, command) {
       await chrome.scripting.executeScript({
         target: { tabId, documentIds: [request.target.document_id] },
         func: pageOperation,
-        args: ["mark_input", { active: false }],
+        args: ["expect_input", { clear: true }],
       });
     } catch {}
   }
@@ -553,6 +623,15 @@ export async function execute(request) {
         .join("\n"),
       elements: result.flatMap((f) => f.elements || []),
       document_id: (await doc(request.target.tab_id))?.documentId,
+    };
+  }
+  if (command === "activity") {
+    const { tab } = await selected(request, { page: true });
+    const window = await chrome.windows.get(tab.windowId);
+    return {
+      ...(await page(request, "activity", p)),
+      tab_active: !!tab.active,
+      window_focused: !!window.focused,
     };
   }
   if (command === "tabs") return (await inventory()).tabs;
