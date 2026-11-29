@@ -413,8 +413,28 @@ async def test_native_pointer_modifiers_counts_path_and_wheel_origin(desktop, tm
             "scroll",
             {"unit": "wheel_clicks", "direction": "down", "amount": 2, "origin": {"x": 330, "y": 300}},
         )
-        await asyncio.sleep(0.15)
-        events = (await browser.action(page, "eval", {"expression": "recorded"}))["result"]
+        # X11 dispatch completion does not mean Chromium's renderer has consumed
+        # every event, especially on shared ARM CI runners. Wait for independent
+        # readback; never repeat the input sequence to make the assertion pass.
+        deadline = time.monotonic() + 5
+        while True:
+            events = (await browser.action(page, "eval", {"expression": "recorded"}))["result"]
+            complete = (
+                any(e["type"] == "dblclick" and e["ctrl"] and e["shift"] for e in events)
+                and any(e["type"] == "mousemove" and e["buttons"] == 1 and e["shift"] for e in events)
+                and any(
+                    e["type"] == "wheel" and e["dy"] > 0 and not e["ctrl"] and not e["shift"] for e in events
+                )
+            )
+            if complete or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.05)
+        if not complete:
+            capture = await asyncio.to_thread(backend.observe, target)
+            (tmp_path / "owned-pointer-failure.png").write_bytes(
+                base64.b64decode(capture["screenshot"]["base64"])
+            )
+            (tmp_path / "owned-pointer-events.json").write_text(__import__("json").dumps(events))
         assert any(e["type"] == "dblclick" and e["ctrl"] and e["shift"] for e in events), events
         assert any(e["type"] == "mousemove" and e["buttons"] == 1 and e["shift"] for e in events), events
         assert any(
