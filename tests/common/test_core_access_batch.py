@@ -263,6 +263,41 @@ def test_batch_preserves_partial_result_skips_later_effects_and_does_not_replay(
         engine.close()
 
 
+def test_nonzero_process_exit_retains_output_and_stops_dependent_batch_work(tmp_path):
+    from amplifier_reach.errors import incomplete_result
+
+    engine = Engine(tmp_path / "state")
+    dependent = tmp_path / "must-not-run"
+    try:
+        receipt = engine.call(
+            "operations.batch",
+            {
+                "steps": [
+                    {
+                        "method": "process.run",
+                        "params": {
+                            "argv": [
+                                sys.executable,
+                                "-c",
+                                "import sys; print('partial output'); print('failure reason', file=sys.stderr); sys.exit(1)",
+                            ]
+                        },
+                    },
+                    {"method": "files.write", "params": {"path": str(dependent), "base64": "eA=="}},
+                ]
+            },
+        )
+        assert receipt["status"] == "partial" and not dependent.exists()
+        assert [step["status"] for step in receipt["steps"]] == ["failed", "not_started"]
+        process_receipt = receipt["steps"][0]["result"]
+        assert process_receipt["result"]["returncode"] == 1
+        assert process_receipt["result"]["stdout"] == "partial output\n"
+        assert process_receipt["result"]["stderr"] == "failure reason\n"
+        assert incomplete_result(process_receipt)["code"] == "process_failed"
+    finally:
+        engine.close()
+
+
 @pytest.mark.parametrize(
     "operation,status",
     [

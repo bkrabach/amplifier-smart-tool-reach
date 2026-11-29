@@ -788,11 +788,21 @@ class Engine:
                     )
                 await asyncio.wait({output}, timeout=0.05)
             stdout, stderr = output.result()
-            return {
+            result = {
+                "status": "completed" if process.returncode == 0 else "failed",
                 "returncode": process.returncode,
                 "stdout": stdout.decode(errors="replace"),
                 "stderr": stderr.decode(errors="replace"),
             }
+            if process.returncode:
+                result["error"] = {
+                    "code": "process_failed",
+                    "message": (
+                        f"The program exited with status {process.returncode}. Inspect stdout, stderr "
+                        "and any partial effects before correcting the command or starting dependent work."
+                    ),
+                }
+            return result
         finally:
             if not output.done():
                 if process.returncode is None:
