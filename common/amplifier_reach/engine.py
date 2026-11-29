@@ -14,7 +14,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from amplifier_reach import __version__
-from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.errors import AmplifierReachError, incomplete_result
 from amplifier_reach.state import Store
 from amplifier_reach.state import access_mode as validate_access_mode
 
@@ -349,6 +349,14 @@ class Engine:
             ) from error
         except (KeyError, TypeError, ValueError) as error:
             raise AmplifierReachError("invalid_request", f"Invalid {method} arguments: {error}") from error
+        except Exception as error:
+            # Backend errors may carry a recoverable archive or partial-result
+            # pointer. Preserve that ordinary error contract across REST/MCP.
+            code = getattr(error, "code", None)
+            details = getattr(error, "details", None)
+            if code or isinstance(details, dict):
+                raise AmplifierReachError(code or "operation_failed", str(error), details=details) from error
+            raise
         finally:
             if active:
                 self._running.pop(request_id, None)
@@ -730,7 +738,11 @@ class Engine:
                 failure = (
                     normalized.as_dict()
                     if isinstance(normalized, AmplifierReachError)
-                    else {"code": getattr(normalized, "code", "operation_failed"), "message": str(normalized)}
+                    else {
+                        "code": getattr(normalized, "code", "operation_failed"),
+                        "message": str(normalized),
+                        "details": getattr(normalized, "details", {}),
+                    }
                 )
                 self.store.finish_operation(request_id, {"error": failure}, "uncertain")
                 if normalized is not error:
@@ -854,11 +866,25 @@ class Engine:
                     request_id=f"{request_id}:{index}",
                     access_mode=mode,
                 )
-                nested = result.get("result", result) if isinstance(result, dict) else {}
-                halted = nested.get("status") == "not_started"
-                results.append(
-                    {"index": index, "status": "not_started" if halted else "complete", "result": result}
-                )
+                incomplete = incomplete_result(result)
+                halted = incomplete is not None
+                item = {"index": index, "status": "complete", "result": result}
+                if halted:
+                    # Inspect the operation envelope only. A successful eval
+                    # may legitimately return page data containing status/error.
+                    operation = result.get("result", result) if "request_id" in result else result
+                    status = operation.get("status")
+                    if status in {"not_started", "partial"}:
+                        item["status"] = status
+                    elif status in {"unknown", "uncertain"} or operation.get("effect") in {
+                        "unknown",
+                        "uncertain",
+                    }:
+                        item["status"] = "uncertain"
+                    else:
+                        item["status"] = "failed"
+                    item["error"] = incomplete
+                results.append(item)
             except Exception as error:
                 details = getattr(error, "details", {})
                 if details.get("effect") == "none":

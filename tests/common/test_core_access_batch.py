@@ -263,6 +263,105 @@ def test_batch_preserves_partial_result_skips_later_effects_and_does_not_replay(
         engine.close()
 
 
+@pytest.mark.parametrize(
+    "operation,status",
+    [
+        ({"status": "partial", "archive_id": "retained"}, "partial"),
+        ({"status": "unknown", "effect": "unknown"}, "uncertain"),
+        ({"status": "completed", "effect": "unknown"}, "uncertain"),
+    ],
+)
+def test_batch_halts_incomplete_returned_receipt_and_preserves_recovery(tmp_path, operation, status):
+    class PartialBrowser(Browser):
+        def __init__(self):
+            self.calls = 0
+
+        async def action(self, *_):
+            self.calls += 1
+            return operation
+
+    engine = Engine(tmp_path / "state")
+    browser = PartialBrowser()
+    engine.browser = browser
+    skipped = tmp_path / "dependent-output"
+    steps = [
+        {"method": "browser.action", "params": {"target": {"id": "page"}, "action": "archive"}},
+        {"method": "files.write", "params": {"path": str(skipped), "base64": "eA=="}},
+    ]
+    try:
+        receipt = engine.call("operations.batch", {"steps": steps}, request_id="partial-batch")
+        assert receipt["status"] == "partial"
+        assert [step["status"] for step in receipt["steps"]] == [status, "not_started"]
+        assert receipt["steps"][0]["result"]["result"] == operation
+        assert not skipped.exists()
+        assert engine.call("operations.batch", {"steps": steps}, request_id="partial-batch") == receipt
+        assert browser.calls == 1
+    finally:
+        engine.close()
+
+
+def test_batch_does_not_treat_page_content_status_as_operation_failure(tmp_path):
+    class PageBrowser(Browser):
+        async def action(self, *_):
+            return {"status": "completed", "result": {"status": "partial", "effect": "unknown"}}
+
+    engine = Engine(tmp_path / "state")
+    engine.browser = PageBrowser()
+    written = tmp_path / "after-eval"
+    try:
+        receipt = engine.call(
+            "operations.batch",
+            {
+                "steps": [
+                    {"method": "browser.action", "params": {"target": {"id": "page"}, "action": "eval"}},
+                    {"method": "files.write", "params": {"path": str(written), "base64": "eA=="}},
+                ]
+            },
+        )
+        assert receipt["status"] == "complete" and written.read_bytes() == b"x"
+    finally:
+        engine.close()
+
+
+def test_recovery_details_survive_http_error_and_durable_operation_receipt(tmp_path):
+    from amplifier_reach.browser import BrowserError
+
+    recovery = {"archive_id": "retained", "manifest": {"path": str(tmp_path / "manifest.json")}}
+
+    class InterruptedBrowser(Browser):
+        async def action(self, *_):
+            error = BrowserError("cancelled", "Archive capture was interrupted")
+            error.details = {"effect": "unknown", "recovery": recovery}
+            raise error
+
+    engine = Engine(tmp_path / "state")
+    engine.browser = InterruptedBrowser()
+    server = make_server(engine, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    link = engine.store.pair(engine.store.new_pairing_code(mode="browser-only"), "narrow")
+    try:
+        with pytest.raises(AmplifierReachError) as error:
+            request(
+                f"http://127.0.0.1:{server.server_port}",
+                "/call",
+                {
+                    "method": "browser.action",
+                    "params": {"target": {"id": "page"}, "action": "archive"},
+                    "request_id": "recoverable",
+                },
+                token=link["token"],
+            )
+        assert error.value.details["recovery"] == recovery
+        retained = engine.call("operations.get", {"request_id": "recoverable"})
+        assert retained["result"]["error"]["details"]["recovery"] == recovery
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+        engine.close()
+
+
 def test_new_native_input_waits_for_interrupt_release_acknowledgement(tmp_path):
     class SlowRelease(Native):
         def __init__(self):
