@@ -3,17 +3,15 @@ name: amplifier-reach
 description: Use Amplifier Reach for local or remote browser and computer control, existing Edge profiles, performance investigation, private desktops and optional model-backed UI tasks.
 ---
 
-Start with the installed `amplifier-reach --help`, then the selected capability's
-`--help`. Installed library-owned help defines arguments, defaults, results and
-recovery. Compose scripts against the Python library.
+Install a [released binary](https://github.com/bkrabach/amplifier-smart-tool-reach/releases)
+or use Git and uv for the qualified source installation:
 
-For installation, profile connection or managed-host MCP setup, follow the
-[agent setup guide](https://github.com/bkrabach/amplifier-smart-tool-reach/blob/main/docs/AGENT_SETUP.md).
-Use available authorized SSH/native access to prepare the target and operate
-visible setup controls; aim for no manual user steps except unavoidable OS/browser
-requirements. Verify a real call through the intended calling host before claiming
-setup complete. This discovery skill does not itself install or connect anything.
+```sh
+git clone https://github.com/bkrabach/amplifier-smart-tool-reach.git
+cd amplifier-smart-tool-reach
+uv sync --frozen
+uv run --frozen amplifier-reach --help
+```
 
-Keep the selected device/profile/document identity. Honor browser-only versus
-full-computer scope and observed effects. Follow installed guidance for automatic
-activity yield, interruption, no-refresh captures and uncertain-outcome readback.
+Follow the installed `amplifier-reach --help` and the selected capability's
+`--help` for prerequisites, setup, arguments, results and recovery.

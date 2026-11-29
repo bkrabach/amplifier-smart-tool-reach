@@ -9,6 +9,7 @@ from amplifier_reach.cli import main
 from amplifier_reach.client import AmplifierReach
 from amplifier_reach.engine import Engine
 from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.mcp_server import dispatch
 from amplifier_reach.server import make_server
 
 TITLE = "Window\u200b — café 日本語 🧪"
@@ -73,3 +74,30 @@ def test_non_ascii_errors_remain_structured_on_redirected_stderr(title_helper, t
     assert result["code"] == "target_unavailable"
     assert result["message"] == "Cannot read " + TITLE
     assert result["details"]["title"] == TITLE
+
+
+@pytest.mark.parametrize("status", ["not_started", "partial", "unknown"])
+def test_incomplete_receipts_remain_readable_and_fail_adapters(monkeypatch, capsys, status):
+    receipt = {"request_id": "fixture", "result": {"status": status, "steps": [{"status": "complete"}]}}
+    monkeypatch.setattr(AmplifierReach, "call", lambda *_args, **_kwargs: receipt)
+    assert main(["call", "operations.batch", "--params", '{"steps":[]}']) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == receipt
+    assert json.loads(captured.err)["error"]["code"] == status
+    rpc = dispatch(AmplifierReach(), {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "amplifier_reach_call", "arguments": {"method": "operations.batch"}}})
+    assert rpc["result"]["isError"] is True
+
+
+def test_page_data_is_not_misclassified_as_execution_failure(monkeypatch, capsys):
+    receipt = {"request_id": "fixture", "result": {"status": "completed", "data": {"status": "failed"}}}
+    monkeypatch.setattr(AmplifierReach, "call", lambda *_args, **_kwargs: receipt)
+    assert main(["call", "browser.action"]) == 0
+    assert not capsys.readouterr().err
+
+
+def test_uncertain_effect_cannot_claim_completed(monkeypatch, capsys):
+    receipt = {"request_id": "fixture", "result": {"status": "completed", "effect": "unknown"}}
+    monkeypatch.setattr(AmplifierReach, "call", lambda *_args, **_kwargs: receipt)
+    assert main(["call", "browser.action"]) == 1
+    assert json.loads(capsys.readouterr().err)["error"]["code"] == "uncertain"

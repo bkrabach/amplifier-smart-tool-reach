@@ -9,7 +9,7 @@ import sys
 from amplifier_reach import __version__
 from amplifier_reach.catalog import CAPABILITIES, manifest, methods, skill
 from amplifier_reach.client import AmplifierReach
-from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.errors import AmplifierReachError, incomplete_result
 
 
 class LibraryHelp(argparse.Action):
@@ -156,13 +156,15 @@ def main(argv=None):
                 result = asyncio.run(client.decide(json.loads(args.request), config=json.loads(args.config)))
         # JSON escapes preserve Unicode titles through redirected Windows code pages.
         print(json.dumps(result, default=str))
-        if args.command in {"perform", "decide"}:
-            if result.get("status") not in {"completed", "answered"}:
-                print(json.dumps({"error": result.get("error") or {
-                    "code": result.get("status", "incomplete"),
-                    "message": result.get("message", "The requested work is incomplete; inspect the partial result on stdout before retrying.")
-                }}), file=sys.stderr)
-                return 1
+        failure = incomplete_result(result)
+        if args.command in {"perform", "decide"} and result.get("status") not in {"completed", "answered"}:
+            failure = failure or result.get("error") or {
+                "code": result.get("status", "incomplete"),
+                "message": "The requested work is incomplete; inspect the partial result on stdout before retrying.",
+            }
+        if failure:
+            print(json.dumps({"error": failure}), file=sys.stderr)
+            return 1
         return 0
     except Exception as error:
         details = (

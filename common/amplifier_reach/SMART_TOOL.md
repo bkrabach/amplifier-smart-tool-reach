@@ -23,7 +23,11 @@ requires:
     optional: true
     install: https://bkrabach.github.io/amplifier-smart-tool-reach/
   - name: native-desktop
-    purpose: Native input needs an interactive session and OS grants. Linux native/private desktop uses X11 and documented system utilities; Wayland support is reported by capabilities, not assumed.
+    purpose: Native input needs an interactive session and OS grants. Linux native/private desktop uses X11 with Xvfb, xauth, openbox, xdotool, xprintidle, scrot, xclip, xterm, xinput and xprop; Wayland support is reported by capabilities, not assumed.
+    optional: true
+    install: https://github.com/bkrabach/amplifier-smart-tool-reach/blob/main/docs/AGENT_SETUP.md
+  - name: http-mcp-credential
+    purpose: Only the separate HTTP MCP adapter requires a private random token file (at least 32 characters), supplied with --token-file. The helper MCP endpoint reuses pairing credentials.
     optional: true
     install: https://github.com/bkrabach/amplifier-smart-tool-reach/blob/main/docs/AGENT_SETUP.md
   - name: ai-provider
@@ -47,8 +51,20 @@ including a configured native fast-decision backend.
 Download a complete package from this repository's GitHub Releases, or clone the
 repository and run `uv sync --frozen`. The locked source environment includes the
 tested dependency overrides. General unconstrained pip resolution is not the
-qualified source route. Installed packages include their Python runtime and
-user-space dependencies. OS/browser prerequisites are separate.
+qualified source route. Source installation needs Git and uv:
+
+```sh
+git clone https://github.com/bkrabach/amplifier-smart-tool-reach.git
+cd amplifier-smart-tool-reach
+uv sync --frozen
+uv run --frozen amplifier-reach --help
+```
+
+Binary packages include their Python runtime and user-space dependencies.
+Native input needs a signed-in desktop session. macOS needs Accessibility and
+Screen Recording grants; Windows uses the interactive user's desktop. Linux
+private desktops use the utilities declared above; `setup linux-desktop` installs
+them on Ubuntu. An agent can prepare these and guide any OS-owned consent dialog.
 
 Open **Amplifier Reach** or run `amplifier-reach serve --open --remote` on the
 target. `amplifier-reach open` reopens its existing local dashboard. A local caller

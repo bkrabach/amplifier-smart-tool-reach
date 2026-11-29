@@ -8,7 +8,7 @@ from pathlib import Path
 
 from amplifier_reach import __version__
 from amplifier_reach.catalog import methods
-from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.errors import AmplifierReachError, incomplete_result
 
 # Explicit legacy negotiation: the sessionless 2026 revision is not advertised.
 PROTOCOL_VERSIONS = ("2025-03-26", "2025-06-18", "2025-11-25")
@@ -145,6 +145,8 @@ def dispatch(client, message, *, supported_versions=PROTOCOL_VERSIONS):
                 state = client.call("control.status", {"scope": scope})
                 value = client.call("control.resume", {"scope": scope, "generation": state["generation"]})
             result = {"content": content(value)}
+            if incomplete_result(value):
+                result["isError"] = True
         except Exception as error:
             details = (
                 error.as_dict()
