@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -290,29 +291,72 @@ def main():
         passed(
             "activity waits for idle without input; fresh observation supports a new action without approval"
         )
-        stopped = call("control.stop", {"scope": target["id"]})
-        time.sleep(2.1)
+        # Interrupt actual input, not just an idle helper. The independent fixture
+        # readback proves this sequence began before Stop and did not finish.
+        set_value("")
+        call(
+            "desktop.action",
+            {"target": target, "action": "ui.focus", "params": {"selector": {"automation_id": "ReachValue"}}},
+        )
+        old_work = call("desktop.observe", {"target": target})["work"]
+        interrupted_text = "Reach interrupted " + "x" * 4000
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            active = pool.submit(
+                call,
+                "desktop.action",
+                {
+                    "target": target,
+                    "action": "type",
+                    "params": {"text": interrupted_text},
+                    "work": old_work,
+                },
+            )
+            wait_for(lambda: text().startswith("Reach interrupted "), "input began before interruption")
+            interrupted = call("control.stop", {"scope": target["id"]})
+            assert interrupted["reason"] == "human_requested"
+            try:
+                active.result(timeout=10)
+                raise AssertionError("Interrupted input incorrectly reported success")
+            except ReachError as error:
+                assert error.code == "human_requested", error
+                report["interrupted_input"] = error.as_dict()
+        partial_text = text()
+        assert partial_text and partial_text != interrupted_text
+        assert not call("control.status", {"scope": target["id"]})["stopped"]
         try:
-            set_value("must remain stopped")
-            raise AssertionError("Stop cleared on idle")
+            set_value("late input must not run", work=old_work)
+            raise AssertionError("Interrupted work was admitted again")
         except ReachError as error:
-            assert error.code == "stopped", error
+            assert error.code == "human_requested", error
+        observed = call("desktop.observe", {"target": target})
+        fresh = call(
+            "control.wait_ready",
+            {"target": target, "route": "desktop", "work": observed["work"], "wait_seconds": 5},
+        )["observation"]
+        set_value("new observed work", work=fresh["work"])
+        wait_for(lambda: text() == "new observed work", "fresh input without Resume")
+        before_restart = call("desktop.observe", {"target": target})["work"]
         stop_helper()
         log.close()
         setup_before = setup_dialog_snapshot()
         launch(2)
         report["firewall_restart"] = dismiss_reach_firewall_prompt(root / "firewall-setup-2", setup_before)
         state = call("control.status", {"scope": target["id"]})
-        assert state["stopped"] and state["generation"] == stopped["generation"]
+        assert not state["stopped"]
+        assert state["generation"] == interrupted["generation"]
         try:
-            set_value("must remain stopped after restart")
-            raise AssertionError("Stop cleared on restart")
+            set_value("pre-restart input must not run", work=before_restart)
+            raise AssertionError("Earlier helper incarnation admitted old work")
         except ReachError as error:
-            assert error.code == "stopped", error
-        call("control.resume", {"scope": target["id"], "generation": state["generation"]})
-        set_value("explicit scoped resume")
-        wait_for(lambda: text() == "explicit scoped resume", "scoped resume value readback")
-        passed("Stop survives idle and process restart; scoped Resume restores control")
+            assert error.code == "human_requested", error
+        restarted = call("desktop.observe", {"target": target})
+        set_value("fresh work after restart", work=restarted["work"])
+        wait_for(lambda: text() == "fresh work after restart", "new incarnation accepts fresh work")
+        passed(
+            "Stop cancels current input and late work; fresh observation proceeds without Resume, including after restart",
+            partial_characters=len(partial_text),
+            requested_characters=len(interrupted_text),
+        )
         # Verify real OS keyboard zoom through the installed helper, independently
         # of Playwright's page keyboard API or a screenshot scale change.
         zoom_html = root / "binary-zoom.html"
