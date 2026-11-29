@@ -16,6 +16,7 @@ async def extension_browser(tmp_path):
             str(tmp_path / "profile"),
             channel="chromium",
             headless=True,
+            ignore_default_args=["--disable-extensions"],
             args=[f"--disable-extensions-except={assets}", f"--load-extension={assets}"],
         )
         try:
@@ -108,6 +109,18 @@ async def test_real_extension_lazy_cdp_mhtml_and_capture_preserve_document(exten
     )
     screenshot = await call("screenshot", target)
     assert screenshot["base64"].startswith("iVBOR")
+    import base64
+    import struct
+
+    await page.evaluate("document.body.style.minHeight='1800px';scrollTo(0,100)")
+    crop = await call("screenshot", target, {"clip": {"x": 20, "y": 160, "width": 100, "height": 70}})
+    assert struct.unpack(">II", base64.b64decode(crop["base64"])[16:24]) == (100, 70)
+    assert crop["geometry"]["target_rect"] == {"x": 20, "y": 60, "width": 100, "height": 70}
+    full = await call("screenshot", target, {"full_page": True})
+    assert full["geometry"]["target_rect"]["y"] == -100
+    assert full["geometry"]["target_rect"]["height"] >= 1800
+    assert full["scroll_unchanged"] is True
+
     assert screenshot["scroll_unchanged"]
     assert await page.evaluate("window.volatile") == "present"
     await call("detach", target)
@@ -149,3 +162,154 @@ async def test_real_extension_frames_and_network_have_explicit_provenance(extens
     assert requests.count("https://frames.test/api") == 1
     await call("investigation_stop", target)
     await call("detach", target)
+
+
+@pytest.mark.parametrize("reload_extension", [False, True])
+async def test_real_extension_native_host_broker_roundtrip_and_reconnect(
+    tmp_path, monkeypatch, reload_extension
+):
+    import asyncio
+    import base64
+    import json
+    import os
+    import sys
+    import threading
+
+    from amplifier_reach.browser_host import configure
+    from amplifier_reach.engine import Engine
+    from amplifier_reach.server import make_server
+
+    if sys.platform != "linux":
+        pytest.skip("Owned Linux profile registration; installed Edge follows in platform qualification")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    engine = Engine(tmp_path / "state", idle_seconds=0)
+    server = make_server(engine, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    profile = tmp_path / "profile"
+    setup = configure(
+        engine.store.path, f"http://127.0.0.1:{server.server_port}", sys.executable, user_data_dir=profile
+    )
+    assets = setup["extension_directory"]
+    configure_browser_cache()
+    try:
+        async with async_playwright() as pw:
+            context = await pw.chromium.launch_persistent_context(
+                str(profile),
+                channel="chromium",
+                headless=True,
+                ignore_default_args=["--disable-extensions"],
+                env=dict(os.environ),
+                args=[f"--disable-extensions-except={assets}", f"--load-extension={assets}"],
+            )
+            try:
+                await context.route(
+                    "https://wire.test/**",
+                    lambda route: route.fulfill(
+                        body="<title>Native host fixture</title><input id=draft><p>Exact retained text</p>",
+                        content_type="text/html",
+                    ),
+                )
+                page = await context.new_page()
+                await page.goto("https://wire.test/original")
+                await page.evaluate("window.volatile='keep';document.querySelector('input').value='unsaved'")
+                broker = engine.browsers().extension
+                for _ in range(100):
+                    targets = [t for t in broker.targets() if t.get("url") == page.url]
+                    if targets:
+                        break
+                    await asyncio.sleep(0.1)
+                assert targets, "The actual extension native host did not connect to the helper"
+                target = targets[0]
+                observed = await asyncio.to_thread(
+                    engine.call,
+                    "browser.observe",
+                    {"target": target, "screenshot": False},
+                    access_mode="browser-only",
+                )
+                assert observed["text"] == "Exact retained text"
+                target = observed["target"]
+
+                async def action(name, params=None):
+                    receipt = await asyncio.to_thread(
+                        engine.call,
+                        "browser.action",
+                        {"target": target, "action": name, "params": params or {}, "work": observed["work"]},
+                        access_mode="browser-only",
+                    )
+                    return receipt["result"]
+
+                field = next(e for e in observed["elements"] if e["tag"] == "input")
+                result = await action("type", {"ref": field["ref"], "text": "changed only here"})
+                assert result["status"] == "completed", result
+                assert await page.locator("input").input_value() == "changed only here"
+                retained = await action("retain_snapshot")
+                assert retained["result"]["retained"] is True
+                saved = broker.retained(target["profile_id"])
+                assert any(e["kind"] == "snapshot" for e in saved["events"])
+                archived = await action("archive", {"depth": 1, "tab_ids": [target["tab_id"]]})
+                archive_id = archived["result"]["archive_id"]
+                artifact = await action(
+                    "archive_read", {"archive_id": archive_id, "path": str(target["tab_id"]) + "/read.json"}
+                )
+                assert "Exact retained text" in base64.b64decode(artifact["result"]["base64"]).decode()
+                if not reload_extension:
+                    assert await page.evaluate("window.volatile") == "keep"
+                    return
+                old_connection = target["connection_id"]
+                await action("extension_reload")
+                for _ in range(150):
+                    current = [
+                        t
+                        for t in broker.targets()
+                        if t.get("url") == page.url and t["connection_id"] != old_connection
+                    ]
+                    if current:
+                        break
+                    await asyncio.sleep(0.1)
+                if not current:
+                    status_page = await context.new_page()
+                    try:
+                        await status_page.goto(
+                            "chrome-extension://" + setup["extension_id"] + "/options.html"
+                        )
+                        status = await status_page.evaluate("chrome.runtime.sendMessage({type:'status'})")
+                    except Exception as error:
+                        status = str(error)
+                    preferences = (
+                        json.loads((profile / "Default/Preferences").read_text())
+                        .get("extensions", {})
+                        .get("settings", {})
+                        .get(setup["extension_id"], {})
+                    )
+                    if preferences.get("disable_reasons") == [1 << 24] and not context.service_workers:
+                        # Chromium's DISABLE_UNSUPPORTED_DEVELOPER_EXTENSION. A
+                        # command-line load is not a persistent UI sideload.
+                        # The separate parameter above proves native messaging;
+                        # actual Edge Load unpacked/reload is a platform check.
+                        pytest.xfail(
+                            "Command-line loaded Chromium extension lacks persistent developer-mode installation; actual UI sideload reload requires platform qualification"
+                        )
+                    raise AssertionError(
+                        {
+                            "message": "Extension reload did not establish a fresh native connection",
+                            "status": status,
+                            "profiles": broker.profiles(),
+                            "workers": [w.url for w in context.service_workers],
+                            "extension_preferences": json.loads((profile / "Default/Preferences").read_text())
+                            .get("extensions", {})
+                            .get("settings", {})
+                            .get(setup["extension_id"]),
+                        }
+                    )
+                assert await page.evaluate("window.volatile") == "keep"
+                assert await page.locator("input").input_value() == "changed only here"
+                assert current[0]["document_id"] == target["document_id"]
+                assert broker.retained(target["profile_id"])["events"]
+            finally:
+                await context.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        engine.close()

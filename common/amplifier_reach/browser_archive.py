@@ -256,8 +256,44 @@ def catalog(state_dir, archive_id):
             for t in manifest["tabs"]
         ],
         "duplicate_urls": {k: v for k, v in duplicates.items() if len(v) > 1},
+        "artifacts": [
+            {"path": str(p.relative_to(folder)), "bytes": p.stat().st_size}
+            for p in sorted(folder.rglob("*"))
+            if p.is_file() and not p.is_symlink()
+        ],
         "semantic_summary": False,
         "note": "Structural catalog uses no model. Optional language analysis consumes the retained artifacts explicitly.",
+    }
+
+
+def read_artifact(state_dir, archive_id, path="manifest.json", offset=0, max_bytes=262144):
+    """Read only bytes inside a selected evidence archive; no general file access."""
+    folder = _directory(state_dir, archive_id).resolve()
+    relative = Path(path)
+    candidate = (folder / relative).resolve()
+    if relative.is_absolute() or not candidate.is_relative_to(folder):
+        raise ValueError("Choose a relative artifact path inside this archive.")
+    if (
+        not isinstance(offset, int)
+        or offset < 0
+        or not isinstance(max_bytes, int)
+        or not 1 <= max_bytes <= 1048576
+    ):
+        raise ValueError("Use a nonnegative offset and max_bytes from 1 through 1048576.")
+    with candidate.open("rb") as stream:
+        stream.seek(offset)
+        data = stream.read(max_bytes)
+    size = candidate.stat().st_size
+    return {
+        "archive_id": archive_id,
+        "path": str(relative),
+        "offset": offset,
+        "next_offset": offset + len(data),
+        "size": size,
+        "eof": offset + len(data) >= size,
+        "base64": base64.b64encode(data).decode(),
+        "bytes": len(data),
+        "chunk_sha256": hashlib.sha256(data).hexdigest(),
     }
 
 
@@ -266,6 +302,8 @@ async def archive_operation(state_dir, command, target, action, params):
         return await run_archive(state_dir, command, target, **params)
     if action == "archive_catalog":
         return catalog(state_dir, params["archive_id"])
+    if action == "archive_read":
+        return read_artifact(state_dir, **params)
     folder = _directory(state_dir, params["archive_id"])
     converted = []
     for path in folder.glob("*/mhtml.mhtml"):

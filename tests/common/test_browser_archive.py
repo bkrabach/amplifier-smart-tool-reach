@@ -64,3 +64,33 @@ def test_mhtml_preserves_separate_frames_and_omits_script_from_readable_text(tmp
 def test_catalog_cannot_escape_owned_archive_directory(tmp_path):
     with pytest.raises(ValueError):
         catalog(tmp_path, "../../somewhere")
+
+
+def test_archive_read_is_chunked_and_confined_to_archive(tmp_path):
+    import base64
+    import hashlib
+
+    from amplifier_reach.browser_archive import read_artifact
+
+    archive_id = "b" * 32
+    folder = tmp_path / "browser-archives" / archive_id
+    folder.mkdir(parents=True)
+    data = b"known evidence bytes"
+    (folder / "capture.png").write_bytes(data)
+    first = read_artifact(tmp_path, archive_id, "capture.png", max_bytes=6)
+    assert base64.b64decode(first["base64"]) == data[:6]
+    assert first["chunk_sha256"] == hashlib.sha256(data[:6]).hexdigest()
+    assert first["eof"] is False
+    rest = read_artifact(tmp_path, archive_id, "capture.png", offset=first["next_offset"])
+    assert base64.b64decode(first["base64"]) + base64.b64decode(rest["base64"]) == data
+    assert rest["eof"] is True
+    with pytest.raises(ValueError, match="relative artifact"):
+        read_artifact(tmp_path, archive_id, "../outside")
+    outside = tmp_path / "private"
+    outside.write_text("not archive evidence")
+    try:
+        (folder / "link").symlink_to(outside)
+    except OSError:
+        return  # Windows without symlink privilege still exercises lexical confinement.
+    with pytest.raises(ValueError, match="relative artifact"):
+        read_artifact(tmp_path, archive_id, "link")

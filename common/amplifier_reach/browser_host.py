@@ -100,7 +100,26 @@ def host_launcher(folder, executable, state_dir):
     return executable
 
 
-def configure(state_dir, endpoint, executable, *, register=True):
+def manifest_paths(user_data_dir=None):
+    """Supported per-user locations, including an explicitly selected custom profile.
+
+    Chromium resolves user-level hosts under its user-data directory. This also
+    allows owned test profiles without replacing a normal user's registration.
+    """
+    if user_data_dir is not None:
+        return [Path(user_data_dir).expanduser().resolve() / "NativeMessagingHosts" / (HOST_NAME + ".json")]
+    if sys.platform == "win32":
+        return []  # The manifest is registered by absolute path in HKCU.
+    if sys.platform == "darwin":
+        root = Path.home() / "Library/Application Support"
+        browsers = ("Microsoft Edge", "Google/Chrome", "Google/ChromeForTesting", "Chromium")
+    else:
+        root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+        browsers = ("microsoft-edge", "google-chrome", "google-chrome-for-testing", "chromium")
+    return [root / browser / "NativeMessagingHosts" / (HOST_NAME + ".json") for browser in browsers]
+
+
+def configure(state_dir, endpoint, executable, *, register=True, user_data_dir=None):
     """Stage supported per-user registration; loading each profile remains browser UI."""
     state_dir = Path(state_dir).expanduser().resolve()
     folder = state_dir / "browser-extension"
@@ -151,40 +170,34 @@ def configure(state_dir, endpoint, executable, *, register=True):
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{extension_id()}/"],
     }
+    locations = manifest_paths(user_data_dir)
     if sys.platform == "win32":
-        manifest_path = folder / "native-host.json"
-    elif sys.platform == "darwin":
-        manifest_path = (
-            Path.home()
-            / "Library/Application Support/Microsoft Edge/NativeMessagingHosts"
-            / (HOST_NAME + ".json")
-        )
-    else:
-        manifest_path = (
-            Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
-            / "microsoft-edge/NativeMessagingHosts"
-            / (HOST_NAME + ".json")
-        )
+        locations = [folder / "native-host.json"]
+    manifest_path = locations[0]
     if register:
         pointer = registration_pointer()
         pointer.parent.mkdir(parents=True, exist_ok=True)
         pointer.write_text(json.dumps({"state_dir": str(state_dir), "extension_id": extension_id()}))
         pointer.chmod(0o600)
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps(manifest, indent=2))
+        for destination in locations:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(json.dumps(manifest, indent=2))
+            destination.chmod(0o600)
         if sys.platform == "win32":
             import winreg
 
-            with winreg.CreateKey(
-                winreg.HKEY_CURRENT_USER, "Software\\Microsoft\\Edge\\NativeMessagingHosts\\" + HOST_NAME
-            ) as key:
-                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(manifest_path))
+            for browser in ("Microsoft\\Edge", "Google\\Chrome"):
+                with winreg.CreateKey(
+                    winreg.HKEY_CURRENT_USER, "Software\\" + browser + "\\NativeMessagingHosts\\" + HOST_NAME
+                ) as key:
+                    winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(manifest_path))
     return {
         "extension_directory": str(assets),
         "extension_id": extension_id(),
         "build_stamp": after,
         "extension_reload_required": before is not None and before != after,
         "native_host_manifest": str(manifest_path),
+        "native_host_manifests": [str(path) for path in locations],
         "registered": register,
         "next": "In each chosen Edge profile open edge://extensions, enable Developer mode, and Load unpacked using the extension directory. Existing pages do not need reloading.",
     }
@@ -222,6 +235,11 @@ def chunks(value):
 
 def main(state_dir=None, origin=None):
     """No shell/program endpoints. stdout is reserved exclusively for native frames."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
     if state_dir is None:
         from .state import state_directory
 

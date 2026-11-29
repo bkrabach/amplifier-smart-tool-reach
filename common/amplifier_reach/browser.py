@@ -183,7 +183,7 @@ class _Browser:
 
 
 EXTENSION_READ = frozenset(
-    "snapshot query read describe page_state activity tabs windows frames history_list bookmarks_list sessions_list top_sites reading_list cookies_list downloads_list wait_download wait_for wait_text screenshot mhtml nav_history dom_snapshot accessibility resource_tree resource_content cache_names cache_entries cache_response network errors console retained archive_catalog".split()
+    "snapshot query read describe page_state activity tabs windows frames history_list bookmarks_list sessions_list top_sites reading_list cookies_list downloads_list wait_download wait_for wait_text screenshot mhtml nav_history dom_snapshot accessibility resource_tree resource_content cache_names cache_entries cache_response network errors console retained archive_catalog archive_read".split()
 )
 EXTENSION_ACTIONS = tuple(
     sorted(
@@ -570,18 +570,21 @@ class BrowserManager:
         data = await record.page.screenshot(type="png", full_page=full_page)
         width, height = struct.unpack(">II", data[16:24])
         geometry = await record.page.evaluate("""() => ({viewport_width:innerWidth,viewport_height:innerHeight,
-            device_scale_factor:devicePixelRatio,scroll_x:scrollX,scroll_y:scrollY})""")
+            device_scale_factor:devicePixelRatio,scroll_x:scrollX,scroll_y:scrollY,
+            document_width:Math.max(document.documentElement.scrollWidth,innerWidth),
+            document_height:Math.max(document.documentElement.scrollHeight,innerHeight)})""")
+        rect = {
+            "x": -geometry["scroll_x"] if full_page else 0,
+            "y": -geometry["scroll_y"] if full_page else 0,
+            "width": geometry["document_width"] if full_page else geometry["viewport_width"],
+            "height": geometry["document_height"] if full_page else geometry["viewport_height"],
+        }
         geometry.update(
             pixel_width=width,
             pixel_height=height,
-            css_viewport_rect={
-                "x": 0,
-                "y": 0,
-                "width": geometry["viewport_width"],
-                "height": geometry["viewport_height"],
-            },
-            screenshot_scale_x=width / geometry["viewport_width"],
-            screenshot_scale_y=height / geometry["viewport_height"] if not full_page else None,
+            target_rect=rect,
+            screenshot_scale_x=width / rect["width"],
+            screenshot_scale_y=height / rect["height"],
         )
         return {
             "media_type": "image/png",
@@ -671,7 +674,7 @@ class BrowserManager:
                 return {"status": "completed", "result": self.extension.profiles()}
             if action == "retained":
                 value = self.extension.retained(target["profile_id"], **params)
-            elif action in {"archive", "archive_catalog", "archive_convert"}:
+            elif action in {"archive", "archive_catalog", "archive_convert", "archive_read"}:
                 from .browser_archive import archive_operation
 
                 value = await archive_operation(
@@ -1041,6 +1044,15 @@ class BrowserManager:
                 if data.startswith(b"\x89PNG"):
                     result["width"], result["height"] = struct.unpack(">II", data[16:24])
                 result["coordinate_space"] = "CSS viewport pixels"
+                geometry = result.setdefault("geometry", {})
+                rect = geometry.get("target_rect")
+                if rect and result.get("width"):
+                    geometry.update(
+                        pixel_width=result["width"],
+                        pixel_height=result["height"],
+                        screenshot_scale_x=result["width"] / rect["width"],
+                        screenshot_scale_y=result["height"] / rect["height"],
+                    )
             return result
         except ExtensionError as exc:
             raise BrowserError(exc.code, str(exc), outcome=exc.outcome) from exc

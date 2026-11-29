@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import threading
+from pathlib import Path
 
 import pytest
 from amplifier_reach.browser_extension import ExtensionBroker, ExtensionError
@@ -210,3 +211,32 @@ def test_profile_discovery_is_metadata_not_runtime_connection(tmp_path):
     assert len(profiles) == 2
     assert all(p["runtime_state"] == "unknown" and not p["connected"] for p in profiles)
     assert "private@example.test" not in json.dumps(profiles)
+
+
+def test_native_host_registers_supported_browser_user_data_paths(tmp_path, monkeypatch):
+    import sys
+
+    from amplifier_reach.browser_host import manifest_paths
+
+    if sys.platform != "linux":
+        pytest.skip("Linux registry path matrix")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    paths = manifest_paths()
+    assert {p.parent.parent.name for p in paths} == {
+        "microsoft-edge",
+        "google-chrome",
+        "google-chrome-for-testing",
+        "chromium",
+    }
+    result = configure(
+        tmp_path / "state",
+        "http://127.0.0.1:12345",
+        sys.executable,
+        user_data_dir=tmp_path / "custom-profile",
+    )
+    assert result["native_host_manifests"] == [
+        str(tmp_path / "custom-profile/NativeMessagingHosts/com.amplifier.reach.browser.json")
+    ]
+    manifest = json.loads(Path(result["native_host_manifest"]).read_text())
+    assert manifest["allowed_origins"] == [f"chrome-extension://{extension_id()}/"]
+    assert not any(p.exists() for p in paths)

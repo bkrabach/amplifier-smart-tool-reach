@@ -982,8 +982,16 @@ export async function execute(request) {
   }
   if (command === "screenshot") {
     await selected(request, { page: true });
-    let data;
+    const rootRequest = { ...request, args: { ...p, frame_id: 0 } };
+    const before = await page(rootRequest, "read", { limit: 0 });
+    let data,
+      imageRect = null;
     if (p.capture_hidden === false) {
+      if (p.clip || p.full_page || p.frame_id)
+        failure(
+          "unsupported_capture",
+          "Visible-tab capture is the full viewport; use CDP for a crop or full page.",
+        );
       const tab = await chrome.tabs.get(request.target.tab_id);
       if (!tab.active)
         failure(
@@ -1039,17 +1047,35 @@ export async function execute(request) {
           scale: 1,
         };
       }
+      imageRect = options.clip || null;
       data = (await cdp(request, "Page.captureScreenshot", options)).data;
     }
-    const view = await page(request, "read", { limit: 0 });
+    const view = await page(rootRequest, "read", { limit: 0 });
+    const targetRect = imageRect
+      ? {
+          x: imageRect.x - view.geometry.scroll_x,
+          y: imageRect.y - view.geometry.scroll_y,
+          width: imageRect.width,
+          height: imageRect.height,
+        }
+      : {
+          x: 0,
+          y: 0,
+          width: view.geometry.viewport_width,
+          height: view.geometry.viewport_height,
+        };
     return {
       base64: data,
       media_type: "image/png",
-      geometry: view.geometry,
+      geometry: { ...view.geometry, target_rect: targetRect },
+      coordinate_space: "CSS viewport pixels",
+      full_page: !!p.full_page,
       document_id: view.document_id,
       captured_at: new Date().toISOString(),
       route: p.capture_hidden === false ? "visible_tab" : "cdp",
-      scroll_unchanged: true,
+      scroll_unchanged:
+        before.geometry.scroll_x === view.geometry.scroll_x &&
+        before.geometry.scroll_y === view.geometry.scroll_y,
     };
   }
   if (command === "retain_snapshot") {
