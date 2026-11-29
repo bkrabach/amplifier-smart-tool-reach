@@ -185,6 +185,40 @@ def main():
                     time.sleep(0.2)
             assert target is not None, "The dedicated Edge fixture window did not appear"
             checks.append("exact_owned_edge_window_discovered")
+            # A new browser can expose its window before macOS completes app
+            # activation. Prepare only that exact window, with fresh readback;
+            # no key or gesture is replayed after an uncertain dispatch.
+            preparations = report["focus_preparation"] = []
+            for attempt in range(1, 4):
+                view = engine.call("desktop.observe", {"target": target, "screenshot": False})
+                preparation = {"attempt": attempt, "target": target["id"], "ratio_before": read_ratio(view)}
+                preparations.append(preparation)
+                try:
+                    focus = engine.call(
+                        "desktop.action",
+                        {"target": target, "action": "window_focus", "params": {}, "wait_seconds": 30},
+                    )["result"]
+                except ReachError as error:
+                    preparation["error"] = str(error)
+                    preparation["ratio_after"] = ratio()
+                    if str(error) != "Selected app did not acquire foreground focus; input was not sent":
+                        raise
+                    preparation["keyboard_input"] = "not_sent"
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.2)
+                    continue
+                if focus.get("code") == "reobserve_required":
+                    preparation["fresh_ratio"] = read_ratio(focus["observation"])
+                    assert focus["effect"] == "none"
+                    preparation["effect"] = "none"
+                    continue
+                assert focus["delivery"] == "native-hid"
+                preparation["focused"] = True
+                break
+            else:
+                raise RuntimeError("The desktop stayed active; Edge focus preparation did not complete")
+            checks.append("exact_owned_edge_window_prepared_without_key_replay")
             for _ in range(4):
                 if key("cmd+0"):
                     break
