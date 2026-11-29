@@ -7,9 +7,19 @@ agents and scripts, locally or across devices.
 [Downloads](https://github.com/bkrabach/amplifier-smart-tool-reach/releases) ·
 [Vision](docs/VISION.md) · [Contracts](contracts/README.md)
 
-Reach combines ordinary browser/native control, optional natural-language tasks,
-and independently callable model decisions. Windows, macOS and Linux backends
-share one library. Linux can create a private desktop without a physical monitor.
+Reach lets a capable agent control a browser or desktop directly, or delegate a
+task to Reach's own AI. Scripts and human callers use the same library and CLI.
+Run it on the machine you use, connect another device, or call out from a container
+or WSL. Linux can create a private desktop without a physical monitor.
+
+| Your caller | Start here |
+| --- | --- |
+| An agent with MCP or command execution | [Connect your agent](docs/AGENT_SETUP.md) |
+| A Python application or script | [Library and API examples](docs/USAGE.md) |
+| A person setting up a device | Download below, then open Reach |
+
+Reach works independently of Amplifier Unified. Its optional AI runs through
+Amplifier Agent; ordinary control needs no model or AI account.
 
 ## Install
 
@@ -26,6 +36,10 @@ Download an asset listed for your selected release. Its notes identify which
 builds are available and what was tested on each architecture. Reach guides native
 screen access setup. Use **Workspace** to view windows or open a separate browser;
 use **Settings → Get pairing code** to connect an agent or another device.
+
+The [current qualification](docs/QUALIFICATION.md) links the published packages
+and their checks. The vision and contracts describe the product's intended
+behavior; they are not a claim that every environment has been tested.
 
 From source:
 
@@ -75,8 +89,11 @@ opened = r.call("browser.open", {
     "url": "https://example.com", "headless": True,
 })
 target = opened["result"]["target"]
-page = r.call("browser.observe", {"target": target})
-r.call("browser.close", {"target": target})
+try:
+    page = r.call("browser.observe", {"target": target})
+    print(page)
+finally:
+    r.call("browser.close", {"target": target})
 ```
 
 Direct operations need no model. Run `reach --help`, `reach methods`, and
@@ -91,28 +108,18 @@ observe the result before claiming success or retrying uncertain work.
 full task. Models can differ by purpose. Explicit model selection is honored;
 unsupported combinations and unknown costs are reported.
 
-```python
-target = r.call("browser.open", {
-    "url": "https://example.com",
-})["result"]["target"]
-result = await r.perform(
-    "Read the page and report its title", target,
-    config={"provider": "openai", "model": "YOUR_MODEL"},
-)
-r.call("browser.close", {"target": target})
-```
+See [model configuration and runnable examples](docs/USAGE.md#models-on-the-caller)
+for both interfaces. Credentials and models belong on the calling machine; the
+target helper performs the requested device operations.
 
 ## Agent integration
 
-The stdio MCP adapter uses the same paired connection:
-
-```json
-{"mcpServers":{"reach":{"command":"reach","args":["mcp"]}}}
-```
-
-It exposes control methods, discovery, Stop and scoped Resume. The optional
-[agent skill](skills/reach/SKILL.md) introduces the installed help. Tool discovery
-and a successful call from the intended agent complete setup.
+The [agent setup guide](docs/AGENT_SETUP.md) covers local and remote connections,
+executable paths for each platform, MCP configuration and a first working call.
+The MCP adapter exposes direct operations, discovery, Stop and scoped Resume.
+Natural-language tasks and decisions are available through the library and CLI.
+The optional [agent skill](skills/reach/SKILL.md) introduces the installed help;
+it does not install or connect a tool by itself.
 
 Human activity yields conflicting work automatically; unrelated work continues.
 An explicit Stop persists until deliberately resumed. Any connected caller can
@@ -121,13 +128,30 @@ manage the selected work without the original creator's permission.
 ## Read the docs
 
 - [Usage and API examples](docs/USAGE.md)
+- [Connect your agent](docs/AGENT_SETUP.md)
 - [Update or roll back a downloaded app](docs/UPDATING.md)
 - [Vision and contracts](contracts/README.md)
+- [Current qualification and limits](docs/QUALIFICATION.md)
 - [macOS setup](platforms/macos/README.md), [Windows setup](platforms/windows/README.md), [Linux setup](platforms/linux/README.md)
 - [Common library](common/README.md)
 - [Contributing](CONTRIBUTING.md) and [agent contributor guidance](AGENTS.md)
+- [Support](SUPPORT.md), [security reporting](SECURITY.md) and [Code of Conduct](CODE_OF_CONDUCT.md)
 
 Code is split into `common/` and `platforms/{macos,windows,linux}/`, with matching
 tests. These remain one product and repository; shared behavior is implemented
-once. MIT licensed. Release notes distinguish actual installed qualification
+once. [MIT licensed](LICENSE). Release notes distinguish actual installed qualification
 from planned or unsupported combinations.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for development and checks, and
+[AGENTS.md](AGENTS.md) for agent guidance. Reach follows
+[Converge](https://github.com/microsoft/amplifier-converge): keep the shared
+intent clear, build small complete paths, and compare real results with the
+contracts. Follow the [Code of Conduct](CODE_OF_CONDUCT.md) in project discussions.
+
+## Trademarks
+
+Third-party product names and trademarks belong to their respective owners.
+References describe compatibility and do not imply endorsement. The MIT license
+does not grant rights to use third-party trademarks or logos.

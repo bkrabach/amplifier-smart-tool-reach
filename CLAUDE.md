@@ -1,4 +1,5 @@
-# Reach
+# Working on Reach
 
-Follow [AGENTS.md](AGENTS.md). Runtime usage guidance is in
-[the Reach skill](skills/reach/SKILL.md); run `reach --help` after installation.
+Read and follow [AGENTS.md](AGENTS.md) for repository development instructions and
+[CONTRIBUTING.md](CONTRIBUTING.md) for setup and checks. Keep shared guidance in
+those files rather than duplicating it here.

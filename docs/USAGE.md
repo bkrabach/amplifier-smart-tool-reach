@@ -82,13 +82,23 @@ is not proof that the app did what was intended. Observe the effect.
 ```python
 from reach import Reach
 r = Reach(device="laptop")
-target = r.call("desktop.targets")[0]  # choose deliberately in a real application
+targets = r.call("desktop.targets")
+print(targets)
+target_id = "COPY_THE_INTENDED_TARGET_ID"
+target = next((item for item in targets if item["id"] == target_id), None)
+if target is None:
+    raise SystemExit("List targets again and select the intended window ID.")
+
 before = r.call("desktop.observe", {"target": target})
+shortcut = "cmd+l" if r.call("system.info")["platform"] == "Darwin" else "ctrl+l"
 r.call("desktop.action", {
-    "target": target, "action": "keys", "params": {"keys": "Control+l"}
+    "target": target, "action": "keys", "params": {"keys": shortcut}
 })
 after = r.call("desktop.observe", {"target": target})
 ```
+
+Choose the window and shortcut for the intended task; the example shortcut opens
+the address bar when the selected window is a browser.
 
 Native shortcuts use the platform's names: macOS `cmd+=`, Windows `ctrl+plus`,
 Linux X11 `ctrl+plus`. Pointer coordinates are relative to the selected window:
@@ -145,6 +155,10 @@ implementation for Edge; the engine name does not identify the launched browser.
 the Chromium DevTools Protocol. Enable it for the intended browser/profile; Reach
 does not copy a personal profile or silently start a substitute. A protocol key
 is not native input into browser controls such as the address bar or menus.
+`browser.close` closes the selected tab, including a tab attached through CDP.
+To leave that tab running, close its dashboard view instead of calling
+`browser.close`. Closing an embedded `Engine` disconnects borrowed browsers and
+closes browsers that the Engine created.
 
 ## Yield, Stop and recovery
 
@@ -173,22 +187,110 @@ Keep a request ID when a connection is unreliable. A repeated completed request
 returns its recorded result. For an uncertain request, inspect `operations.get`
 and the app before starting a new request; arbitrary app effects are not atomic.
 
-## Headless work and models
+## Headless work
 
 On Linux, `environment.create` with a stable `name` creates/reconnects a private
 X11 desktop. View its windows through the dashboard. Detaching keeps apps alive;
 `environment.close` explicitly ends them. The desktop shares the OS user's files
 and network. A separate browser alone needs no desktop.
 
-Optional `perform` and `decide` run Amplifier Agent on the calling device. Configure
-provider credentials there. No model is involved in ordinary operations. Put
-provider/model defaults in `models.json` in Reach's state directory, use
-`REACH_PROVIDER`/`REACH_MODEL`, or pass `config` explicitly. `roles` and `decisions`
-can select different models by purpose; `images: true` enables image observations
-for a compatible provider. Explicit selection is never silently replaced.
+## Models on the caller
+
+Optional `perform` and `decide` run Amplifier Agent in the calling Python or CLI
+process. Configure the selected provider's supported environment variables or
+credential store there, rather than on the remote helper. Ordinary operations
+never call a model. This release implements typed decisions through Agent; it
+does not include specialized decision-service connectors.
+
+Put defaults in `models.json` in the caller's Reach state directory:
+
+| Caller OS | Default state directory |
+| --- | --- |
+| macOS | `~/Library/Application Support/Reach` |
+| Windows | `%LOCALAPPDATA%\Reach` |
+| Linux | `$XDG_STATE_HOME/reach`, or `~/.local/state/reach` |
+
+`REACH_STATE_DIR`, global CLI `--state-dir`, or Python `Reach(state_dir=...)` can
+select another directory. Configuration precedence is explicit `config`, then
+`REACH_PROVIDER` / `REACH_MODEL` / `REACH_REASONING_EFFORT`, then `models.json`,
+then Agent defaults. A selected role or decision-purpose row overrides those
+base values. Store credentials outside this JSON; model names below are placeholders.
+
+```json
+{
+  "provider": "openai",
+  "model": "YOUR_TASK_MODEL",
+  "images": false,
+  "roles": {
+    "visual": {"model": "YOUR_VISION_MODEL", "images": true}
+  },
+  "decisions": {
+    "readiness": {"model": "YOUR_DECISION_MODEL"}
+  }
+}
+```
+
+Python `perform(..., role="visual")` selects that role for the task; it does not
+automatically switch roles between planning, writing and verification. Python
+`decide(..., purpose="readiness")` selects that decision row. The CLI uses
+`roles.planning` and `decisions.default`, falling back to base settings when those
+rows are absent. A row can also override `provider` or `reasoning_effort`.
+`images: true` sends observations as image parts during `perform`; the selected
+provider/model must support them. `decide` receives the supplied JSON input and
+does not capture or attach screenshots itself.
+
+Explicit fallback models belong in the selected role or decision row as
+`"fallbacks": [{"provider": "...", "model": "..."}]`. A task only tries a fallback
+before any device call was dispatched. Ordinary explicit model selections are
+not silently substituted.
+
+For a linked helper and configured models, this is a complete Python script:
+
+```python
+import asyncio
+import json
+from reach import Reach
+
+async def main():
+    r = Reach(device="laptop")
+    target = r.call("browser.open", {
+        "url": "https://example.com", "headless": True,
+    })["result"]["target"]
+    try:
+        task = await r.perform(
+            "Read the page and report its title", target,
+            limits={"max_seconds": 120, "max_actions": 10},
+        )
+        print(json.dumps(task))
+        page = r.call("browser.observe", {"target": target, "screenshot": False})
+        decision = await r.decide(
+            {"kind": "predicate", "question": "Does this title identify an example page?",
+             "input": {"title": page["title"]}},
+            purpose="readiness", limits={"max_seconds": 30},
+        )
+        print(json.dumps(decision))
+    finally:
+        r.call("browser.close", {"target": target})
+
+asyncio.run(main())
+```
+
+`decide` can also run independently on supplied data without pairing or starting
+a helper. Supported kinds are `predicate`, `choice` (with a name-to-description
+`choices` object), and `score` (with finite `minimum` and `maximum`).
+
+Python `limits` is a separate argument, not a key inside `config`. Defaults are
+120 seconds, 30 device calls and 4 nested decisions; keys are `max_seconds`,
+`max_actions` and `max_decisions`. Observations and idle waits count as device
+calls. CLI calls use these defaults; there are no CLI role, purpose or limit
+flags in this release.
 
 `perform` returns a report, action receipts, available usage and completion status.
 The status reflects evidence gathered by the agent; verify task-specific outcomes
 when stronger proof is needed. `decide` returns a typed predicate, choice or score.
 Callers can reuse a decision while its input assumptions remain valid. Incomplete
 CLI tasks exit nonzero and preserve their structured result.
+In Python, check `task["status"] == "completed"` or
+`decision["status"] == "answered"`; a returned report can describe partial,
+uncertain, failed or inconclusive work. Preserve that report before deciding
+whether to continue. Missing usage is unknown cost, not zero.
