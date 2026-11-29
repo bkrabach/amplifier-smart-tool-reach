@@ -29,8 +29,7 @@ def remove_fixture(state: Path):
                 raise
         except OSError as error:
             if attempt == 49 or not (
-                error.errno == errno.ENOTEMPTY
-                or (os.name == "nt" and isinstance(error, PermissionError))
+                error.errno == errno.ENOTEMPTY or (os.name == "nt" and isinstance(error, PermissionError))
             ):
                 raise
         time.sleep(0.1)
@@ -102,14 +101,68 @@ def main():
             except HTTPError as error:
                 return json.load(error)
 
+        def mcp(method, params=None):
+            notification = method.startswith("notifications/")
+            message = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+            if not notification:
+                message["id"] = 1
+            request = Request(
+                connection["url"] + "/mcp",
+                json.dumps(message).encode(),
+                {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    "MCP-Protocol-Version": "2025-11-25",
+                    "Authorization": "Bearer " + connection["token"],
+                },
+            )
+            with urlopen(request, timeout=30) as response:
+                if notification:
+                    assert response.status == 202 and response.read() == b""
+                    return None
+                result = json.load(response)
+            assert result["id"] == 1 and "error" not in result, result
+            return result["result"]
+
+        def mcp_call(method, params=None):
+            result = mcp(
+                "tools/call",
+                {
+                    "name": "reach_call",
+                    "arguments": {
+                        "method": method,
+                        "params": params or {},
+                    },
+                },
+            )
+            assert not result.get("isError"), result
+            return json.loads(result["content"][0]["text"])
+
         try:
             connection = start()
             info = call("system.info")
             if args.revision:
                 assert info["build"]["source_revision"] == args.revision
                 assert info["build"]["source_dirty"] is False
+            initialized = mcp(
+                "initialize",
+                {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "reach-installed-smoke", "version": "1"},
+                },
+            )
+            assert initialized["protocolVersion"] == "2025-11-25"
+            mcp("notifications/initialized")
+            assert {tool["name"] for tool in mcp("tools/list")["tools"]} == {
+                "reach_call",
+                "reach_methods",
+                "reach_stop",
+                "reach_resume",
+            }
+            assert mcp_call("system.info")["device_id"] == info["device_id"]
             page = call("browser.open")["result"]["target"]
-            call(
+            mcp_call(
                 "browser.action",
                 {
                     "target": page,
@@ -127,7 +180,7 @@ def main():
                     "params": {"selector": "#name", "text": "Reach installed"},
                 },
             )
-            call("browser.action", {"target": page, "action": "click", "params": {"selector": "button"}})
+            mcp_call("browser.action", {"target": page, "action": "click", "params": {"selector": "button"}})
             observed = call("browser.observe", {"target": page})
             assert observed["title"] == "Reach installed"
             assert observed["screenshot"]["base64"]
@@ -146,6 +199,9 @@ def main():
                 "passed": True,
                 "info": info,
                 "checks": [
+                    "http_mcp_initialize_and_discover",
+                    "http_mcp_device_identity",
+                    "http_mcp_observed_browser_effect",
                     "bundled_browser_launch",
                     "observed_form_effect",
                     "screenshot",
