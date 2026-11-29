@@ -18,6 +18,9 @@ repeated setup rituals.
   unavailable session or unsupported action. Explain the useful next step.
 - Links can be listed and revoked, including on an existing connection. Credentials
   stay out of ordinary diagnostics. Revocation does not undo completed effects.
+- Stdio and authenticated HTTP MCP expose the same ordinary operations. A caller
+  adapter fixes its saved device selection and preserves that link's TLS identity.
+  Protocol initialization or reconnection never grants access or clears Stop.
 - Setup for a supported agent host ends with discoverable, callable tools and a
   successful operation from that host. Installing a helper alone is insufficient.
   Unsupported host integration is reported as such, not as missing user approval.
