@@ -2,6 +2,7 @@
 
 import base64
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -391,25 +392,31 @@ async def test_native_pointer_modifiers_counts_path_and_wheel_origin(desktop, tm
                 None,
             ),
         )
-        await asyncio.to_thread(
-            backend.action,
-            target,
+        page_state = "({title:document.title,ready:document.readyState,focus:document.hasFocus(),visibility:document.visibilityState,ratio:devicePixelRatio,innerWidth,innerHeight,outerWidth,outerHeight,screenX,screenY,recording:Array.isArray(window.recorded),agent:navigator.userAgent})"
+        before = (await browser.action(page, "eval", {"expression": page_state}))["result"]
+        assert before["recording"] is True
+        native_before = await asyncio.to_thread(backend.observe, target)
+        receipts = []
+
+        async def native_action(name, params):
+            receipt = await asyncio.to_thread(backend.action, target, name, params)
+            receipts.append(receipt)
+            assert receipt.get("delivered") is True, receipt
+            return receipt
+
+        await native_action(
             "click",
             {"x": 220, "y": 250, "button": "left", "count": 2, "modifiers": ["Control", "Shift"]},
         )
-        await asyncio.to_thread(
-            backend.action,
-            target,
+        await native_action(
             "drag",
             {
                 "path": [{"x": 200, "y": 250}, {"x": 250, "y": 290}, {"x": 300, "y": 250}],
                 "modifiers": ["Shift"],
             },
         )
-        await asyncio.to_thread(backend.action, target, "hover", {"x": 330, "y": 300})
-        await asyncio.to_thread(
-            backend.action,
-            target,
+        await native_action("hover", {"x": 330, "y": 300})
+        await native_action(
             "scroll",
             {"unit": "wheel_clicks", "direction": "down", "amount": 2, "origin": {"x": 330, "y": 300}},
         )
@@ -434,7 +441,24 @@ async def test_native_pointer_modifiers_counts_path_and_wheel_origin(desktop, tm
             (tmp_path / "owned-pointer-failure.png").write_bytes(
                 base64.b64decode(capture["screenshot"]["base64"])
             )
-            (tmp_path / "owned-pointer-events.json").write_text(__import__("json").dumps(events))
+            (tmp_path / "owned-pointer-before.png").write_bytes(
+                base64.b64decode(native_before["screenshot"]["base64"])
+            )
+            (tmp_path / "owned-pointer-events.json").write_text(json.dumps(events))
+            after = (await browser.action(page, "eval", {"expression": page_state}))["result"]
+            diagnostics = {
+                "target": target,
+                "browser_selection": page.get("browser_selection"),
+                "before": before,
+                "after": after,
+                "geometry_before": native_before["geometry"],
+                "geometry_after": capture["geometry"],
+                "receipts": receipts,
+                "pointer": backend._run(target, ["xdotool", "getmouselocation", "--shell"]),
+                "active_window": backend._run(target, ["xdotool", "getactivewindow"]),
+            }
+            (tmp_path / "owned-pointer-metadata.json").write_text(json.dumps(diagnostics, indent=2))
+            print("Owned pointer diagnostic:", json.dumps(diagnostics))
         assert any(e["type"] == "dblclick" and e["ctrl"] and e["shift"] for e in events), events
         assert any(e["type"] == "mousemove" and e["buttons"] == 1 and e["shift"] for e in events), events
         assert any(
