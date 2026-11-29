@@ -35,8 +35,14 @@ creates no persistent lock. A fresh attempt can proceed after idle and observati
 Old work references remain invalid. Previously persisted Stop records do not
 block new work after upgrading. Reconnecting never revives cancelled input.
 
-If the replacement fails, quit it and launch the saved previous app only after
-checking its compatibility with the newer state. Restoring a private backup may
-be needed and rewinds later pairings/receipts. A downgrade also restores that
-version's behavior, including older Stop semantics. Inspect actual app state before
-replaying interrupted or uncertain effects; a restart is not proof they never ran.
+Upgrading from 0.1.x to 0.2 migrates the database automatically while retaining
+identity and pairings. **The old app alone is not a rollback:** 0.1.3 cannot write
+the updated database. Keep the matching state backup made before the first 0.2
+launch, with all helpers stopped.
+
+Before restoring an older app and its matching backup, stop the helper, preserve
+the newer state, and inspect work completed since the backup. Restoration rewinds
+later pairings and receipts; never overwrite a live database or discard newer
+work without reconciling it. A downgrade also restores that version's behavior,
+including older Stop semantics. Inspect actual app state before replaying
+interrupted or uncertain effects; a restart is not proof they never ran.
