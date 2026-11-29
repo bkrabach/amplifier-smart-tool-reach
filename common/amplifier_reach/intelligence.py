@@ -33,6 +33,34 @@ class IntelligenceError(RuntimeError):
 
 Executor = Callable[[str, dict], Awaitable[dict]]
 _IDLE_WAIT_SECONDS = 10
+_BROWSER_READBACK_ACTIONS = frozenset(
+    "query read describe snapshot page_state screenshot dom_snapshot accessibility mhtml "
+    "tabs windows frames cookies cookies_list storage_state downloads downloads_list "
+    "history_list bookmarks_list sessions_list top_sites reading_list nav_history wait_for wait_text".split()
+)
+
+
+def _verifying_observation(receipt: dict, prefix: str) -> bool:
+    """Recognize current state reads, not input delivery or retained old evidence."""
+    if receipt.get("status") != "returned":
+        return False
+    result = receipt.get("result")
+    if not isinstance(result, dict):
+        return False
+    # Unwrap only the ordinary operation receipt, never arbitrary page data.
+    if "request_id" in result:
+        result = result.get("result")
+    if not isinstance(result, dict) or result.get("outcome") == "unknown":
+        return False
+    if receipt["method"] == f"{prefix}.observe":
+        return result.get("status") in {None, "completed"} and not result.get("error")
+    return (
+        prefix == "browser"
+        and receipt["method"] == "browser.action"
+        and receipt.get("action") in _BROWSER_READBACK_ACTIONS
+        and result.get("status") == "completed"
+        and result.get("effect") == "read"
+    )
 
 
 def capabilities() -> dict:
@@ -837,7 +865,7 @@ async def perform(
         ),
         api.Tool(
             name="reach_action",
-            description=f"Perform one ordinary Reach action on the selected target. Available: {available_actions}. Input params use the direct API; native input must not be represented as browser input.",
+            description=f"Perform one ordinary Amplifier Reach action on the selected target. Available: {available_actions}. A read-only query of current state can verify an earlier effect without another full observation. Input params use the direct API; native input must not be represented as browser input.",
             input_schema=_schema(
                 {"action": {"type": "string"}, "params": {"type": "object", "additionalProperties": True}},
                 ["action", "params"],
@@ -953,9 +981,7 @@ async def perform(
     status = (
         completion["status"] if completion and state == "success" else ("partial" if receipts else "failed")
     )
-    verified_observation = bool(
-        receipts and receipts[-1]["method"] == f"{prefix}.observe" and receipts[-1]["status"] == "returned"
-    )
+    verified_observation = bool(receipts and _verifying_observation(receipts[-1], prefix))
     if status == "completed" and not verified_observation:
         status = "partial"
     return {

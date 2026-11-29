@@ -28,6 +28,13 @@ folder, eject the image, and open the installed app. Stable signing/bundle ident
 preserves native grants where the OS allows it. If the OS requests a grant again,
 use the app's setup flow. Windows/Linux archives must remain complete.
 
+## Python callers
+
+Use `from amplifier_reach import AmplifierReach` instead of the former
+`from reach import Reach`. The distribution remains `amplifier-smart-tool-reach`.
+The preferred command is `amplifier-reach`; the `reach` command and legacy MCP tool
+names remain aliases for existing callers.
+
 ## Interruption and rollback
 
 This release changes Stop to interruption: it cancels current/queued work but
