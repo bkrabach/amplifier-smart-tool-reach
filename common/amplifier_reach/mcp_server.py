@@ -13,7 +13,6 @@ from amplifier_reach.errors import AmplifierReachError, incomplete_result
 # Explicit legacy negotiation: the sessionless 2026 revision is not advertised.
 PROTOCOL_VERSIONS = ("2025-03-26", "2025-06-18", "2025-11-25")
 STDIO_VERSIONS = ("2024-11-05", *PROTOCOL_VERSIONS)
-MAX_BODY = 96 * 1024 * 1024
 
 TOOLS = [
     {
@@ -182,7 +181,7 @@ def handle_http(handler, client, authenticate):
     Authentication is checked on every request, including discovery. A caller's
     device selection belongs to the adapter, never to a supplied HTTP session id.
     """
-    from amplifier_reach.server import validate_request
+    from amplifier_reach.server import read_request_body, validate_request
 
     try:
         validate_request(handler)
@@ -227,14 +226,9 @@ def handle_http(handler, client, authenticate):
         handler.reply(415, rpc_error(-32600, "Content-Type must be application/json."))
         return
     try:
-        if handler.headers.get("Transfer-Encoding"):
-            raise ValueError("Transfer-Encoding is unsupported; supply Content-Length.")
-        length = int(handler.headers.get("Content-Length", "0"))
-        if length <= 0 or length > MAX_BODY:
-            raise ValueError("Request body must contain JSON smaller than 96 MiB.")
-        message = parse_message(handler.rfile.read(length))
+        message = parse_message(read_request_body(handler))
     except AmplifierReachError as error:
-        handler.reply(400, rpc_error(-32700, str(error)))
+        handler.reply(400, rpc_error(-32700 if error.code == "parse_error" else -32600, str(error)))
         return
     except ValueError as error:
         handler.reply(400, rpc_error(-32600, str(error)))

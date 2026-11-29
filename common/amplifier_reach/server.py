@@ -5,6 +5,7 @@ import socket
 import ssl
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
@@ -13,6 +14,72 @@ from urllib.parse import urlsplit
 from amplifier_reach.engine import Engine
 from amplifier_reach.errors import AmplifierReachError
 from amplifier_reach.transport import certificate
+
+MAX_BODY = 96 * 1024 * 1024
+BODY_READ_SECONDS = 30.0
+REJECT_DRAIN_SECONDS = 0.5
+
+
+def request_body_length(handler):
+    lengths = handler.headers.get_all("Content-Length", [])
+    if handler.headers.get("Transfer-Encoding") or len(lengths) != 1:
+        raise AmplifierReachError("invalid_request", "Supply one Content-Length; chunked bodies are unsupported.")
+    raw = lengths[0].strip()
+    try:
+        length = int(raw) if raw.isascii() and raw.isdecimal() else -1
+    except ValueError:
+        length = -1  # Includes Python's bound on excessively long integers.
+    if not 0 < length <= MAX_BODY:
+        raise AmplifierReachError("invalid_request", "Request body must contain JSON smaller than 96 MiB.")
+    return length
+
+
+def _consume_body(handler, *, retain, timeout):
+    remaining = getattr(handler, "_request_body_remaining", None)
+    if remaining is None:
+        remaining = request_body_length(handler)
+    handler._request_body_remaining = remaining
+    chunks = []
+    previous_timeout = handler.connection.gettimeout()
+    deadline = time.monotonic() + timeout
+    try:
+        while handler._request_body_remaining:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("Request body deadline expired")
+            handler.connection.settimeout(left)
+            chunk = handler.rfile.read1(min(65536, handler._request_body_remaining))
+            if not chunk:
+                raise EOFError("Request body ended before Content-Length")
+            handler._request_body_remaining -= len(chunk)
+            if retain:
+                chunks.append(chunk)
+    finally:
+        handler.connection.settimeout(previous_timeout)
+    return b"".join(chunks) if retain else None
+
+
+def read_request_body(handler):
+    """Read one bounded body after endpoint preflight; track consumed bytes."""
+    try:
+        return _consume_body(handler, retain=True, timeout=BODY_READ_SECONDS)
+    except (OSError, EOFError) as error:
+        raise AmplifierReachError(
+            "invalid_request", "Request body was incomplete or timed out; no operation was dispatched."
+        ) from error
+
+
+def discard_request_body(handler):
+    """Avoid a TCP reset hiding a header rejection, without trusting its sender.
+
+    Closing with unread POST bytes can discard the response on Windows. Drain
+    only unambiguous bounded framing, in small chunks and under a short absolute
+    deadline. No parsing, allocation of the complete body, or device dispatch.
+    """
+    try:
+        _consume_body(handler, retain=False, timeout=REJECT_DRAIN_SECONDS)
+    except (AmplifierReachError, OSError, EOFError):
+        pass  # Invalid framing or an uncooperative sender is closed, never drained indefinitely.
 
 
 def validate_request(handler):
@@ -55,10 +122,13 @@ def validate_request(handler):
 
 
 def json_reply(handler, status, body, content_type="application/json", *, headers=None):
+    discard_request_body(handler)
+    handler.close_connection = True
     data = b"" if body is None else json.dumps(body).encode() if content_type == "application/json" else body
     handler.send_response(status)
     handler.send_header("Content-Type", content_type)
     handler.send_header("Content-Length", str(len(data)))
+    handler.send_header("Connection", "close")
     handler.send_header("Cache-Control", "no-store")
     handler.send_header("X-Content-Type-Options", "nosniff")
     for name, value in (headers or {}).items():
@@ -128,19 +198,9 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
                 self.mcp()
                 return
             try:
-                if (
-                    self.headers.get("Transfer-Encoding")
-                    or len(self.headers.get_all("Content-Length", [])) != 1
-                ):
-                    raise AmplifierReachError(
-                        "invalid_request", "Supply one Content-Length; chunked bodies are unsupported."
-                    )
                 if self.headers.get_content_type() != "application/json":
                     raise AmplifierReachError("invalid_request", "Send an application/json request body.")
-                length = int(self.headers.get("Content-Length", "0"))
-                if length <= 0 or length > 96 * 1024 * 1024:
-                    raise AmplifierReachError("invalid_request", "Request body must contain JSON smaller than 96 MiB.")
-                body = json.loads(self.rfile.read(length))
+                body = json.loads(read_request_body(self))
                 if self.path == "/pair":
                     result = engine.store.pair(
                         body["code"], body.get("name", "Amplifier Reach caller"), mode=body.get("access_mode")
