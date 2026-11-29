@@ -205,18 +205,16 @@ func startMonitor() {
     locked { lastHuman = now() - max(0, idle.isFinite ? idle : 0) }
     sampleHeldInput()
 }
-// NSWorkspace's cached foreground app can lag an activation on worker threads.
-// Read the accessibility server's current keyboard recipient for native
-// admission and activity reporting. Unknown focus must never admit input.
-func focusedApplication() -> NSRunningApplication? {
-    guard AXIsProcessTrusted() else { return nil }
-    let system = AXUIElementCreateSystemWide()
-    // Do not set a timeout on this system-wide element: that would change
-    // the default for every AX request in this process, including mutations.
-    guard let raw = attr(system,kAXFocusedApplicationAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
-    var pid:pid_t = 0
-    guard AXUIElementGetPid(raw as! AXUIElement,&pid) == .success, pid > 0 else { return nil }
-    return NSRunningApplication(processIdentifier:pid)
+// Read the selected application's current activation state directly. The
+// system-wide AXFocusedApplication can report noValue for a freshly opened
+// Chromium app even while that app's AXFrontmost and exact focused window are
+// available. Cached NSWorkspace state can also lag an activation.
+func applicationFrontmost(_ pid: pid_t) -> (Bool?,AXError) {
+    guard AXIsProcessTrusted(), pid > 0 else { return (nil,.invalidUIElement) }
+    let application=AXUIElementCreateApplication(pid)
+    var value:CFTypeRef?
+    let status=AXUIElementCopyAttributeValue(application,kAXFrontmostAttribute as CFString,&value)
+    return (status == .success ? value as? Bool : nil,status)
 }
 func activity(_ target: [String: Any]) -> [String: Any] {
     if eventTap == nil { sampleHeldInput() }
@@ -224,11 +222,11 @@ func activity(_ target: [String: Any]) -> [String: Any] {
     // Focus is only best-effort metadata in that interval; native admission
     // always performs its independent authoritative AX checks outside this lock.
     let inputInFlight = locked { !heldKeys.isEmpty || !heldButtons.isEmpty }
+    let pid = pid_t(target["pid"] as? Int ?? 0)
     let authoritativeFocus = AXIsProcessTrusted() && !inputInFlight
-    let foreground = authoritativeFocus ? focusedApplication() : NSWorkspace.shared.frontmostApplication
+    let frontmost = authoritativeFocus ? applicationFrontmost(pid).0 : NSWorkspace.shared.frontmostApplication.map { $0.processIdentifier == pid }
     return locked {
-        let pid = pid_t(target["pid"] as? Int ?? 0)
-        let isFront = foreground?.processIdentifier == pid
+        let isFront = frontmost == true
         let desktopIdle: Double
         let inputHeld = !physicalKeys.isEmpty || !physicalButtons.isEmpty
         if inputHeld { desktopIdle = 0 }
@@ -237,7 +235,8 @@ func activity(_ target: [String: Any]) -> [String: Any] {
         let local = appHuman[pid]
         let appIdle = isFront && inputHeld ? 0 : (local.map { max(0, now() - $0) } ?? (isFront ? desktopIdle : 86400))
         return ["idle_seconds":appIdle, "desktop_idle_seconds":desktopIdle,
-                "scope":"app", "frontmost":isFront, "frontmost_source":authoritativeFocus ? "accessibility" : "workspace-cache",
+                "scope":"app", "frontmost":isFront, "frontmost_known":frontmost != nil,
+                "frontmost_source":authoritativeFocus ? "accessibility" : "workspace-cache",
                 "input_monitoring":eventTap != nil,
                 "held_input":inputHeld, "held_key_count":physicalKeys.count, "held_button_count":physicalButtons.count,
                 "agent_held_key_count":heldKeys.count,"agent_held_button_count":heldButtons.count,
@@ -268,11 +267,14 @@ func checkInterruption(_ initial: UInt64, _ human: Double) throws {
         if lastHuman > human || !physicalKeys.isEmpty || !physicalButtons.isEmpty { throw Failure("Yielded to physical user input; re-observe after idle before continuing") }
     }
 }
-func inputFocusedApplication(_ initial: UInt64, _ human: Double) throws -> NSRunningApplication? {
+func inputApplicationFrontmost(_ pid: pid_t, _ initial: UInt64, _ human: Double) throws -> Bool {
     try checkInterruption(initial,human)
-    let application=focusedApplication()
+    let (frontmost,status)=applicationFrontmost(pid)
     try checkInterruption(initial,human)
-    return application
+    guard let frontmost else {
+        throw Failure("Selected app's activation state is unknown (AX status \(status.rawValue)); input was stopped")
+    }
+    return frontmost
 }
 func check(_ initial: UInt64, _ human: Double, target: [String: Any], foreground: Bool = true) throws {
     try checkInterruption(initial,human)
@@ -282,7 +284,7 @@ func check(_ initial: UInt64, _ human: Double, target: [String: Any], foreground
     if foreground {
         let pid = pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0)
         let app = AXUIElementCreateApplication(pid)
-        guard try inputFocusedApplication(initial,human)?.processIdentifier == pid else {
+        guard try inputApplicationFrontmost(pid,initial,human) else {
             throw Failure("Selected app does not own foreground focus; input was stopped")
         }
         var focusedValue: CFTypeRef?
@@ -319,14 +321,14 @@ func native<T>(_ target: [String: Any], admitted: UInt64, _ body: (UInt64, Doubl
     // otherwise activation can replace that choice during the first key event.
     // Leave an already focused target alone rather than starting another focus
     // transition for every action.
-    if try inputFocusedApplication(initial,human)?.processIdentifier != app.processIdentifier {
+    if try !inputApplicationFrontmost(app.processIdentifier,initial,human) {
         guard app.activate(options:[]) else { throw Failure("macOS could not activate the selected process; input was not sent") }
         for _ in 0..<100 {
             try check(initial,human,target:target,foreground:false)
-            if try inputFocusedApplication(initial,human)?.processIdentifier == app.processIdentifier { break }
+            if try inputApplicationFrontmost(app.processIdentifier,initial,human) { break }
             Thread.sleep(forTimeInterval:0.01)
         }
-        guard try inputFocusedApplication(initial,human)?.processIdentifier == app.processIdentifier else {
+        guard try inputApplicationFrontmost(app.processIdentifier,initial,human) else {
             throw Failure("Selected app did not acquire foreground focus; input was not sent")
         }
     }
