@@ -151,10 +151,6 @@ For an Edge installation outside the detected locations, pass its target-device
 silently substituting another browser. Reach uses Playwright's Chromium protocol
 implementation for Edge; the engine name does not identify the launched browser.
 
-On macOS, Reach-created browsers skip the startup application-bundle clone used
-to preserve code signatures during staged browser updates. Reopen these browsers
-after updating Edge or Chrome. Existing CDP sessions retain their launch settings.
-
 `browser.connect` also accepts an existing Edge debugging endpoint through CDP,
 the Chromium DevTools Protocol. Enable it for the intended browser/profile; Reach
 does not copy a personal profile or silently start a substitute. A protocol key
