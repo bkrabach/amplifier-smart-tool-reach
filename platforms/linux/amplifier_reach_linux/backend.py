@@ -18,6 +18,14 @@ from amplifier_reach_linux.activity import InputMonitor
 from amplifier_reach_linux.desktop import DesktopManager
 
 
+class NativeCommandError(RuntimeError):
+    code = "native_command_failed"
+
+    def __init__(self, message, remedy):
+        super().__init__(message + " " + remedy)
+        self.remedy = remedy
+
+
 class ActivityInterrupted(RuntimeError):
     code = "activity_interrupted"
 
@@ -89,11 +97,27 @@ class LinuxBackend:
 
     def _run(self, target, argv, **kw):
         if not shutil.which(argv[0]):
-            raise RuntimeError(f"{argv[0]} is missing. Run reach setup linux-desktop.")
-        done = subprocess.run(argv, env=self._env(target), capture_output=True, timeout=15, **kw)
+            raise NativeCommandError(f"{argv[0]} is missing.", "Run amplifier-reach setup linux-desktop.")
+        remedy = "Check the selected DISPLAY/XAUTHORITY and running window manager. Refresh desktop.targets and observe the target before retrying input."
+        try:
+            done = subprocess.run(argv, env=self._env(target), capture_output=True, timeout=15, **kw)
+        except subprocess.TimeoutExpired as error:
+            # Do not serialize argv: type/clipboard commands may contain private text.
+            raise NativeCommandError(
+                f"{argv[0]} did not finish within 15 seconds; its effects are unconfirmed.", remedy
+            ) from error
+        except OSError as error:
+            raise NativeCommandError(
+                f"Could not start {argv[0]}: {error.strerror or type(error).__name__}.", remedy
+            ) from error
         if done.returncode:
-            raise RuntimeError(
-                done.stderr.decode(errors="replace").strip() or f"{argv[0]} exited {done.returncode}"
+            diagnostic = done.stderr.decode(errors="replace").strip()
+            # Xdotool uses exit 1 for a successful search with no matching windows.
+            if argv[:2] == ["xdotool", "search"] and done.returncode == 1 and not diagnostic:
+                return ""
+            raise NativeCommandError(
+                f"{argv[0]} failed (exit {done.returncode}): {diagnostic[:2000] or 'no diagnostic output'}.",
+                remedy,
             )
         return done.stdout.decode(errors="replace").strip()
 
@@ -127,11 +151,29 @@ class LinuxBackend:
             )
         result = list(desktops)
         for desktop in desktops:
+            discovery = {"status": "complete", "omissions": []}
+            desktop["discovery"] = discovery
+
+            def omitted(error, window=None):
+                discovery["status"] = "partial"
+                discovery["omissions"].append(
+                    {
+                        "window_id": window,
+                        "error": str(error),
+                        "remedy": getattr(
+                            error,
+                            "remedy",
+                            "Refresh desktop.targets; the window may have closed during discovery. Observe a current target before input.",
+                        ),
+                    }
+                )
+
             try:
                 windows = self._run(
                     desktop, ["xdotool", "search", "--onlyvisible", "--name", "."]
                 ).splitlines()
-            except RuntimeError:
+            except RuntimeError as error:
+                omitted(error)
                 continue
             for window in windows:
                 try:
@@ -147,8 +189,8 @@ class LinuxBackend:
                     )
                     item["process_started"] = Path(f"/proc/{pid_text}/stat").read_text().split()[21]
                     result.append(item)
-                except (RuntimeError, OSError, ValueError):
-                    continue
+                except (RuntimeError, OSError, ValueError, IndexError) as error:
+                    omitted(error, window)
         return result
 
     def _check(self, target):

@@ -333,6 +333,7 @@ async def _run_agent(
                 "error": {
                     "code": "missing_terminal",
                     "message": "The model turn ended without a terminal result.",
+                    "remedy": "Inspect the provider connection and preserved tool receipts. Observe the target before continuing this task; do not replay an unconfirmed action.",
                 },
                 "selection": actual,
                 "usage": usage,
@@ -514,7 +515,11 @@ async def decide(
         else (
             None
             if answer
-            else {"code": "missing_decision", "message": "The model did not return a valid typed decision."}
+            else {
+                "code": "missing_decision",
+                "message": "The model did not return a valid typed decision.",
+                "remedy": "Provide clearer question/input/options or select another configured decision model. No device action was performed.",
+            }
         ),
     }
     result.update(evidence=evidence, cache_hit=False)
@@ -985,7 +990,8 @@ async def perform(
                 if completion
                 else {
                     "code": "missing_result",
-                    "message": "The model did not provide a completed task report.",
+                    "message": "The model ended without a completed task report; delivered effects remain in receipts.",
+                    "remedy": "Read the receipts and observe the target to reconcile delivered effects. Continue with the returned task_id (when present) and a precise follow-up instruction, or choose another configured model. Do not blindly repeat prior actions.",
                 }
             )
         ),

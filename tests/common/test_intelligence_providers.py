@@ -345,3 +345,20 @@ def test_observation_mapping_preserves_crop_and_full_page_origin():
         }
     )
     assert native.point([100, 50]) == {"x": 50, "y": 25}
+
+
+@pytest.mark.asyncio
+async def test_missing_report_preserves_receipts_and_names_recovery(monkeypatch):
+    async def run(_selection, tools, *_args):
+        await next(t for t in tools if t.name == "reach_observe").handler({}, None)
+        return {"state": "success"}
+
+    async def execute(*args):
+        return {"text": "partial work visible"}
+
+    monkeypatch.setattr(intel, "_run_agent", run)
+    result = await intel.perform("inspect", {"id": "one"}, execute)
+    assert result["status"] == "partial"
+    assert result["receipts"]
+    assert "observe" in result["error"]["remedy"]
+    assert "task_id" in result["error"]["remedy"]
