@@ -1,0 +1,5 @@
+{
+  "manifest": "SMART_TOOL.md",
+  "cli_argv": ["amplifier-reach"],
+  "deterministic_smoke": ["manifest"]
+}

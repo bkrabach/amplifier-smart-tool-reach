@@ -15,11 +15,17 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
     var runnerURL: URL?
     var stateArguments: [String] = []
     var dashboardOpener: Process?
+    var activityTimer: Timer?
+    var activityItem: NSMenuItem?
+    var interruptProcess: Process?
     let port = 7331
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
         menu.addItem(withTitle:"Open Reach",action:#selector(openReach),keyEquivalent:"")
         menu.addItem(withTitle:"Set Up Mac Access…",action:#selector(setUpAccess),keyEquivalent:"")
+        activityItem = menu.addItem(withTitle:"Ready",action:nil,keyEquivalent:"")
+        activityItem?.isEnabled = false
+        menu.addItem(withTitle:"Interrupt current work",action:#selector(interruptWork),keyEquivalent:"")
         menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle:"Quit Reach",action:#selector(quitReach),keyEquivalent:"q")
         for item in menu.items { item.target = self }
@@ -63,6 +69,9 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
                 }
             }
             try process.run();server = process
+            activityTimer = Timer.scheduledTimer(withTimeInterval:0.5,repeats:true) { [weak self] _ in
+                self?.showActivity()
+            }
             // Guide first launch through the OS grants automatically. Only the
             // person confirms them; a pending pane is never repeatedly opened.
             accessTimer = Timer.scheduledTimer(withTimeInterval:2,repeats:true) { [weak self] _ in
@@ -151,6 +160,39 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
         }
         NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
     }
+    func showActivity() {
+        let root: URL
+        if stateArguments.count >= 2 { root = URL(fileURLWithPath:stateArguments[1]) }
+        else { root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Reach") }
+        var state = "idle"
+        if server?.isRunning == true,
+           let data = try? Data(contentsOf:root.appendingPathComponent("activity.json")),
+           let object = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+           let current = object["state"] as? String { state = current }
+        let descriptions = ["working":"Agent working", "waiting":"Waiting while you use this device", "cancelling":"Interrupting current work…", "idle":"Ready"]
+        activityItem?.title = descriptions[state] ?? "Ready"
+        // A menu-bar indicator cannot cover the selected window's captured content.
+        status?.button?.title = state == "idle" ? "Amplifier Reach" : "● Amplifier Reach"
+        status?.button?.toolTip = "Amplifier Reach — " + (descriptions[state] ?? "Ready")
+    }
+    @objc func interruptWork() {
+        guard let runner = runnerURL, interruptProcess?.isRunning != true else { return }
+        let process = Process()
+        process.executableURL = runner
+        process.arguments = stateArguments + ["interrupt"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = setupLog ?? FileHandle.nullDevice
+        process.terminationHandler = { [weak self] child in
+            DispatchQueue.main.async {
+                self?.interruptProcess = nil
+                if child.terminationStatus != 0 {
+                    self?.showError("Open Amplifier Reach to check its connection and interrupt current work.",title:"Interruption could not be delivered")
+                }
+            }
+        }
+        do { try process.run(); interruptProcess = process }
+        catch { showError(error.localizedDescription,title:"Interruption could not be delivered") }
+    }
     @objc func setUpAccess() {
         guard let pane = nextMissingPermission() else { openReach(); return }
         requestAccess(pane)
@@ -164,6 +206,7 @@ final class ReachLauncher: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification:Notification) {
         closing = true
         accessTimer?.invalidate()
+        activityTimer?.invalidate()
         if server?.isRunning == true { server?.terminate() }
     }
     func showError(_ message:String,title:String="Reach couldn't start") {

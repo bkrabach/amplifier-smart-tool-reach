@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import json
 import os
-import subprocess
 import sys
 
 from reach import __version__
@@ -13,28 +12,48 @@ from reach.client import Reach
 from reach.errors import ReachError
 
 
+class LibraryHelp(argparse.Action):
+    def __init__(self, option_strings, dest, *, capability=None, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, **kwargs)
+        self.capability = capability
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(skill(self.capability))
+        parser.exit()
+
+
+def _help(parser, capability=None):
+    parser.add_argument("-h", action="help", help="Show concise command help")
+    parser.add_argument("--help", action=LibraryHelp, capability=capability,
+                        help="Show complete installed capability guidance")
+    return parser
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv:
         argv = ["serve", "--open", "--remote"]
-    if "--help" in argv:
-        selected = next((x for x in argv if x in CAPABILITIES), None)
-        print(skill(selected))
-        return 0
-    parser = argparse.ArgumentParser(prog="reach", description="Use local and remote browsers and desktops.")
+    if argv and argv[0].startswith("chrome-extension://"):
+        from reach.browser_host import main as browser_host_main
+        return browser_host_main()
+    parser = _help(argparse.ArgumentParser(
+        prog="amplifier-reach", description="Use local and remote browsers and computers.", add_help=False
+    ))
     parser.add_argument("-V", "--version", action="version", version=__version__)
     parser.add_argument("--state-dir")
     parser.add_argument("--device", default=os.getenv("REACH_DEVICE", "default"))
     sub = parser.add_subparsers(dest="command", required=True)
+    def command_parser(name, **kwargs):
+        return _help(sub.add_parser(name, add_help=False, **kwargs), name)
     for name in ["manifest", "methods", "open"]:
-        sub.add_parser(name, help=CAPABILITIES[name].split(".")[0])
-    mcp = sub.add_parser("mcp")
+        command_parser(name, help=CAPABILITIES[name].split(".")[0])
+    mcp = command_parser("mcp")
     mcp.add_argument("--http", action="store_true")
     mcp.add_argument("--host", default="127.0.0.1")
     mcp.add_argument("--port", type=int, default=7333)
     mcp.add_argument("--tls", action="store_true")
     mcp.add_argument("--token-file")
-    server = sub.add_parser("serve")
+    server = command_parser("serve")
     server.add_argument("--host", default="127.0.0.1")
     server.add_argument("--port", type=int, default=7331)
     server.add_argument("--tls", action="store_true")
@@ -44,29 +63,33 @@ def main(argv=None):
         action="store_true",
         help="Add encrypted remote access on port+1 while keeping the local dashboard on loopback",
     )
-    pairing = sub.add_parser("pair")
+    pairing = command_parser("pair")
     pairing.add_argument("url")
     pairing.add_argument("--code", required=True)
     pairing.add_argument("--fingerprint")
-    pairing.add_argument("--name", default="Reach caller")
-    call = sub.add_parser("call")
+    pairing.add_argument("--name", default="Amplifier Reach caller")
+    pairing.add_argument("--access-mode", choices=["browser-only", "full-computer"])
+    call = command_parser("call")
     call.add_argument("method")
     call.add_argument("--params", default="{}")
     call.add_argument("--request-id")
-    for name in ["stop", "resume"]:
-        command = sub.add_parser(name)
+    for name in ["interrupt", "stop", "resume"]:
+        command = command_parser(name)
         command.add_argument("--scope", default="device")
-    perform = sub.add_parser("perform")
+    perform = command_parser("perform")
     perform.add_argument("instruction")
     perform.add_argument("--target", required=True)
     perform.add_argument("--context", default="null")
     perform.add_argument("--config", default="null")
-    decide = sub.add_parser("decide")
+    decide = command_parser("decide")
     decide.add_argument("request")
     decide.add_argument("--config", default="null")
-    setup = sub.add_parser("setup")
-    setup.add_argument("component", choices=["browser", "linux-desktop"])
-    args = parser.parse_args(argv)
+    setup = command_parser("setup")
+    setup.add_argument("component", choices=["browser", "extension", "linux-desktop"])
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as error:
+        return error.code
     try:
         if args.command == "manifest":
             result = manifest()
@@ -89,46 +112,13 @@ def main(argv=None):
                 name=args.name,
                 device=args.device,
                 state_dir=args.state_dir,
+                access_mode=args.access_mode,
             )
             result = client.call("system.info")
         elif args.command == "setup":
-            if args.component == "browser":
-                from reach.browser import browser_selection, configure_browser_cache
+            from reach.setup import setup
 
-                selection = browser_selection()
-                if not selection["fallback"]:
-                    print(
-                        json.dumps({"status": "ready", "browser_selection": selection, "downloaded": False})
-                    )
-                    return 0
-                print(selection["reason"] + " Installing the optional Chromium fallback.", file=sys.stderr)
-                from playwright._impl._driver import compute_driver_executable, get_driver_env
-
-                configure_browser_cache()
-                executable, driver = compute_driver_executable()
-                env = get_driver_env()
-                env.setdefault("PLAYWRIGHT_SKIP_BROWSER_GC", "1")
-                return subprocess.call([str(executable), str(driver), "install", "chromium"], env=env)
-            if not sys.platform.startswith("linux"):
-                raise ReachError("unsupported", "Run Linux desktop setup on the selected Linux target.")
-            return subprocess.call(
-                [
-                    "sudo",
-                    "apt-get",
-                    "install",
-                    "-y",
-                    "xvfb",
-                    "xauth",
-                    "openbox",
-                    "xdotool",
-                    "xprintidle",
-                    "scrot",
-                    "xclip",
-                    "xterm",
-                    "xinput",
-                    "x11-utils",
-                ]
-            )
+            result = setup(args.component, state_dir=args.state_dir)
         elif args.command == "mcp":
             from reach.mcp_server import run, serve_http
 
@@ -149,7 +139,7 @@ def main(argv=None):
             client = Reach(state_dir=args.state_dir, device=args.device)
             if args.command == "call":
                 result = client.call(args.method, json.loads(args.params), request_id=args.request_id)
-            elif args.command == "stop":
+            elif args.command in {"interrupt", "stop"}:
                 result = client.stop(args.scope)
             elif args.command == "resume":
                 result = client.resume(args.scope)
@@ -167,7 +157,12 @@ def main(argv=None):
         # JSON escapes preserve Unicode titles through redirected Windows code pages.
         print(json.dumps(result, default=str))
         if args.command in {"perform", "decide"}:
-            return 0 if result.get("status") in {"completed", "answered"} else 1
+            if result.get("status") not in {"completed", "answered"}:
+                print(json.dumps({"error": result.get("error") or {
+                    "code": result.get("status", "incomplete"),
+                    "message": result.get("message", "The requested work is incomplete; inspect the partial result on stdout before retrying.")
+                }}), file=sys.stderr)
+                return 1
         return 0
     except Exception as error:
         details = (

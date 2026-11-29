@@ -23,6 +23,8 @@ Documentation = "https://bkrabach.github.io/amplifier-smart-tool-reach/"
 
 [project.scripts]
 reach = "reach.cli:main"
+amplifier-reach = "reach.cli:main"
+amplifier-reach-browser-host = "reach.browser_host:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=9", "pytest-asyncio>=1", "ruff>=0.14", "pyinstaller>=6.22"]

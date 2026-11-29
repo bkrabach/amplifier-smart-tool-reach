@@ -4,6 +4,7 @@ import argparse
 import importlib.metadata
 import json
 import platform
+import shutil
 import struct
 import subprocess
 import sys
@@ -100,6 +101,15 @@ def main():
                 command.extend(["--collect-all", module])
     command.append(str(root / "scripts/entrypoint.py"))
     subprocess.run(command, cwd=root, check=True)
+    # Distribution roots are independently discoverable, not dependent on a
+    # source checkout or a PyInstaller-internal path known to the caller.
+    output = root / args.dist / "reach"
+    shutil.copyfile(root / "common/reach/SMART_TOOL.md", output / "SMART_TOOL.md")
+    (output / "smart-tool.json").write_text(json.dumps({
+        "manifest": "SMART_TOOL.md",
+        "cli_argv": ["./reach.exe" if platform.system() == "Windows" else "./reach"],
+        "deterministic_smoke": ["manifest"],
+    }, indent=2) + "\n")
     if platform.system() == "Windows":
         binary = root / args.dist / "reach" / "reach.exe"
         built_architecture = pe_architecture(binary)

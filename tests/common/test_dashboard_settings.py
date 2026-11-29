@@ -29,8 +29,8 @@ class MutableWindows(HighDpiNative):
 @asynccontextmanager
 async def dashboard(tmp_path, platform="Linux"):
     class PlatformEngine(Engine):
-        async def acall(self, method, params=None, *, request_id=None):
-            result = await super().acall(method, params, request_id=request_id)
+        async def acall(self, method, params=None, *, request_id=None, access_mode="full-computer"):
+            result = await super().acall(method, params, request_id=request_id, access_mode=access_mode)
             if method == "system.info":
                 result["platform"] = platform
             return result
@@ -78,34 +78,22 @@ async def type_text(page, text):
 
 
 @pytest.mark.asyncio
-async def test_settings_navigation_preserves_selected_view_and_device_stop(tmp_path):
+async def test_settings_preserve_target_and_fresh_work_needs_no_resume(tmp_path):
     async with dashboard(tmp_path) as (page, engine, native, _):
-        await expect(page.locator("#resume")).to_be_hidden()
+        assert await page.locator("#resume").count() == 0
         await view(page)
         await type_text(page, "before settings")
-        assert native.actions == [("window-b", "type", {"text": "before settings"})]
-
         await page.locator("#settingsTab").click()
         await expect(page.locator("#settings")).to_be_visible()
-        await expect(page.locator("#work")).to_be_hidden()
-        await expect(page.locator("#stop")).to_be_visible()
         await page.locator("#stop").click()
-        await expect(page.locator("#resume")).to_be_visible()
-        assert engine.store.status("device")["stopped"]
-
+        await expect(page.get_by_role("status").filter(has_text="Current work interrupted")).to_be_visible()
+        assert not engine.store.status()["stopped"]
         await page.locator("#workTab").click()
-        await expect(page.locator("#work")).to_be_visible()
         await expect(page.locator("#targets")).to_have_value("window-b")
         await expect(page.locator("#screen")).to_be_visible()
-        await expect(page.locator("#resume")).to_be_visible()
-        assert engine.store.status("device")["stopped"]
-        assert len(native.actions) == 1
-
-        await page.locator("#resume").click()
-        await expect(page.locator("#resume")).to_be_hidden()
-        assert not engine.store.status("device")["stopped"]
         await type_text(page, "after settings")
-        assert native.actions[-1] == ("window-b", "type", {"text": "after settings"})
+        assert native.actions == [("window-b", "type", {"text": "before settings"}),
+                                  ("window-b", "type", {"text": "after settings"})]
 
 
 @pytest.mark.asyncio
@@ -183,17 +171,12 @@ async def test_mac_does_not_offer_linux_desktop_creation(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_window_resume_clears_only_the_selected_window_stop(tmp_path):
+async def test_prior_window_interruption_does_not_require_user_resume(tmp_path):
     async with dashboard(tmp_path) as (page, engine, native, _):
         engine.store.stop("window-a")
         engine.store.stop("window-b")
         await view(page)
-        await expect(page.locator("#windowResume")).to_be_visible()
-        await expect(page.locator("#resume")).to_be_hidden()
-        await page.locator("#windowResume").click()
-        await expect(page.locator("#windowResume")).to_be_hidden()
+        assert await page.locator("#windowResume").count() == 0
         assert not engine.store.status("window-b")["stopped"]
-        assert engine.store.status("window-a")["stopped"]
-        assert not engine.store.status("device")["stopped"]
-        await type_text(page, "selected resume")
-        assert native.actions == [("window-b", "type", {"text": "selected resume"})]
+        await type_text(page, "fresh attempt")
+        assert native.actions == [("window-b", "type", {"text": "fresh attempt"})]
