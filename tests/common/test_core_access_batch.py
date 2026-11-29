@@ -1,6 +1,7 @@
 import base64
 import concurrent.futures
 import json
+import os
 import sqlite3
 import sys
 import threading
@@ -291,8 +292,8 @@ def test_nonzero_process_exit_retains_output_and_stops_dependent_batch_work(tmp_
         assert [step["status"] for step in receipt["steps"]] == ["failed", "not_started"]
         process_receipt = receipt["steps"][0]["result"]
         assert process_receipt["result"]["returncode"] == 1
-        assert process_receipt["result"]["stdout"] == "partial output\n"
-        assert process_receipt["result"]["stderr"] == "failure reason\n"
+        assert process_receipt["result"]["stdout"] == "partial output" + os.linesep
+        assert process_receipt["result"]["stderr"] == "failure reason" + os.linesep
         assert incomplete_result(process_receipt)["code"] == "process_failed"
     finally:
         engine.close()
