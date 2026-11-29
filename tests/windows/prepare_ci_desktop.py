@@ -13,6 +13,27 @@ from ctypes import wintypes as W
 from pathlib import Path
 
 
+def _wait_for_window_close(backend, hwnd: int, evidence_path: Path, timeout: float = 10):
+    """Allow visibility and foreground ownership to settle after one WM_CLOSE."""
+    started = time.monotonic()
+    while True:
+        visible = bool(backend.u.IsWindowVisible(hwnd))
+        owns_foreground = bool(backend._owns_foreground(hwnd))
+        elapsed = time.monotonic() - started
+        result = {
+            "hwnd": hwnd,
+            "visible": visible,
+            "owns_foreground": owns_foreground,
+            "closed": not visible and not owns_foreground,
+            "elapsed_seconds": elapsed,
+            "timeout_seconds": timeout,
+        }
+        if result["closed"] or elapsed >= timeout:
+            evidence_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+            return result
+        time.sleep(min(0.1, timeout - elapsed))
+
+
 def prepare(backend_root: Path, evidence_dir: Path):
     if not (
         os.environ.get("GITHUB_ACTIONS") == "true"
@@ -69,12 +90,12 @@ def prepare(backend_root: Path, evidence_dir: Path):
         backend.u.PostMessageW.restype = W.BOOL
         if not backend.u.PostMessageW(hwnd, 0x10, 0, 0):
             raise RuntimeError("Windows rejected the exact onboarding window close request")
-        until = time.monotonic() + 10
-        while time.monotonic() < until and backend.u.IsWindowVisible(hwnd):
-            time.sleep(0.1)
-        if backend.u.IsWindowVisible(hwnd) or backend._owns_foreground(hwnd):
+        close_state = _wait_for_window_close(backend, hwnd, evidence_dir / f"{stem}-close.json")
+        if not close_state["closed"]:
             raise RuntimeError("The exact onboarding window did not close; no broader cleanup attempted")
-        report["windows"].append({"target": target, "operation": "WM_CLOSE", "disappeared": True})
+        report["windows"].append(
+            {"target": target, "operation": "WM_CLOSE", "disappeared": True, "close_state": close_state}
+        )
     (evidence_dir / "preparation.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
 
@@ -158,10 +179,8 @@ def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict):
     backend.u.PostMessageW.restype = W.BOOL
     if not backend.u.PostMessageW(backend._resolve(target), 0x10, 0, 0):
         raise RuntimeError("Windows rejected closing the exact Reach firewall setup dialog")
-    until = time.monotonic() + 10
-    while time.monotonic() < until and backend.u.IsWindowVisible(hwnd):
-        time.sleep(0.1)
-    if backend.u.IsWindowVisible(hwnd) or backend._owns_foreground(hwnd):
+    close_state = _wait_for_window_close(backend, hwnd, evidence_dir / "reach-firewall-close.json")
+    if not close_state["closed"]:
         raise RuntimeError("The exact Reach setup prompt did not close; no broader action attempted")
     result = {
         "applicable": True,
@@ -169,6 +188,7 @@ def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict):
         "target": target,
         "operation": "WM_CLOSE",
         "disappeared": True,
+        "close_state": close_state,
         "prelaunch": before,
     }
     (evidence_dir / "result.json").write_text(json.dumps(result, indent=2))

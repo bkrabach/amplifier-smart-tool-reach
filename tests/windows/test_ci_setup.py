@@ -66,12 +66,15 @@ def native(monkeypatch):
         def _window(self, hwnd):
             return dict(target)
 
+        def targets(self):
+            return [dict(target)]
+
         def _resolve(self, selected):
             assert selected == target
             return selected["hwnd"]
 
         def _owns_foreground(self, hwnd):
-            return state["visible"]
+            return state.get("owns_foreground", state["visible"])
 
         def observe(self, selected):
             calls.append(("capture", selected["hwnd"]))
@@ -114,3 +117,39 @@ def test_other_foreground_is_untouched(setup, native, tmp_path):
     result = setup.dismiss_reach_firewall_prompt(tmp_path, {"applicable": True, "windows": []})
     assert not result["matched"]
     assert native.calls == []
+
+
+def test_hidden_onboarding_waits_for_foreground_to_clear(setup, native, monkeypatch, tmp_path):
+    native.target.update(
+        title="Microsoft account", **{"class": "Windows.UI.Core.CoreWindow"}, app="WWAHost.exe"
+    )
+    native.state.update(executable="/Windows/System32/WWAHost.exe", owns_foreground=True)
+    waits = []
+
+    def settle(_seconds):
+        waits.append(True)
+        if len(waits) == 2:
+            native.state["owns_foreground"] = False
+
+    monkeypatch.setattr(setup.time, "sleep", settle)
+    result = setup.prepare(tmp_path, tmp_path)
+    assert len(waits) == 2
+    assert result["windows"][0]["disappeared"]
+    assert native.calls == [("capture", 123), ("message", 123, 0x10, 0, 0)]
+    close = json.loads((tmp_path / "onboarding-7b-close.json").read_text())
+    assert close["closed"] and not close["visible"] and not close["owns_foreground"]
+
+
+def test_hidden_setup_still_owning_foreground_fails_bounded_and_records_state(
+    setup, native, monkeypatch, tmp_path
+):
+    native.state["owns_foreground"] = True
+    times = iter([0, 0, 10])
+    monkeypatch.setattr(setup.time, "monotonic", lambda: next(times))
+    monkeypatch.setattr(setup.time, "sleep", lambda _seconds: None)
+    with pytest.raises(RuntimeError, match="no broader action attempted"):
+        setup.dismiss_reach_firewall_prompt(tmp_path, {"applicable": True, "windows": []})
+    assert native.calls == [("capture", 123), ("message", 123, 0x10, 0, 0)]
+    close = json.loads((tmp_path / "reach-firewall-close.json").read_text())
+    assert not close["closed"] and not close["visible"] and close["owns_foreground"]
+    assert close["elapsed_seconds"] == close["timeout_seconds"] == 10

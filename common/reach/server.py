@@ -7,6 +7,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import urlsplit
 
 from reach.engine import Engine
@@ -110,10 +111,19 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
     return bind_server(Handler, host, port, tls=tls, state_dir=engine.store.path)
 
 
+class ReachHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer otherwise reverse-resolves this address for display metadata.
+        # Binding and authenticated device identity do not need a DNS lookup.
+        TCPServer.server_bind(self)
+        self.server_name = self.server_address[0]
+        self.server_port = self.server_address[1]
+
+
 def bind_server(handler, host, port, *, tls=False, state_dir=None):
     if host not in {"127.0.0.1", "localhost", "::1"} and not tls:
         raise ReachError("tls_required", "Remote listening requires --tls. Local use can bind to 127.0.0.1.")
-    server = ThreadingHTTPServer((host, port), handler)
+    server = ReachHTTPServer((host, port), handler)
     server.daemon_threads = True
     server.fingerprint = None
     if tls:
