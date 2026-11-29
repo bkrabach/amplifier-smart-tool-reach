@@ -129,7 +129,7 @@ def package(args):
     if sys.platform != "darwin":
         raise RuntimeError("Package Amplifier Reach.app on macOS")
     if not (args.runner / "amplifier-reach").is_file():
-        raise ValueError("--runner must be a PyInstaller onedir folder containing reach")
+        raise ValueError("--runner must be a PyInstaller onedir folder containing amplifier-reach")
     if not (args.helper / "Contents/MacOS/amplifier-reach-macos-helper").is_file():
         raise ValueError("--helper must be a built Amplifier Reach Control.app")
     helper_info = plistlib.loads((args.helper / "Contents/Info.plist").read_bytes())
@@ -264,7 +264,7 @@ def package(args):
         "launcher_binary_sha256": hashlib.sha256((native / "Amplifier Reach").read_bytes()).hexdigest(),
         "prebuilt_launcher": bool(launcher),
     }
-    archive = args.output / f"reach-{args.version}-macos-{args.arch}.zip"
+    archive = args.output / f"amplifier-reach-{args.version}-macos-{args.arch}.zip"
     command("/usr/bin/ditto", "-c", "-k", "--keepParent", app, archive)
     if args.notary_profile:
         notarize(archive, args.notary_profile, args.output / "notarization.json")
