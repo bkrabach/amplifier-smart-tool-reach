@@ -1,0 +1,66 @@
+import json
+from email.message import EmailMessage
+
+import pytest
+from reach.browser_archive import catalog, convert_mhtml, run_archive
+
+
+async def test_archive_keeps_dormant_inventory_without_wake_and_partial_live_results(tmp_path):
+    calls = []
+
+    async def command(name, target, args):
+        calls.append((name, target, args))
+        if name == "tabs":
+            return [
+                {"tab_id": 1, "title": "Saved", "url": "https://example.test", "asleep": True},
+                {"tab_id": 2, "title": "Live", "url": "https://example.test", "document_id": "d"},
+            ]
+        if name == "windows":
+            return {"windows": []}
+        if name == "read":
+            return {"text": "unsaved live text", "document_id": "d"}
+        if name == "page_state":
+            raise RuntimeError("frame became unavailable")
+        raise AssertionError(name)
+
+    result = await run_archive(tmp_path, command, {"profile_id": "p"}, depth=2)
+    manifest = json.loads(open(result["manifest"]["path"]).read())
+    assert result["status"] == "partial"
+    assert result["tabs_skipped"] == 1
+    assert [c[0] for c in calls] == ["tabs", "windows", "read", "page_state"]
+    assert all(not c[2].get("wake") and not c[2].get("activate") for c in calls)
+    assert manifest["tabs"][1]["captures"]["read"]["status"] == "ok"
+    assert "unsaved live text" in open(manifest["tabs"][1]["captures"]["read"]["path"]).read()
+    assert catalog(tmp_path, result["archive_id"])["duplicate_urls"]["https://example.test"] == [1, 2]
+
+
+async def test_l5_profile_data_does_not_include_cookies_unless_selected(tmp_path):
+    calls = []
+
+    async def command(name, target, args):
+        calls.append(name)
+        return [] if name == "tabs" else {"entries": []}
+
+    await run_archive(tmp_path, command, {"profile_id": "p"}, depth=5)
+    assert "bookmarks_list" in calls and "sessions_list" in calls
+    assert "cookies_list" not in calls
+    await run_archive(tmp_path, command, {"profile_id": "p"}, depth=5, include_cookies=True)
+    assert "cookies_list" in calls
+
+
+def test_mhtml_preserves_separate_frames_and_omits_script_from_readable_text(tmp_path):
+    message = EmailMessage()
+    message.make_mixed()
+    for title in ("First", "Frame"):
+        child = EmailMessage()
+        child.set_content(f"<h1>{title}</h1><script>secret_code()</script><p>Body</p>", subtype="html")
+        message.attach(child)
+    result = convert_mhtml(message.as_bytes(), tmp_path)
+    assert len(result["documents"]) == 2
+    text = open(result["documents"][0]["markdown"]["path"]).read()
+    assert "# First" in text and "secret_code" not in text
+
+
+def test_catalog_cannot_escape_owned_archive_directory(tmp_path):
+    with pytest.raises(ValueError):
+        catalog(tmp_path, "../../somewhere")

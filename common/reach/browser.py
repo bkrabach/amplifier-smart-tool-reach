@@ -98,6 +98,34 @@ def configure_browser_cache() -> str:
     return os.environ["PLAYWRIGHT_BROWSERS_PATH"]
 
 
+def existing_edge_endpoint(user_data_dir=None):
+    """Use browser-enabled remote debugging; never restart/copy a user profile."""
+    if user_data_dir is None:
+        if sys.platform == "win32":
+            root = (
+                Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
+                / "Microsoft/Edge/User Data"
+            )
+        elif sys.platform == "darwin":
+            root = Path.home() / "Library/Application Support/Microsoft Edge"
+        else:
+            root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "microsoft-edge"
+    else:
+        root = Path(user_data_dir).expanduser()
+    try:
+        lines = (root / "DevToolsActivePort").read_text().splitlines()
+        port = int(lines[0])
+        path = lines[1]
+        if not 1 <= port <= 65535 or not path.startswith("/devtools/browser/"):
+            raise ValueError("Invalid endpoint")
+    except (OSError, ValueError, IndexError) as exc:
+        raise BrowserError(
+            "browser_debugging_unavailable",
+            "In the running Edge profile open edge://inspect, choose Remote debugging and allow debugging for this browser instance. Or connect its Amplifier Reach extension. No browser was restarted.",
+        ) from exc
+    return f"ws://127.0.0.1:{port}{path}"
+
+
 class BrowserError(RuntimeError):
     def __init__(self, code: str, message: str, *, outcome: str = "not_started"):
         super().__init__(message)
@@ -154,6 +182,19 @@ class _Browser:
     selection: dict | None = None
 
 
+EXTENSION_READ = frozenset(
+    "snapshot query read describe page_state activity tabs windows frames history_list bookmarks_list sessions_list top_sites reading_list cookies_list downloads_list wait_download wait_for wait_text screenshot mhtml nav_history dom_snapshot accessibility resource_tree resource_content cache_names cache_entries cache_response network errors console retained archive_catalog".split()
+)
+EXTENSION_ACTIONS = tuple(
+    sorted(
+        EXTENSION_READ
+        | set(
+            "click type key keys hover drag select check scroll back forward reload navigate tab_open tab_close tab_activate attach detach extension_reload fetch_bytes grab_image download investigation_start investigation_stop response_body eval retain_snapshot archive archive_convert profiles tab_move tab_update tab_duplicate tab_group tab_ungroup group_update window_create window_update window_close bookmark_create bookmark_update bookmark_remove session_restore reading_list_add reading_list_remove download_cancel download_pause download_resume download_erase".split()
+        )
+    )
+)
+
+
 class BrowserManager:
     ACTIONS = (
         "navigate",
@@ -194,6 +235,9 @@ class BrowserManager:
         self._start_lock = asyncio.Lock()
         self._cancel_event = None
         self._stop_checker = None
+        from .browser_extension import ExtensionBroker
+
+        self.extension = ExtensionBroker(self.state_dir)
 
     def set_cancel_event(self, event):
         self._cancel_event = event
@@ -207,7 +251,7 @@ class BrowserManager:
         if self._cancel_event is not None and self._cancel_event.is_set():
             raise BrowserError(
                 "cancelled",
-                "Control was interrupted; check the task's Stop/activity state before continuing.",
+                "This work was cancelled; observe current state before starting new work.",
             )
 
     def capabilities(self) -> dict:
@@ -222,8 +266,24 @@ class BrowserManager:
             "headless": True,
             "cdp_attach": True,
             "native_keyboard": False,
+            "input_features": {
+                "click_count": True,
+                "modifiers": True,
+                "drag_path": True,
+                "scroll_origin": True,
+                "hover": True,
+                "key_repeat": False,
+                "scroll_units": ["pixels"],
+            },
             "physical_input_attribution": "best-effort trusted DOM events outside own input; native chrome/overlapping input needs OS sensor",
             "background": "page-bound protocol operations; native dialogs unsupported",
+            "extension": {
+                "available": True,
+                "profiles": self.extension.profiles(),
+                "route": "browser_extension",
+                "setup": "reach setup extension",
+                "actions": list(EXTENSION_ACTIONS),
+            },
         }
 
     async def _start(self):
@@ -280,7 +340,9 @@ class BrowserManager:
         }
 
     def targets(self) -> list[dict]:
-        return [self._target(p) for p in self._pages.values() if not p.page.is_closed()]
+        return [
+            self._target(p) for p in self._pages.values() if not p.page.is_closed()
+        ] + self.extension.targets()
 
     def _resolve(self, target: dict) -> _Page:
         if not isinstance(target, dict):
@@ -365,7 +427,9 @@ class BrowserManager:
             raise err from exc
         return {"status": "completed", "target": self._target(record), "route": "browser_protocol"}
 
-    async def connect(self, endpoint: str) -> dict:
+    async def connect(self, endpoint: str | None = None, *, user_data_dir: str | None = None) -> dict:
+        if endpoint is None:
+            endpoint = existing_edge_endpoint(user_data_dir)
         if urlsplit(endpoint).scheme not in {"http", "https", "ws", "wss"}:
             raise BrowserError("invalid_endpoint", "Supply an HTTP(S) or WS(S) Chromium debugging endpoint.")
         pw = await self._start()
@@ -383,7 +447,7 @@ class BrowserManager:
             await context.add_init_script(_ACTIVITY_SCRIPT)
             context.on("page", lambda p, bid=browser_id: self._register(p, bid, False))
             for page in context.pages:
-                await page.evaluate(_ACTIVITY_SCRIPT)
+                # Inventory never evaluates every existing page or wakes its renderer.
                 selected.append(self._target(self._register(page, browser_id, False)))
         return {
             "status": "completed",
@@ -394,6 +458,8 @@ class BrowserManager:
 
     async def activity(self, target: dict) -> dict:
         """Page-local activity signal. Native browser chrome needs the OS sensor."""
+        if target.get("route") == "browser_extension" or target.get("profile_id"):
+            return await self._extension_command("activity", target, {})
         record = self._resolve(target)
         latest = 0.0
         for frame in record.page.frames:
@@ -505,6 +571,18 @@ class BrowserManager:
         width, height = struct.unpack(">II", data[16:24])
         geometry = await record.page.evaluate("""() => ({viewport_width:innerWidth,viewport_height:innerHeight,
             device_scale_factor:devicePixelRatio,scroll_x:scrollX,scroll_y:scrollY})""")
+        geometry.update(
+            pixel_width=width,
+            pixel_height=height,
+            css_viewport_rect={
+                "x": 0,
+                "y": 0,
+                "width": geometry["viewport_width"],
+                "height": geometry["viewport_height"],
+            },
+            screenshot_scale_x=width / geometry["viewport_width"],
+            screenshot_scale_y=height / geometry["viewport_height"] if not full_page else None,
+        )
         return {
             "media_type": "image/png",
             "base64": base64.b64encode(data).decode(),
@@ -517,6 +595,22 @@ class BrowserManager:
         }
 
     async def observe(self, target: dict, screenshot: bool = True, **params) -> dict:
+        if target.get("route") == "browser_extension" or target.get("profile_id"):
+            current = {k: v for k, v in target.items() if k != "document_id"}
+            result = await self._extension_command("snapshot", current, params)
+            updated = {
+                **target,
+                "document_id": result["document_id"],
+                "observed_activity": result.get("observed_activity"),
+                "page_document": result.get("page_document"),
+            }
+            observed = {"status": "completed", "route": "browser_extension", "target": updated, **result}
+            if screenshot:
+                try:
+                    observed["screenshot"] = await self._extension_command("screenshot", updated, {})
+                except BrowserError as exc:
+                    observed["screenshot_error"] = {"code": exc.code, "message": str(exc)}
+            return observed
         record = self._resolve(target)
         async with record.lock:
             return await self._observe(record, screenshot, params)
@@ -555,6 +649,48 @@ class BrowserManager:
 
     async def action(self, target: dict, action: str, params: dict | None = None) -> dict:
         params = dict(params or {})
+        if action == "scroll" and params.get("units", params.get("scroll_units", "pixels")) != "pixels":
+            raise BrowserError(
+                "unsupported_scroll_units",
+                "Browser scrolling uses CSS pixels; wheel-click units are not silently converted.",
+            )
+        if action in {"keys", "key"} and params.get("repeat", 1) != 1:
+            raise BrowserError(
+                "unsupported_action",
+                "This browser route does not support key repeat; send explicit atomic chords.",
+            )
+        if target.get("route") == "browser_extension" or target.get("profile_id"):
+            if params.get("route") == "native":
+                raise BrowserError(
+                    "unsupported_route",
+                    "Select an exact native window for real OS input; this route is browser-only.",
+                )
+            if params.get("route") == "browser_protocol":
+                params["trusted"] = True
+            if action == "profiles":
+                return {"status": "completed", "result": self.extension.profiles()}
+            if action == "retained":
+                value = self.extension.retained(target["profile_id"], **params)
+            elif action in {"archive", "archive_catalog", "archive_convert"}:
+                from .browser_archive import archive_operation
+
+                value = await archive_operation(
+                    self.state_dir, self._extension_command, target, action, params
+                )
+            else:
+                params = {
+                    **{k: target[k] for k in ("observed_activity", "page_document") if k in target},
+                    **params,
+                }
+                value = await self._extension_command(action, target, params)
+            return {
+                "status": "completed",
+                "route": "browser_extension",
+                "target": target,
+                "action": action,
+                "result": value,
+                "effect": "read" if action in EXTENSION_READ else "delivered",
+            }
         if action not in self.ACTIONS:
             raise BrowserError("unsupported_action", f"Browser action {action!r} is unsupported.")
         if params.get("route") not in {None, "browser_protocol"}:
@@ -568,7 +704,7 @@ class BrowserManager:
             "eval": ["expression"],
             "type": ["text"],
             "keys": ["keys"],
-            "drag": ["source", "destination"],
+            "drag": [] if params.get("path") else ["source", "destination"],
             "select": ["values"],
             "set_cookies": ["cookies"],
             "upload": ["paths"],
@@ -696,9 +832,7 @@ class BrowserManager:
                     "invalid_arguments", "Coordinates must lie inside the selected page viewport."
                 )
             if action == "click":
-                await page.mouse.click(
-                    p["x"], p["y"], button=p.get("button", "left"), click_count=int(p.get("count", 1))
-                )
+                await self._pointer_input(record, "click", p)
             else:
                 await page.mouse.move(p["x"], p["y"])
             return {"x": p["x"], "y": p["y"], "coordinate_space": "CSS viewport pixels"}
@@ -715,7 +849,11 @@ class BrowserManager:
         if action in {"click", "type", "hover", "select", "check"}:
             element = await self._element(record, p)
             if action == "click":
-                await element.click(button=p.get("button", "left"), click_count=int(p.get("count", 1)))
+                await element.click(
+                    button=p.get("button", "left"),
+                    click_count=int(p.get("count", 1)),
+                    modifiers=p.get("modifiers"),
+                )
             elif action == "type":
                 if p.get("append", False):
                     for offset in range(0, len(p["text"]), 16):
@@ -750,13 +888,19 @@ class BrowserManager:
                 await page.keyboard.press(keys)
             return {"keys": keys, "input_semantics": "browser_protocol"}
         if action == "scroll":
-            x, y = float(p.get("x", 0)), float(p.get("y", p.get("delta_y", 500)))
+            if p.get("origin"):
+                await page.mouse.move(float(p["origin"]["x"]), float(p["origin"]["y"]))
+                await page.mouse.wheel(float(p.get("delta_x", 0)), float(p.get("delta_y", 500)))
+                return {"delivery": "browser_protocol", "origin": p["origin"]}
+            x, y = float(p.get("delta_x", p.get("x", 0))), float(p.get("delta_y", p.get("y", 500)))
             if p.get("selector") or p.get("ref"):
                 element = await self._element(record, p)
                 await element.evaluate("(e,d) => e.scrollBy(d.x,d.y)", {"x": x, "y": y})
             else:
                 await frame.evaluate("d => scrollBy(d.x,d.y)", {"x": x, "y": y})
             return None
+        if action == "drag" and p.get("path"):
+            return await self._pointer_input(record, "drag", p)
         if action == "drag":
             source = await self._element(record, {"selector": p["source"], "frame_id": p.get("frame_id")})
             destination = await self._element(
@@ -837,13 +981,80 @@ class BrowserManager:
             return list(record.console)
         raise BrowserError("unsupported_action", f"Unsupported action: {action}")
 
+    async def _pointer_input(self, record, action, params):
+        page, held, pointer_down = record.page, [], False
+        points = params.get("path") if action == "drag" else [{"x": params["x"], "y": params["y"]}]
+        view = await page.evaluate("() => ({width:innerWidth,height:innerHeight})")
+        if (
+            not isinstance(points, list)
+            or not points
+            or any(
+                not isinstance(p, dict)
+                or any(
+                    isinstance(p.get(k), bool)
+                    or not isinstance(p.get(k), (int, float))
+                    or not math.isfinite(p[k])
+                    for k in ("x", "y")
+                )
+                or not (0 <= p["x"] < view["width"] and 0 <= p["y"] < view["height"])
+                for p in points
+            )
+        ):
+            raise BrowserError("invalid_coordinates", "Pointer path must stay inside this page viewport.")
+        try:
+            for modifier in params.get("modifiers", []):
+                if modifier not in {"Alt", "Control", "Meta", "Shift"}:
+                    raise BrowserError("invalid_modifier", "Use Alt, Control, Meta or Shift.")
+                self._check_cancel(self._target(record))
+                await page.keyboard.down(modifier)
+                held.append(modifier)
+            self._check_cancel(self._target(record))
+            await page.mouse.move(points[0]["x"], points[0]["y"])
+            if action == "click":
+                await page.mouse.click(
+                    points[0]["x"],
+                    points[0]["y"],
+                    button=params.get("button", "left"),
+                    click_count=int(params.get("count", 1)),
+                )
+            else:
+                await page.mouse.down(button=params.get("button", "left"))
+                pointer_down = True
+                for point in points[1:]:
+                    self._check_cancel(self._target(record))
+                    await page.mouse.move(point["x"], point["y"])
+            return {"delivery": "browser_protocol", "coordinate_space": "CSS viewport pixels"}
+        finally:
+            if pointer_down:
+                await page.mouse.up(button=params.get("button", "left"))
+            for modifier in reversed(held):
+                await page.keyboard.up(modifier)
+
+    async def _extension_command(self, command, target, params):
+        from .browser_extension import ExtensionError
+
+        try:
+            self._check_cancel(target)
+            result = await self.extension.command(command, target, params, self._check_cancel)
+            if command == "screenshot" and result.get("base64"):
+                data = base64.b64decode(result["base64"])
+                if data.startswith(b"\x89PNG"):
+                    result["width"], result["height"] = struct.unpack(">II", data[16:24])
+                result["coordinate_space"] = "CSS viewport pixels"
+            return result
+        except ExtensionError as exc:
+            raise BrowserError(exc.code, str(exc), outcome=exc.outcome) from exc
+
     async def close(self, target: dict | None = None) -> dict:
         """Close a selected page, or shut down owned browsers and disconnect attachments."""
         if target is not None:
+            if target.get("route") == "browser_extension" or target.get("profile_id"):
+                return await self.action(target, "tab_close", {})
             record = self._resolve(target)
             async with record.lock:
                 await record.page.close()
             return {"status": "completed", "closed": record.page_id}
+        self.extension.cancel_all()
         for browser in self._browsers.values():
             if browser.owned:
                 await browser.context.close()

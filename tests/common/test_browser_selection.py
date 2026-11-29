@@ -95,7 +95,7 @@ async def test_edge_launch_failure_is_not_silently_retried_with_chromium(tmp_pat
 def test_setup_reuses_edge_without_download(monkeypatch, capsys):
     monkeypatch.setattr(browser_module, "installed_edge", lambda: "/installed/edge")
     call = Mock(side_effect=AssertionError("setup must not download when Edge is installed"))
-    monkeypatch.setattr("reach.cli.subprocess.call", call)
+    monkeypatch.setattr("reach.setup._install", call)
     assert main(["setup", "browser"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["browser_selection"] == browser_selection()
@@ -107,11 +107,12 @@ def test_setup_downloads_only_chromium_when_edge_absent(monkeypatch, capsys):
     monkeypatch.setattr(browser_module, "installed_edge", lambda: None)
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "/preserved/cache")
     call = Mock(return_value=0)
-    monkeypatch.setattr("reach.cli.subprocess.call", call)
+    monkeypatch.setattr("reach.setup._install", call)
     assert main(["setup", "browser"]) == 0
     assert call.call_args.args[0][-2:] == ["install", "chromium"]
     assert call.call_args.kwargs["env"]["PLAYWRIGHT_BROWSERS_PATH"] == "/preserved/cache"
-    assert "Microsoft Edge was not found" in capsys.readouterr().err
+    output = capsys.readouterr()
+    assert "Microsoft Edge was not found" in json.loads(output.out)["browser_selection"]["reason"]
 
 
 @pytest.mark.parametrize("override", [None, "explicit-test-browser %s"])
