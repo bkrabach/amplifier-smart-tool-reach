@@ -14,9 +14,24 @@ from reach.errors import ReachError
 from reach.transport import certificate
 
 
+def json_reply(handler, status, body, content_type="application/json", *, headers=None):
+    data = b"" if body is None else json.dumps(body).encode() if content_type == "application/json" else body
+    handler.send_response(status)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Content-Length", str(len(data)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    for name, value in (headers or {}).items():
+        handler.send_header(name, value)
+    try:
+        handler.end_headers()
+        handler.wfile.write(data)
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        pass  # Disconnected callers inspect mutation receipts before retrying.
+
+
 def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
-    if host not in {"127.0.0.1", "localhost", "::1"} and not tls:
-        raise ReachError("tls_required", "Remote listening requires --tls. Local use can bind to 127.0.0.1.")
+    from reach.mcp_server import handle_http
 
     class Handler(BaseHTTPRequestHandler):
         def handle(self):
@@ -28,20 +43,12 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
         def log_message(self, *args):
             pass  # Never log pairing material, tokens or task content.
 
-        def reply(self, status, body, content_type="application/json"):
-            data = json.dumps(body).encode() if content_type == "application/json" else body
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            try:
-                self.end_headers()
-                self.wfile.write(data)
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                pass  # Disconnected callers retrieve mutation receipts after reconnecting.
+        reply = json_reply
 
         def do_GET(self):
+            if self.path == "/mcp":
+                handle_http(self, engine, engine.store.authenticate)
+                return
             if self.path == "/health":
                 self.reply(200, engine.call("system.info"))
             elif self.path == "/":
@@ -51,7 +58,16 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
             else:
                 self.reply(404, {"error": {"code": "not_found", "message": "Unknown Reach endpoint."}})
 
+        def do_DELETE(self):
+            if self.path == "/mcp":
+                handle_http(self, engine, engine.store.authenticate)
+            else:
+                self.reply(404, {"error": {"code": "not_found", "message": "Unknown Reach endpoint."}})
+
         def do_POST(self):
+            if self.path == "/mcp":
+                handle_http(self, engine, engine.store.authenticate)
+                return
             try:
                 origin = self.headers.get("Origin")
                 if origin and urlsplit(origin).netloc != self.headers.get("Host"):
@@ -91,11 +107,17 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
                     {"error": {"code": getattr(error, "code", "operation_failed"), "message": str(error)}},
                 )
 
-    server = ThreadingHTTPServer((host, port), Handler)
+    return bind_server(Handler, host, port, tls=tls, state_dir=engine.store.path)
+
+
+def bind_server(handler, host, port, *, tls=False, state_dir=None):
+    if host not in {"127.0.0.1", "localhost", "::1"} and not tls:
+        raise ReachError("tls_required", "Remote listening requires --tls. Local use can bind to 127.0.0.1.")
+    server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     server.fingerprint = None
     if tls:
-        cert, key, fingerprint = certificate(engine.store.path)
+        cert, key, fingerprint = certificate(state_dir)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert, key)

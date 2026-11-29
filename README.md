@@ -117,7 +117,8 @@ target helper performs the requested device operations.
 
 The [agent setup guide](docs/AGENT_SETUP.md) covers local and remote connections,
 executable paths for each platform, MCP configuration and a first working call.
-The MCP adapter exposes direct operations, discovery, Stop and scoped Resume.
+The stdio and authenticated HTTP MCP adapters expose direct operations, discovery,
+Stop and scoped Resume.
 Natural-language tasks and decisions are available through the library and CLI.
 The optional [agent skill](skills/reach/SKILL.md) introduces the installed help;
 it does not install or connect a tool by itself.

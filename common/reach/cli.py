@@ -26,8 +26,14 @@ def main(argv=None):
     parser.add_argument("--state-dir")
     parser.add_argument("--device", default=os.getenv("REACH_DEVICE", "default"))
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ["manifest", "methods", "mcp", "open"]:
+    for name in ["manifest", "methods", "open"]:
         sub.add_parser(name, help=CAPABILITIES[name].split(".")[0])
+    mcp = sub.add_parser("mcp")
+    mcp.add_argument("--http", action="store_true")
+    mcp.add_argument("--host", default="127.0.0.1")
+    mcp.add_argument("--port", type=int, default=7333)
+    mcp.add_argument("--tls", action="store_true")
+    mcp.add_argument("--token-file")
     server = sub.add_parser("serve")
     server.add_argument("--host", default="127.0.0.1")
     server.add_argument("--port", type=int, default=7331)
@@ -124,9 +130,20 @@ def main(argv=None):
                 ]
             )
         elif args.command == "mcp":
-            from reach.mcp_server import run
+            from reach.mcp_server import run, serve_http
 
-            run(Reach(state_dir=args.state_dir, device=args.device))
+            client = Reach(state_dir=args.state_dir, device=args.device)
+            if args.http:
+                if not args.token_file:
+                    raise ReachError(
+                        "invalid_options",
+                        "HTTP MCP requires --token-file with a private random Bearer secret.",
+                    )
+                serve_http(client, args.token_file, args.host, args.port, tls=args.tls)
+            else:
+                if args.token_file or args.tls or args.host != "127.0.0.1" or args.port != 7333:
+                    raise ReachError("invalid_options", "HTTP listener options require --http.")
+                run(client)
             return 0
         else:
             client = Reach(state_dir=args.state_dir, device=args.device)

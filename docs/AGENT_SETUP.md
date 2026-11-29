@@ -1,6 +1,6 @@
 # Connect your agent
 
-Reach is a standalone Smart Tool. Use its ordinary library, CLI or stdio MCP
+Reach is a standalone Smart Tool. Use its ordinary library, CLI or MCP
 adapter from an agent or another application. The optional
 [Reach skill](../skills/reach/SKILL.md) helps an agent discover the installed
 interface. No Amplifier Unified installation is needed.
@@ -53,14 +53,8 @@ commands and MCP. Keep the complete downloaded folder or app together.
 
 ### MCP over stdio
 
-Reach's `mcp` command uses **stdio**. The agent host must be able to launch the
-executable on the caller. Reach's remote HTTPS listener on port **7332** serves
-the device API; it is **not an HTTP MCP endpoint**.
-
-An HTTP-only MCP host needs a supported transport adapter. Reach does not include
-one. Confirm that integration before pairing; do not use the device API address
-as an MCP URL. A working host CLI alone does not prove a sandboxed or managed
-agent can launch it.
+Reach's `mcp` command defaults to **stdio**. The agent host must be able to launch
+the executable on the caller. For an HTTP-only host, use the next section instead.
 
 In an agent host that accepts stdio `mcpServers` configuration, use an absolute
 executable path on the **caller**:
@@ -91,7 +85,61 @@ Keep that directory private and persistent; it contains the device credentials.
 Each named MCP entry selects one saved device. Configure another entry for
 another device.
 
-The adapter exposes four tools:
+### MCP over HTTP
+
+For an HTTP-only host, run Reach's adapter on the **agent's machine**, using the
+same saved connection that already passed `call system.info`. Create a private
+random token file once. On macOS or Linux:
+
+```sh
+(umask 077; openssl rand -hex 32 > "$HOME/.reach-mcp-token")
+reach --device laptop mcp --http --token-file "$HOME/.reach-mcp-token"
+```
+
+On Windows PowerShell, use a private folder in your user profile:
+
+```powershell
+$tokenPath = Join-Path $env:LOCALAPPDATA 'Reach/mcp-token'
+New-Item -ItemType Directory -Force (Split-Path $tokenPath) | Out-Null
+$bytes = New-Object byte[] 32
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($bytes)
+$rng.Dispose()
+[IO.File]::WriteAllText($tokenPath, [Convert]::ToBase64String($bytes))
+& 'C:\path\to\reach\reach.exe' --device laptop mcp --http --token-file $tokenPath
+```
+
+Keep the adapter running. Register **`http://127.0.0.1:7333/mcp`** in the host,
+with an `Authorization: Bearer TOKEN` header whose value comes from its secret
+store and matches the token file. Do not put the token in committed configuration
+or ordinary logs. The adapter prints its URL and selected device, never the token.
+Use `--port` for another port; add global `--state-dir PATH` before `mcp` if needed.
+A container's loopback is its own network namespace: run the adapter where the
+agent can reach it, or expose it with `--host ADDRESS --tls` and trusted HTTPS.
+
+The adapter forwards through the saved Reach connection, including its pinned
+TLS identity. It can connect to an older helper that has the ordinary device API.
+It does not start another device helper or change the selected device. Rotating
+or deleting the token file rejects subsequent requests; revoking the target's
+paired link rejects subsequent device operations.
+
+A current Reach helper also serves **`/mcp`** directly on its existing listeners,
+using the same paired Bearer credential as its device API. Its usual remote URL
+is `https://HOST:7332/mcp`; port 7332's base URL is not an MCP endpoint. A generic
+MCP host must trust that HTTPS certificate itself. The caller-side adapter avoids
+changing the host's TLS trust by using Reach's existing pinned connection.
+
+HTTP uses the 2025 Streamable HTTP protocol (2025-03-26, 2025-06-18 or 2025-11-25),
+with JSON responses and no persistent MCP sessions or SSE stream. A protocol
+client sends `Accept: application/json, text/event-stream` and
+`Content-Type: application/json`; subsequent requests include its negotiated
+`MCP-Protocol-Version`. GET and DELETE return 405; stale session IDs return 404.
+Every request requires authentication. Reconnecting or initializing never clears
+Stop. Stdio also retains 2024-11-05 negotiation for existing callers.
+
+### Verify the connection
+
+Both transports expose four tools:
 
 | Tool | Purpose |
 | --- | --- |
@@ -139,4 +187,6 @@ See [recovery semantics](USAGE.md#yield-stop-and-recovery).
 | Connection fails | Confirm the helper is running and its copied address is reachable from the caller. |
 | A native permission is missing | Open Reach on the target and finish the setup shown there. |
 | No tools appear in the agent | Check that host's MCP connection/error log; a skill file alone does not connect MCP. |
-| Host accepts only HTTP MCP or rejects local programs | Use a supported transport adapter or host integration. Port 7332 is the device API, not MCP. |
+| Host accepts only HTTP MCP or rejects local programs | Run the authenticated HTTP adapter on the caller and register its `/mcp` URL and secret-backed header. |
+| HTTP MCP returns 401 | Check the adapter token file or helper pairing; never put a device pairing code in the Bearer header. |
+| HTTPS MCP certificate is not trusted | Use a certificate trusted by that host, or use the loopback adapter over Reach's saved pinned connection. |
