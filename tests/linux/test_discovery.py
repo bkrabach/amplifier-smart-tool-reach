@@ -77,3 +77,13 @@ def test_missing_binary_names_the_supported_setup(tmp_path, monkeypatch):
     monkeypatch.setattr("amplifier_reach_linux.backend.shutil.which", lambda _: None)
     with pytest.raises(NativeCommandError, match="amplifier-reach setup linux-desktop"):
         LinuxBackend(tmp_path)._run({}, ["xdotool", "search"])
+
+
+def test_keyboard_aliases_preserve_full_x11_keysyms(tmp_path, monkeypatch):
+    backend = LinuxBackend(tmp_path)
+    calls = []
+    monkeypatch.setattr(backend, "_run", lambda target, argv, **kwargs: calls.append(argv))
+    backend._action({}, "keys", {"keys": ["ctrl+BackSpace", "Backspace", "KP_Enter",
+                                          "Meta+ArrowLeft", "Space", "Shift_L"]})
+    assert calls == [["xdotool", "key", key] for key in
+                     ["ctrl+BackSpace", "BackSpace", "KP_Enter", "super+Left", "space", "Shift_L"]]

@@ -136,6 +136,31 @@ def test_http_negotiation_methods_and_error_shapes(endpoint):
     assert batch.status_code == 400
 
 
+
+def test_caller_method_discovery_preserves_catalog_shape_and_calls_advertised_readiness(endpoint, tmp_path):
+    _, link, http, url = endpoint
+    helper = value(rpc(http, "tools/call", {"name": "amplifier_reach_methods", "arguments": {}}))
+    client = AmplifierReach(url, token=link["token"], device_id=link["device_id"], state_dir=tmp_path / "caller")
+    message = {"jsonrpc": "2.0", "id": "discover", "method": "tools/call",
+               "params": {"name": "amplifier_reach_methods", "arguments": {}}}
+    reply = dispatch(client, message)["result"]
+    assert not reply.get("isError"), reply
+    discovered = json.loads(reply["content"][0]["text"])
+    rows = discovered["methods"]
+    assert isinstance(rows, list)
+    indexed = {row["method"]: row for row in rows}
+    assert len(indexed) == len(rows)
+    assert all(set(row) == {"method", "description", "arguments", "model_backed"}
+               and isinstance(row["arguments"], dict) and row["model_backed"] is False for row in rows)
+    helper_names = {row["method"] for row in helper["methods"]}
+    assert set(indexed) - helper_names == {"caller.connections", "caller.readiness", "caller.handoff"}
+    assert discovered["capabilities"] == helper["capabilities"]
+    message["params"] = {"name": "amplifier_reach_call", "arguments": {"method": indexed["caller.readiness"]["method"]}}
+    ready = dispatch(client, message)["result"]
+    assert not ready.get("isError"), ready
+    assert json.loads(ready["content"][0]["text"])["device"]["device_id"] == link["device_id"]
+
+
 def test_stdio_and_http_share_errors_and_notifications_do_not_mutate(monkeypatch):
     class Client:
         def call(self, method, params=None, **kwargs):

@@ -163,8 +163,11 @@ def dispatch(client, message, *, supported_versions=PROTOCOL_VERSIONS, admitted_
                 if getattr(client, "caller_side", False):
                     from amplifier_reach.client import CALLER_METHODS
 
-                    value["methods"].update({key: {"description": row[0], "params": row[1]}
-                                             for key, row in CALLER_METHODS.items()})
+                    value["methods"].extend(
+                        {"method": name, "description": description, "arguments": arguments,
+                         "model_backed": False}
+                        for name, (description, arguments) in CALLER_METHODS.items()
+                    )
             elif name == "amplifier_reach_call":
                 if arguments["method"] == "control.stop" and getattr(client, "caller_side", False):
                     value = caller_operations(client).interrupt((arguments.get("params") or {}).get("scope", "device"))
