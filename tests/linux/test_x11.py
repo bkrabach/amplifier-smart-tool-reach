@@ -342,6 +342,7 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
                 pytest.skip("Requires amplifier-reach setup browser")
             raise
         page = opened["target"]
+        await browser.action(page, "eval", {"expression": "() => {const input=document.createElement('input');input.id='key-proof';document.body.append(input);input.focus();}"})
         native = await asyncio.to_thread(
             wait_for,
             lambda: next(
@@ -353,6 +354,18 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
                 None,
             ),
         )
+        await asyncio.to_thread(backend.action, native, "type", {"text": "abc"})
+        for keys, expected in [("BackSpace", "ab"), ("Backspace", "a"), ("Space", "a ")]:
+            await asyncio.to_thread(backend.action, native, "keys", {"keys": keys})
+            # A dispatch does not establish renderer consumption. Read only
+            # until the observed input value changes; never repeat a key here.
+            until = time.monotonic() + 3
+            while True:
+                result = await browser.action(page, "eval", {"expression": "document.getElementById('key-proof').value"})
+                if result["result"] == expected:
+                    break
+                assert time.monotonic() < until, result
+                await asyncio.sleep(0.03)
         await asyncio.to_thread(backend.action, native, "keys", {"keys": ["ctrl+0"] + ["ctrl+plus"] * 5})
         await asyncio.sleep(0.2)
         observed = await browser.action(

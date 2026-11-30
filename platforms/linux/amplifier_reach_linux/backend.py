@@ -542,13 +542,12 @@ class LinuxBackend:
             if type(repeat) is not int or not 1 <= repeat <= 100:
                 raise ValueError("repeat must be an integer from 1 to 100.")
             for key in keys * repeat:
-                key = (
-                    str(key)
-                    .replace("Meta", "super")
-                    .replace("Enter", "Return")
-                    .replace("Arrow", "")
-                    .replace("Space", "space")
-                )
+                # Normalize complete chord tokens only. Substring replacement
+                # corrupts valid X11 keysyms such as BackSpace and KP_Enter.
+                aliases = {"Meta": "super", "Enter": "Return", "Space": "space",
+                           "Backspace": "BackSpace", "ArrowLeft": "Left", "ArrowRight": "Right",
+                           "ArrowUp": "Up", "ArrowDown": "Down"}
+                key = "+".join(aliases.get(token, token) for token in str(key).split("+"))
                 self._check_cancel()
                 self._run(target, ["xdotool", "key", str(key)])
         elif action == "type":
