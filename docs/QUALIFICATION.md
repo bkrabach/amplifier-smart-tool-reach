@@ -1,5 +1,56 @@
 # Qualification
 
+## Release 0.3.0
+
+[Amplifier Reach 0.3.0](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.3.0)
+was published from `08b6507835b3e56c5d1f237ce3e2b025f468ef61`.
+Its [qualification receipt](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.3.0/QUALIFICATION.json)
+and [checksums](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.3.0/SHA256SUMS.txt)
+record the final artifacts, original test identities and scoped evidence reuse.
+
+- All six native CI builds passed on the
+  [final source](https://github.com/bkrabach/amplifier-smart-tool-reach/actions/runs/46347078380):
+  Linux, Windows and macOS on x64 and ARM64. Both Mac architectures passed signed
+  and notarized app/DMG checks, ZIP extraction and package identity checks.
+- Fresh wheel and source-package checks covered rebuilding from the source
+  archive, installed help and identity, quiet helper start/reuse, scoped setup,
+  browser input/readback, and SDK MCP discovery and Unicode input. The wheel ran
+  on Linux ARM64 with the locked dependencies; this does not establish wheel
+  execution on every OS or unconstrained dependency resolution.
+- Actual Unified AppService connections used SDK MCP and packaged helpers on
+  macOS, Windows and Linux. The final Apple silicon package passed foreground
+  discovery, scoped images, native Unicode typing and independently observed
+  keyboard zoom to 200% and back to 100%. It also passed activity yield and
+  independently reachable interruption, stale-work rejection and fresh work
+  without Resume. These tests used synthetic conversations and owned windows;
+  they did not invoke a paid model through Unified.
+- Final Windows and Linux packages passed separate identity, MCP discovery,
+  Unicode input/readback and image checks. Their native behavior evidence below
+  retains its earlier source identity. The Windows and Mac activity checks used
+  reported viewer events; the Linux check used its private X11 desktop. These
+  are not new physical-human hardware trials.
+
+Reused checks are limited to the unchanged source recorded in the receipt:
+
+| Evidence | Original source | Scope and limits |
+| --- | --- | --- |
+| Windows and Linux native control through Unified | `79737a6` | Exact foreground, scoped images, native input, activity yield, interruption and fresh work. Final package and MCP readback checks are separate. |
+| Real image-only model task and interruption | `448a4ad` | OpenAI `gpt-6.2-sol` through the installed caller's SDK MCP path; an admitted task was interrupted, then a fresh task completed with independent readback. Unchanged intelligence and control code is mapped explicitly; final method discovery and UTF-8 decoding were tested anew. This is not a model task through Unified. |
+| Existing-profile Edge companion | `5f96681` | Actual native messaging, DOM/CDP use, retained state, reload and archives. Companion/browser/archive code is unchanged apart from the manifest version; new registration ownership checks and a new physical setup run are outside this reused evidence. |
+
+The Mac test exercised the isolated public runner and signed native helper while
+preserving the normal installation. It did not launch the outer app's quiet-start
+route or establish physical Intel Mac acceptance. Unified's own product release
+is separate from these observed host integration checks.
+
+After publication, all 13 assets were downloaded anonymously and matched the
+staged hashes and checksum manifest. The downloaded Linux ARM64 package passed
+ten runtime checks covering CLI/HTTP MCP discovery, authenticated identity,
+browser input/readback and screenshots, restart, and fresh work after interruption.
+Its browser and OS prerequisites were already installed. This check did not
+execute the other downloaded platform binaries or establish an external managed
+host connection; the Unified checks above provide their own host evidence.
+
 ## Release 0.2.0
 
 [Amplifier Reach 0.2.0](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.2.0)

@@ -108,6 +108,12 @@ an actual OS limitation, not a reason to silently imitate the requested action.
 
 Select a window from `desktop.targets`, observe it, then use `desktop.action`.
 Capabilities report available actions, permissions and platform-specific units.
+
+Native typing goes to the OS-focused control inside the selected window. A
+browser-protocol click or reported page focus does not prove native keyboard
+focus. Establish focus on the intended field, using a scoped native click when
+needed, and independently read back the result after typing.
+
 Native coordinates are relative to the selected target: Mac logical points,
 Windows and X11 reported pixels. Use observation geometry when mapping image
 pixels, crops and resized model images. Mouse modifiers, click count and drag
