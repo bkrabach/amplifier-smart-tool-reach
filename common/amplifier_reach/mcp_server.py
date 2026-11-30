@@ -202,7 +202,7 @@ def dispatch(client, message, *, supported_versions=PROTOCOL_VERSIONS, admitted_
 
 def parse_message(raw):
     try:
-        return json.loads(raw)
+        return json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
     except (ValueError, UnicodeDecodeError):
         raise AmplifierReachError("parse_error", "Request body is not valid JSON.") from None
 
@@ -230,7 +230,9 @@ def run(client):
 
     with ThreadPoolExecutor(max_workers=8, thread_name_prefix="reach-mcp") as workers:
         try:
-            for line in sys.stdin:
+            # MCP messages are UTF-8 even when redirected Windows stdin uses
+            # a locale code page. Keep text-only embedded streams supported.
+            for line in getattr(sys.stdin, "buffer", sys.stdin):
                 try:
                     message = parse_message(line)
                 except AmplifierReachError as error:
