@@ -24,6 +24,9 @@ Direct operations remain useful with no provider configured.
   task identity lets an independent caller cancel that attempt. Preserve observed
   calls and accounting, and distinguish local cancellation from unconfirmed device
   interruption. Offline decisions do not require a helper merely to cancel.
+  MCP decisions accept an optional task identity for scoped cancellation on the
+  same caller connection; another process cannot cancel a device-free model call.
+  Interrupting one task does not discard another task's admitted work.
 - Manage long-task context using the selected provider's supported compaction,
   preserved-thinking and tool-result requirements. Retain intent, completed effects,
   pending work, current targets and recent observations; context rollover must not

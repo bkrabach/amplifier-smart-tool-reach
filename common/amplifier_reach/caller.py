@@ -13,14 +13,18 @@ class CallerOperations:
         self._lock = threading.Lock()
         self._active = {}
         self._epoch = 0
+        self._scope_epochs = {}
 
     def epoch(self):
         with self._lock:
-            return self._epoch
+            return {"device": self._epoch, **self._scope_epochs}
 
     def interrupt(self, scope="device"):
         with self._lock:
-            self._epoch += 1
+            if scope == "device":
+                self._epoch += 1
+            else:
+                self._scope_epochs[scope] = self._scope_epochs.get(scope, 0) + 1
             selected = [entry for entry in self._active.values() if scope == "device" or scope in entry["scopes"]]
             for entry in selected:
                 entry["cancel"].set()
@@ -50,10 +54,18 @@ class CallerOperations:
         scopes = {"device"}
         if method == "perform":
             arguments.setdefault("task_id", identifier)
-            scopes.add("task:" + arguments["task_id"])
             scopes.add(str(target.get("id", target.get("page_id", target.get("window_id", "")))))
+        task_id = arguments.get("task_id")
+        if task_id:
+            scopes.add("task:" + task_id)
+        if method == "decide":
+            # This identity scopes cancellation in the caller, not a durable
+            # decision session or a requirement for a reachable device.
+            arguments.pop("task_id", None)
         with self._lock:
-            if admitted_epoch is not None and admitted_epoch != self._epoch:
+            current = {"device": self._epoch, **self._scope_epochs}
+            if admitted_epoch is not None and any(
+                    admitted_epoch.get(scope, 0) != current.get(scope, 0) for scope in scopes):
                 return {"status": "not_started", "effect": "none", "error": {
                     "code": "human_requested", "message": "This request preceded an interruption. Submit fresh work after observation."}}
             if method == "perform" and any("task:" + arguments["task_id"] in entry["scopes"] for entry in self._active.values()):

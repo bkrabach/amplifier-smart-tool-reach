@@ -199,3 +199,48 @@ def test_stdio_interrupt_bypasses_busy_model_workers_and_has_no_hidden_queue(mon
         messages.put(None)
         worker.join(3)
     assert not worker.is_alive()
+
+
+@pytest.mark.asyncio
+async def test_scoped_decision_interrupt_leaves_other_task_running(tmp_path):
+    client = AmplifierReach(state_dir=tmp_path)
+    operations = CallerOperations(client)
+    started = set()
+    async def decide(*, request, cancel_event):
+        started.add(request['name'])
+        while not cancel_event.is_set():
+            await asyncio.sleep(0.01)
+        return {'status': 'cancelled', 'name': request['name']}
+    client.decide = decide
+    tasks = [asyncio.create_task(operations.execute('decide', {
+        'request': {'name': name}, 'task_id': name})) for name in ('chat-a', 'chat-b')]
+    try:
+        async with asyncio.timeout(2):
+            while len(started) != 2:
+                await asyncio.sleep(0.01)
+        result = operations.interrupt('task:chat-a')
+        assert result['local_cancellation']['requested'] == 1
+        assert result['device_interruption']['attempted'] is False
+        assert (await asyncio.wait_for(tasks[0], 2))['name'] == 'chat-a'
+        assert not tasks[1].done()
+        operations.interrupt('task:chat-b')
+        assert (await asyncio.wait_for(tasks[1], 2))['name'] == 'chat-b'
+    finally:
+        operations.cancel_local()
+        await asyncio.gather(*tasks)
+
+
+@pytest.mark.asyncio
+async def test_scoped_epoch_fences_only_matching_admitted_tasks(tmp_path):
+    client = AmplifierReach(state_dir=tmp_path)
+    operations = CallerOperations(client)
+    epoch = operations.epoch()
+    operations.interrupt('task:chat-a')
+    async def decide(*, request, cancel_event):
+        assert not cancel_event.is_set()
+        return {'status': 'completed'}
+    client.decide = decide
+    args = {'request': {}, 'task_id': 'chat-a'}
+    assert (await operations.execute('decide', args, admitted_epoch=epoch))['status'] == 'not_started'
+    assert (await operations.execute('decide', {**args, 'task_id': 'chat-b'}, admitted_epoch=epoch))['status'] == 'completed'
+    assert (await operations.execute('decide', args, admitted_epoch=operations.epoch()))['status'] == 'completed'

@@ -156,9 +156,12 @@ The caller adapter also exposes paid `amplifier_reach_perform` and
 configuration. A helper's direct `/mcp` remains model-free and lists only the three
 ordinary tools above. A decision can run without any helper connection.
 
-Supply an application-owned `task_id` to `amplifier_reach_perform`. A separate
-caller can interrupt `task:ID` while the original caller is waiting for its model.
-The same stdio connection accepts Interrupt while model tools are pending. There
+Supply an application-owned `task_id` to MCP `amplifier_reach_perform` or
+`amplifier_reach_decide`, then interrupt `task:ID` on the same caller connection.
+The connection accepts Interrupt while model tools are pending. Perform also
+observes interruption sent by another caller through its helper; device-free
+decisions live only in their original caller process. A scoped interruption leaves
+other tasks running. There
 is no default total task limit. Saturation returns `caller_busy` without queuing
 future input; wait or interrupt before submitting fresh work. Interrupt reports
 local cancellation separately from confirmed device interruption. It cannot undo

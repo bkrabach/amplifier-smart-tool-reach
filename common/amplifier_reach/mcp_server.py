@@ -53,6 +53,7 @@ MODEL_TOOLS = [
     {"name": "amplifier_reach_decide", "description": "Paid caller-side typed predicate, choice or score over supplied evidence. Does not operate a device. Returns model selection, usage and inconclusive outcomes.",
      "inputSchema": {"type": "object", "properties": {
          "request": {"type": "object"}, "config": {"type": "object"}, "limits": {"type": "object"},
+         "task_id": {"type": "string"},
          "purpose": {"type": "string"}, "evidence": {"type": "object"}}, "required": ["request"]}},
 ]
 _controller_lock = threading.Lock()
