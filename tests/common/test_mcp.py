@@ -65,6 +65,35 @@ def value(reply):
     return json.loads(result["content"][0]["text"])
 
 
+@pytest.mark.parametrize("locale_encoding", ["cp1252", "utf-8"])
+def test_stdio_decodes_utf8_wire_bytes_independently_of_locale(monkeypatch, locale_encoding):
+    expected = "café 漢字 ✓"
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "amplifier_reach_call", "arguments": {"method": "fixture.echo", "params": {"text": expected}}
+    }}
+    wire = json.dumps(request, ensure_ascii=False).encode("utf-8") + b"\n"
+    stdin = io.TextIOWrapper(io.BytesIO(wire), encoding=locale_encoding)
+    stdout = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", stdin)
+    monkeypatch.setattr(sys, "stdout", stdout)
+    run(SimpleNamespace(call=lambda method, params, **kwargs: params))
+    response = json.loads(stdout.getvalue())
+    assert not response["result"].get("isError")
+    assert json.loads(response["result"]["content"][0]["text"])["text"] == expected
+
+
+def test_stdio_invalid_utf8_is_reported_and_next_message_is_read(monkeypatch):
+    request = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+    wire = b'\x80invalid\n' + json.dumps(request).encode("utf-8") + b"\n"
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(wire), encoding="cp1252"))
+    stdout = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    run(SimpleNamespace())
+    replies = [json.loads(line) for line in stdout.getvalue().splitlines()]
+    assert replies[0]["error"]["code"] == -32700
+    assert replies[1]["id"] == 2 and len(replies[1]["result"]["tools"]) == 3
+
+
 def test_http_initialize_discover_call_stop_and_restart_session(endpoint):
     engine, link, http, _ = endpoint
     initialized = rpc(http, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}})
