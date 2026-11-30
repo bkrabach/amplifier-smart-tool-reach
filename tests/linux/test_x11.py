@@ -530,3 +530,15 @@ def test_physical_sensor_has_stable_display_marker_and_excludes_own_input(deskto
         )
     )
     assert after["source"] == "xi2_raw_excluding_xtest"
+
+
+def test_foreground_returns_current_owned_window_without_activation(desktop, monkeypatch):
+    backend, _manager, target = desktop
+    window = terminal(backend, target)
+    backend.action(window, "focus", {})
+    expected = wait_for(lambda: backend.foreground(target["display"]))
+    assert expected["available"] and expected["target"]["window_id"] == window["window_id"]
+    assert expected["target"]["display"] == target["display"]
+    monkeypatch.delenv("DISPLAY", raising=False)
+    assert backend.foreground()["available"] is False
+    assert backend.foreground(target["display"])["target"]["window_id"] == window["window_id"]

@@ -70,7 +70,7 @@ executable path on the **caller**:
 }
 ```
 
-For the same-machine default connection, use `"args": ["mcp"]`. Replace the
+For the authenticated local helper, use `"args": ["--local", "mcp"]`. Without `--local`, a saved default may select another device. Replace the
 command with the actual path from the table. JSON Windows paths need escaped
 backslashes, for example `"C:\\Tools\\reach\\amplifier-reach.exe"`. Hosts with another
 configuration format need the equivalent command and argument list. There is no
@@ -151,8 +151,21 @@ returned ID only to recover that same operation after a lost reply. Fixed labels
 or counters reused across sessions retrieve earlier recorded results, even if
 their browser window has since closed. See [recovery semantics](USAGE.md#native-control-and-coexistence).
 
-`perform` and `decide` are library/CLI capabilities; they are not separate MCP
-tools. The dashboard is opened locally by Amplifier Reach, not embedded as an MCP App.
+The caller adapter also exposes paid `amplifier_reach_perform` and
+`amplifier_reach_decide`, using the same library implementation and caller provider
+configuration. A helper's direct `/mcp` remains model-free and lists only the three
+ordinary tools above. A decision can run without any helper connection.
+
+Supply an application-owned `task_id` to `amplifier_reach_perform`. A separate
+caller can interrupt `task:ID` while the original caller is waiting for its model.
+The same stdio connection accepts Interrupt while model tools are pending. There
+is no default total task limit. Saturation returns `caller_busy` without queuing
+future input; wait or interrupt before submitting fresh work. Interrupt reports
+local cancellation separately from confirmed device interruption. It cannot undo
+an effect already delivered, and a lost helper connection leaves that effect
+uncertain. Retain calls, usage and errors from the original attempt.
+
+The dashboard opens through an authenticated handoff; it is not an MCP App.
 
 After the host connects, have **that agent** list Amplifier Reach's tools, call
 `amplifier_reach_call` with `{"method":"system.info"}`, then call `amplifier_reach_methods`.
@@ -241,3 +254,98 @@ host and an observed result. For example, have the agent open an owned test tab,
 enter a unique value, submit it, read the result and close its tab. Where native
 control is selected, exercise a native shortcut too. Keep credentials, device
 addresses and captured user content outside source control.
+
+## Reuse a helper from an application
+
+The host uses public setup functions rather than importing native backends or
+reading private connection files:
+
+```sh
+amplifier-reach installation inspect
+amplifier-reach installation ensure
+amplifier-reach connections
+amplifier-reach --local readiness
+amplifier-reach --local manage --section profiles
+```
+
+`installation inspect` authenticates the selected local installation without
+creating state. `ensure` serializes setup callers, reuses a healthy helper and
+starts the installed helper quietly only if needed. It never replaces a revoked
+identity, kills a borrowed process, updates an app, opens a browser, requests OS
+grants, or enables remote listening implicitly. Add `--remote` explicitly when
+starting a new helper that needs a remote listener. A Mac app must advertise
+quiet-start support; an older installed app returns `needs_update`. A source
+caller keeps its own Python environment. Startup timeout is a bounded readiness
+check, not an automatic restart instruction. Unknown startup leaves its process
+and diagnostic path available for inspection.
+
+`--local` selects only the installation's authenticated local helper; it ignores
+saved remote defaults. `connections` returns names, device IDs and access modes,
+without routes or credentials. `readiness` reports connection, capability and
+profile facts without input or capture. The library accepts `require_native=True`
+and `profile_id=...`; missing or unknown native readiness is not ready. A ready
+connection is not a verified target or proof of input. The read-only
+`desktop.foreground` operation returns an exact current window target or
+`available:false`; it never activates or captures a window. Capture explicitly
+through `desktop.observe`. Linux callers may select an exact `display`; with no
+current display Reach never guesses a private desktop.
+
+Create a separately revocable local integration link when the host needs its own
+credential owner:
+
+```sh
+amplifier-reach installation link --name 'My integration' --access-mode browser-only --output-file /private/new-connection.json
+```
+
+The output file must not exist. Only the private file receives the credential;
+stdout contains link identity and scope. Existing full-computer authority is
+required. The operation preserves pending pairing codes and other links. A lost
+response must be investigated through link inventory before creating another link.
+The library equivalent is `installation.local_client().enroll(...)`; treat its
+returned object as a secret. Consume that file using global
+`--connection-file /private/new-connection.json` before `mcp` or another command,
+or `AmplifierReach.from_connection_file(path, state_dir=caller_state)`. The host
+need not read or construct Reach's private saved-connection format. Keep its caller
+session state separate from the borrowed helper. Browser extension setup refuses to overwrite a
+registration owned by a different helper state directory.
+
+`manage` returns a one-use URL for `workspace`, `profiles`, `access`, `connections`
+or `settings`. Its fragment contains a 60-second ticket, not the durable bearer.
+The dashboard consumes it once and removes it from history, then uses a 30-minute
+session with the originating link's scope. Expiry, helper restart or revocation
+rejects it. Browser-only links cannot open native-access or link-administration
+sections. Do not log or publish these navigation URLs. A loopback URL must open
+on that device; remote dashboard browsing still needs ordinary browser TLS trust.
+
+The MCP caller exposes these same operations through `amplifier_reach_call` as
+`caller.connections`, `caller.readiness` and `caller.handoff`. They are caller
+operations and are not forwarded into the model-free device helper. The library
+uses `AmplifierReach.connections()`, `.readiness()` and `.handoff(section)`.
+`system.info.protocol` names the protocol and supported feature set. Callers reject
+explicit incompatible protocol identities; legacy helpers may omit that field
+and lack the new setup operations. Updating a borrowed helper belongs to its
+installation owner.
+
+## Embed the released caller without Python package resolution
+
+`amplifier_reach.bootstrap` is a public, stdlib-only installer for an exact frozen
+release. A distributor can select this module verbatim with its source revision,
+checksum and MIT license, then call `install(manifest)` from its existing Python
+3.12+ runtime. This does not import Amplifier Agent or install Python dependencies
+into the enclosing application. Native installers can pass `asset=archive_path`
+to assemble the same package offline.
+
+The distributor supplies a manifest with `schema: 1`, a release `version`, full
+`source_revision`, and a `platforms` map. Each platform entry names its immutable
+HTTPS release `url`, published `sha256`, `bytes`, and relative `executable` path;
+a Mac entry also identifies the relative `app` directory. Supported keys are
+`linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `windows-arm64`, `macos-x86_64`
+and `macos-arm64`. Use the actual published archive checksums, not a moving latest
+asset. `inspect(manifest)` reads a prepared installation without downloading.
+
+Installation verifies the archive before safe extraction, preserves executable
+modes and Mac bundle links, and atomically selects a versioned private caller
+cache. It returns executable/app paths. It neither activates a helper nor changes
+an existing app, pairing, OS permission or browser registration. Quiet startup
+and reuse remain `installation.ensure_running` responsibilities. A changed or
+incomplete cache is preserved with a repair error rather than overwritten.

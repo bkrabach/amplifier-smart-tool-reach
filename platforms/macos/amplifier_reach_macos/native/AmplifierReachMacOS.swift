@@ -149,6 +149,26 @@ func targets() -> [[String: Any]] {
         return result
     }
 }
+func foreground() -> [String: Any] {
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
+          let focused = attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute),
+          CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+        return ["available":false,"reason":"The current foreground window is unavailable. Accessibility access and a logged-in session are required."]
+    }
+    let matches = windowList().filter {
+        ($0[kCGWindowOwnerPID as String] as? Int) == Int(app.processIdentifier)
+        && ($0[kCGWindowIsOnscreen as String] as? Bool == true)
+        && sameWindow(focused as! AXUIElement, $0)
+    }
+    guard matches.count == 1, let id = matches[0][kCGWindowNumber as String] as? Int,
+          let target = targets().first(where: { ($0["window_id"] as? Int) == id }),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+          let current = attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute),
+          CFEqual(current,focused) else {
+        return ["available":false,"reason":"The foreground window changed or could not be uniquely bound. Observe again."]
+    }
+    return ["available":true,"target":target,"route":"macos.accessibility.focusedWindow"]
+}
 func sampleHeldInput() {
     locked {
         physicalKeys = Set((0..<128).map { CGKeyCode($0) }.filter {
@@ -699,6 +719,7 @@ func handle(_ request: [String: Any], admitted: UInt64) throws -> Any {
                 "permission_setup":permissionSetup()] as [String:Any]
     case "request_permissions": return try requestPermissions(params["kind"] as? String ?? "all")
     case "targets": return targets()
+    case "foreground": return foreground()
     case "observe": return try observe(target,screenshot:params["screenshot"] as? Bool ?? true)
     case "action": return try action(target,name:request["action"] as? String ?? "",params:params,admitted:admitted)
     case "activity": return activity(target)

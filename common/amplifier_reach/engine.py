@@ -406,6 +406,8 @@ class Engine:
                 "name": "Amplifier Reach",
                 "access_mode": access_mode,
                 "version": __version__,
+                "protocol": {"name": "amplifier-reach", "version": 1,
+                             "features": ["scoped-links", "work-interruption", "browser-profiles", "ui-handoff", "desktop-foreground"]},
                 "device_id": self.store.get("device_id"),
                 "platform": platform.system(),
                 "architecture": platform.machine(),
@@ -526,6 +528,14 @@ class Engine:
             return self.store.revoke(params["link_id"])
         if method == "browser.profiles":
             return self.browsers().extension.profiles()
+        if method == "desktop.foreground":
+            backend = self.native()
+            if not hasattr(backend, "foreground"):
+                return {"available": False, "reason": "This backend does not expose an exact foreground target."}
+            if params.get("display") is not None and platform.system() != "Linux":
+                raise AmplifierReachError("unsupported", "An explicit display is supported only by the X11 backend.")
+            arguments = {"display": params["display"]} if params.get("display") is not None else {}
+            return await self._invoke(backend.foreground, **arguments)
         if method in {"desktop.targets", "desktop.observe", "browser.targets", "browser.observe"}:
             native = method.startswith("desktop")
             backend = self.native() if native else self.browsers()

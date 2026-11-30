@@ -5,27 +5,49 @@ import json
 import os
 import uuid
 from pathlib import Path
+from urllib.parse import urlencode, urlsplit
 
 from amplifier_reach.errors import AmplifierReachError
 from amplifier_reach.state import state_directory
 from amplifier_reach.transport import request
 
+CALLER_METHODS = {
+    "caller.connections": ("List saved device names and identities without credentials", {}),
+    "caller.readiness": ("Inspect the selected helper without input or permission prompts", {"require_native": "boolean", "profile_id": "optional connected profile identity"}),
+    "caller.handoff": ("Open authenticated device configuration through a one-use URL", {"section": "workspace, profiles, access, connections or settings"}),
+}
+
 
 class AmplifierReach:
-    def __init__(self, url=None, *, token=None, fingerprint=None, state_dir=None, device=None):
+    caller_side = True
+    def __init__(self, url=None, *, token=None, fingerprint=None, state_dir=None, device=None, device_id=None):
         device = device if device is not None else os.getenv("AMPLIFIER_REACH_DEVICE", os.getenv("REACH_DEVICE", "default"))
         self.state_dir = Path(state_dir or state_directory())
         config_path = self.state_dir / "connections.json"
-        config = json.loads(config_path.read_text()).get(device, {}) if config_path.exists() else {}
+        config = json.loads(config_path.read_text()).get(device, {}) if not url and config_path.exists() else {}
         local = self.state_dir / "local-connection.json"
         if not config and not url and device == "default" and local.exists():
             config = json.loads(local.read_text())
         self.url = url or config.get("url", "http://127.0.0.1:7331")
         self.token = token or config.get("token")
         self.fingerprint = fingerprint or config.get("fingerprint")
-        self.device_id = config.get("device_id")
+        self.device_id = device_id or config.get("device_id")
         self.access_mode = config.get("access_mode", "full-computer")
         self.timeout = 180
+
+    @classmethod
+    def from_connection_file(cls, path, *, state_dir=None):
+        """Read the public enrollment result without adopting its helper state."""
+        try:
+            value = json.loads(Path(path).expanduser().read_text())
+            if not isinstance(value, dict) or any(not isinstance(value.get(key), str) or not value[key] for key in ("url", "token", "device_id")):
+                raise ValueError("Incomplete connection")
+            client = cls(value["url"], token=value["token"], device_id=value["device_id"],
+                         fingerprint=value.get("fingerprint"), state_dir=state_dir)
+            client.access_mode = value.get("access_mode", "full-computer")
+            return client
+        except (OSError, ValueError, TypeError):
+            raise AmplifierReachError("invalid_connection", "Select the private connection file returned by installation link; preserve an unreadable file for repair.") from None
 
     @classmethod
     def pair(
@@ -62,7 +84,11 @@ class AmplifierReach:
         temporary.replace(path)
         return cls(state_dir=root, device=device)
 
-    def call(self, method, params=None, *, request_id=None):
+    def call(self, method, params=None, *, request_id=None, timeout=None):
+        if method in CALLER_METHODS:
+            function = {"caller.connections": self.connections, "caller.readiness": self.readiness,
+                        "caller.handoff": self.handoff}[method]
+            return function(**(params or {}))
         if not self.token:
             raise AmplifierReachError(
                 "not_linked", "Start amplifier-reach serve on the target, then use its pairing code with amplifier-reach pair."
@@ -73,7 +99,7 @@ class AmplifierReach:
             {"method": method, "params": params or {}, "request_id": request_id or uuid.uuid4().hex},
             token=self.token,
             fingerprint=self.fingerprint,
-            timeout=self.timeout,
+            timeout=self.timeout if timeout is None else timeout,
         )
         if (
             self.device_id
@@ -86,8 +112,75 @@ class AmplifierReach:
             )
         return result
 
-    async def acall(self, method, params=None, *, request_id=None):
-        return await asyncio.to_thread(self.call, method, params, request_id=request_id)
+    def connections(self):
+        """Inventory saved destinations without returning URLs or bearer material."""
+        path = self.state_dir / "connections.json"
+        try:
+            values = json.loads(path.read_text()) if path.exists() else {}
+            local = self.state_dir / "local-connection.json"
+            if "default" not in values and local.exists():
+                values["default"] = {**json.loads(local.read_text()), "name": "This device"}
+            return [{"id": name, "name": value.get("name", name), "device_id": value.get("device_id"),
+                     "access_mode": value.get("access_mode", "full-computer")}
+                    for name, value in values.items()]
+        except (OSError, ValueError, TypeError, AttributeError):
+            raise AmplifierReachError("invalid_connections", "The saved connection inventory could not be read. Preserve it and repair its configuration.") from None
+
+    def readiness(self, *, require_native=False, profile_id=None):
+        """Report connection/setup facts, never claim an unobserved input result."""
+        info = self.call("system.info")
+        protocol = info.get("protocol", {})
+        if protocol and (protocol.get("name") != "amplifier-reach" or protocol.get("version") != 1):
+            raise AmplifierReachError("incompatible_helper", "Update this caller or select a compatible Amplifier Reach helper.")
+        capabilities = self.call("system.capabilities")
+        profiles = self.call("browser.profiles")
+        issues = []
+        native = capabilities.get("native", {})
+        if require_native:
+            missing = native.get("permission_setup", {}).get("missing", [])
+            if info.get("access_mode") != "full-computer":
+                issues.append({"code": "access_denied", "message": "This connection is browser-only."})
+            else:
+                known_ready = native.get("ready") is True
+                if native.get("platform") == "macos":
+                    known_ready = native.get("native") is True and "missing" in native.get("permission_setup", {}) and not missing
+                elif native.get("platform") == "linux":
+                    known_ready = native.get("native_input") is True and native.get("capture") is True
+                    if known_ready:
+                        known_ready = any(row.get("kind") == "desktop" and row.get("discovery", {}).get("status") == "complete"
+                                          for row in self.call("desktop.targets"))
+                if missing or native.get("available") is False or native.get("native_input") is False or native.get("capture") is False:
+                    issues.append({"code": "native_setup_required", "message": "Finish native access setup on the selected device.", "missing": missing})
+                elif not known_ready:
+                    issues.append({"code": "native_readiness_unknown", "message": "The helper has not established native session readiness. Select and observe an exact target before input."})
+        if profile_id is not None and not any(p.get("profile_id") == profile_id and p.get("connected") for p in profiles):
+            issues.append({"code": "profile_disconnected", "message": "Connect the selected profile in Amplifier Reach."})
+        return {"status": "needs_setup" if issues else "connected", "ready": not issues,
+                "device": info, "capabilities": capabilities, "profiles": profiles, "issues": issues,
+                "target_verified": False}
+
+    def handoff(self, section="workspace"):
+        # Authenticate identity before handing a navigation URL to another surface.
+        self.call("system.info")
+        result = request(self.url, "/handoff", {"section": section}, token=self.token,
+                         fingerprint=self.fingerprint, timeout=10)
+        return {"url": self.url.rstrip("/") + "/#" + urlencode({"handoff": result.pop("handoff")}),
+                "local_only": urlsplit(self.url).hostname in {"localhost", "127.0.0.1", "::1"}, **result}
+
+    def enroll(self, name, *, access_mode="browser-only"):
+        """Create a separately revocable integration credential; never persist it implicitly.
+
+        Treat the returned object as a secret and store it with the caller's own
+        credential owner. Requires existing full-computer access. Do not retry a
+        lost response blindly: inspect links before issuing another credential.
+        """
+        self.call("system.info")
+        result = request(self.url, "/links", {"name": name, "access_mode": access_mode},
+                         token=self.token, fingerprint=self.fingerprint, timeout=10)
+        return {**result, "url": self.url, "fingerprint": self.fingerprint}
+
+    async def acall(self, method, params=None, *, request_id=None, timeout=None):
+        return await asyncio.to_thread(self.call, method, params, request_id=request_id, timeout=timeout)
 
     def interrupt(self, scope="device"):
         return self.call("control.stop", {"scope": scope})

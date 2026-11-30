@@ -193,6 +193,26 @@ class LinuxBackend:
                     omitted(error, window)
         return result
 
+    def foreground(self, display=None):
+        display = display or os.getenv("DISPLAY")
+        if not display:
+            return {"available": False, "reason": "No current X11 display. Select an explicit private display or use browser control."}
+        targets = self.targets()
+        desktop = next((row for row in targets if row.get("display") == display and row.get("kind") == "desktop"), None)
+        if desktop is None:
+            return {"available": False, "reason": "That X11 display is not in the current desktop inventory."}
+        try:
+            window = self._run(desktop, ["xdotool", "getactivewindow"])
+            target = next((row for row in targets if row.get("display") == display and str(row.get("window_id")) == window), None)
+            if target is None:
+                return {"available": False, "reason": "The active X11 window could not be bound to a current target."}
+            self._check(target)
+            if self._run(desktop, ["xdotool", "getactivewindow"]) != window:
+                return {"available": False, "reason": "Foreground changed during observation. Observe again."}
+            return {"available": True, "target": target, "route": "x11.getactivewindow"}
+        except (RuntimeError, OSError) as error:
+            return {"available": False, "reason": str(error)}
+
     def _check(self, target):
         if target.get("private") and target.get("session_id"):
             metadata = DesktopManager(self.state_dir)._path(target["name"]) / "desktop.json"

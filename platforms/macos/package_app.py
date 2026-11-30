@@ -171,6 +171,7 @@ def package(args):
     native = contents / "MacOS"
     native.mkdir(parents=True)
     resources.mkdir()
+    (resources / "integration.json").write_text(json.dumps({"schema_version": 1, "quiet_start": True}))
     shutil.copytree(args.runner, resources / "runner", symlinks=True)
     shutil.copytree(args.helper, contents / "Helpers/Amplifier Reach Control.app", symlinks=True)
     (contents / "Info.plist").write_bytes(
@@ -289,7 +290,7 @@ if __name__ == "__main__":
     parser.add_argument("--helper", type=Path, required=True)
     parser.add_argument("--launcher", type=Path, help="CI-native launcher with adjacent .source-sha256 file")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--version", default="0.2.0")
+    parser.add_argument("--version", default="0.3.0")
     parser.add_argument("--arch", choices=["arm64", "x86_64", "universal"], default="arm64")
     parser.add_argument("--source-revision", required=True)
     parser.add_argument("--identity")

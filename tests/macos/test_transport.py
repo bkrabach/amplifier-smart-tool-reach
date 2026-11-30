@@ -145,3 +145,13 @@ def test_physical_sensor_reads_without_requesting_access_or_target(backend, monk
     result = backend.physical_activity({"id": "ignored-page"})
     assert calls == [("activity", {"target": {}})]
     assert result["available"] and result["activity_marker"] == 123.0 and result["idle_seconds"] == 4.5
+
+
+def test_foreground_is_only_a_read_only_native_request(backend, monkeypatch):
+    calls = []
+    def request(method, **arguments):
+        calls.append((method, arguments))
+        return {"available": False, "reason": "No foreground in the synthetic session"}
+    monkeypatch.setattr(backend, "_request", request)
+    assert backend.foreground()["available"] is False
+    assert calls == [("foreground", {})]

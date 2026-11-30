@@ -410,6 +410,19 @@ class WindowsBackend:
         self.u.EnumWindows(visit, 0)
         return result
 
+    def foreground(self):
+        hwnd = self.u.GetForegroundWindow()
+        if not hwnd or not self.u.IsWindow(hwnd):
+            return {"available": False, "reason": "No accessible foreground window in this Windows session."}
+        try:
+            target = self._window(hwnd)
+            if self.u.GetForegroundWindow() != hwnd:
+                return {"available": False, "reason": "Foreground changed during observation. Observe again."}
+            self._resolve(target)
+            return {"available": True, "target": target, "route": "win32.GetForegroundWindow"}
+        except WindowsBackendError as error:
+            return {"available": False, "reason": str(error)}
+
     def _geometry(self, hwnd):
         rect = W.RECT()
         if not self.u.GetWindowRect(hwnd, C.byref(rect)):

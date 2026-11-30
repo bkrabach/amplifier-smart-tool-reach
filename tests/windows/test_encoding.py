@@ -218,3 +218,16 @@ class PointerProtocolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_foreground_uses_exact_current_hwnd_and_rejects_change():
+    instance = object.__new__(backend.WindowsBackend)
+    current = iter([42, 42, 42, 99])
+    instance.u = SimpleNamespace(GetForegroundWindow=lambda: next(current), IsWindow=lambda hwnd: hwnd == 42)
+    instance._window = lambda hwnd: {"hwnd": hwnd, "id": "exact-window"}
+    checked = []
+    instance._resolve = lambda target: checked.append(target)
+    result = instance.foreground()
+    assert result["available"] and result["target"]["hwnd"] == 42
+    assert instance.foreground()["available"] is False
+    assert len(checked) == 1

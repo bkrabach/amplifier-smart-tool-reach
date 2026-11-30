@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 
 from amplifier_reach import __version__
 from amplifier_reach.catalog import CAPABILITIES, manifest, methods, skill
@@ -41,12 +42,26 @@ def main(argv=None):
     ))
     parser.add_argument("-V", "--version", action="version", version=__version__)
     parser.add_argument("--state-dir")
-    parser.add_argument("--device", default=os.getenv("AMPLIFIER_REACH_DEVICE", os.getenv("REACH_DEVICE", "default")))
+    destination = parser.add_mutually_exclusive_group()
+    destination.add_argument("--device", default=os.getenv("AMPLIFIER_REACH_DEVICE", os.getenv("REACH_DEVICE", "default")))
+    destination.add_argument("--connection-file", type=Path, help="Use a private public enrollment file, without reading saved connection state")
+    destination.add_argument("--local", action="store_true", help="Use only this installation's authenticated local helper, ignoring saved remote destinations")
     sub = parser.add_subparsers(dest="command", required=True)
     def command_parser(name, **kwargs):
         return _help(sub.add_parser(name, add_help=False, **kwargs), name)
-    for name in ["manifest", "methods", "open"]:
+    for name in ["manifest", "methods", "open", "connections", "readiness"]:
         command_parser(name, help=CAPABILITIES[name].split(".")[0])
+    manage = command_parser("manage")
+    manage.add_argument("--section", default="workspace", choices=["workspace", "profiles", "access", "connections", "settings"])
+    installation = command_parser("installation")
+    installation.add_argument("action", choices=["inspect", "ensure", "link"])
+    installation.add_argument("--executable")
+    installation.add_argument("--remote", action="store_true")
+    installation.add_argument("--timeout", type=float, default=30)
+    installation.add_argument("--port", type=int, default=7331)
+    installation.add_argument("--name", default="Integration")
+    installation.add_argument("--access-mode", choices=["browser-only", "full-computer"], default="browser-only")
+    installation.add_argument("--output-file", type=Path)
     mcp = command_parser("mcp")
     mcp.add_argument("--http", action="store_true")
     mcp.add_argument("--host", default="127.0.0.1")
@@ -115,14 +130,37 @@ def main(argv=None):
                 access_mode=args.access_mode,
             )
             result = client.call("system.info")
+        elif args.command == "installation":
+            from amplifier_reach.installation import ensure_running, inspect_installation, local_client
+
+            if args.action == "inspect":
+                result = inspect_installation(args.state_dir, executable=args.executable)
+            elif args.action == "ensure":
+                result = ensure_running(args.state_dir, executable=args.executable, remote=args.remote,
+                                        timeout=args.timeout, port=args.port)
+            else:
+                if not args.output_file:
+                    raise AmplifierReachError("invalid_options", "Use --output-file for the private integration credential.")
+                # Refuse replacement before creating a new separately revocable link.
+                descriptor = os.open(args.output_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    with os.fdopen(descriptor, "w") as output:
+                        connection = local_client(args.state_dir).enroll(args.name, access_mode=args.access_mode)
+                        json.dump(connection, output)
+                except BaseException:
+                    args.output_file.unlink(missing_ok=True)
+                    raise
+                result = {"status": "linked", **{key: connection[key] for key in ("device_id", "link_id", "access_mode")}}
         elif args.command == "setup":
             from amplifier_reach.setup import setup
 
             result = setup(args.component, state_dir=args.state_dir)
         elif args.command == "mcp":
+            from amplifier_reach.installation import local_client
             from amplifier_reach.mcp_server import run, serve_http
-
-            client = AmplifierReach(state_dir=args.state_dir, device=args.device)
+            client = (local_client(args.state_dir) if args.local else
+                      AmplifierReach.from_connection_file(args.connection_file, state_dir=args.state_dir) if args.connection_file else
+                      AmplifierReach(state_dir=args.state_dir, device=args.device))
             if args.http:
                 if not args.token_file:
                     raise AmplifierReachError(
@@ -136,9 +174,18 @@ def main(argv=None):
                 run(client)
             return 0
         else:
-            client = AmplifierReach(state_dir=args.state_dir, device=args.device)
+            from amplifier_reach.installation import local_client
+            client = (local_client(args.state_dir) if args.local else
+                      AmplifierReach.from_connection_file(args.connection_file, state_dir=args.state_dir) if args.connection_file else
+                      AmplifierReach(state_dir=args.state_dir, device=args.device))
             if args.command == "call":
                 result = client.call(args.method, json.loads(args.params), request_id=args.request_id)
+            elif args.command == "connections":
+                result = client.connections()
+            elif args.command == "readiness":
+                result = client.readiness()
+            elif args.command == "manage":
+                result = client.handoff(args.section)
             elif args.command in {"interrupt", "stop"}:
                 result = client.stop(args.scope)
             elif args.command == "resume":
@@ -157,6 +204,8 @@ def main(argv=None):
         # JSON escapes preserve Unicode titles through redirected Windows code pages.
         print(json.dumps(result, default=str))
         failure = incomplete_result(result)
+        if args.command in {"installation", "readiness"} and isinstance(result, dict) and result.get("ready") is False:
+            failure = result.get("error") or {"code": "needs_setup", "message": "The requested setup is not ready; inspect its issues before continuing."}
         if args.command in {"perform", "decide"} and result.get("status") not in {"completed", "answered"}:
             failure = failure or result.get("error") or {
                 "code": result.get("status", "incomplete"),

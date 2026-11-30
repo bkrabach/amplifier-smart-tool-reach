@@ -14,6 +14,8 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from amplifier_reach.errors import AmplifierReachError
+
 HOST_NAME = "com.amplifier.reach.browser"
 ASSETS = Path(__file__).with_name("extension")
 ASSET_FILES = ("manifest.json", "background.js", "page.js", "options.html", "options.js")
@@ -122,6 +124,15 @@ def manifest_paths(user_data_dir=None):
 def configure(state_dir, endpoint, executable, *, register=True, user_data_dir=None):
     """Stage supported per-user registration; loading each profile remains browser UI."""
     state_dir = Path(state_dir).expanduser().resolve()
+    pointer = registration_pointer()
+    if register and pointer.exists():
+        try:
+            existing = json.loads(pointer.read_text())
+            selected = Path(existing["state_dir"]).expanduser().resolve()
+        except (OSError, ValueError, TypeError, KeyError):
+            raise AmplifierReachError("registration_unavailable", "The existing browser registration could not be verified. Preserve it and repair its owning installation.") from None
+        if selected != state_dir:
+            raise AmplifierReachError("registration_in_use", "A different Amplifier Reach installation owns browser integration. Reuse that helper; its registration was preserved.")
     folder = state_dir / "browser-extension"
     assets = folder / "extension"
     folder.mkdir(parents=True, exist_ok=True)

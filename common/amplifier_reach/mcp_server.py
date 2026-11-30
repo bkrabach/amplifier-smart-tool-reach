@@ -1,8 +1,11 @@
 """MCP stdio and authenticated Streamable HTTP over the same ordinary operations."""
 
+import asyncio
 import json
 import secrets
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -41,6 +44,28 @@ TOOLS = [
 
 ]
 
+MODEL_TOOLS = [
+    {"name": "amplifier_reach_perform", "description": "Paid caller-side Amplifier Agent task on one selected target. Preserves observations, partial effects, usage and model selection. No default total task limit; Interrupt remains independently reachable.",
+     "inputSchema": {"type": "object", "properties": {
+         "instruction": {"type": "string"}, "target": {"type": "object"}, "context": {},
+         "config": {"type": "object"}, "limits": {"type": "object"}, "task_id": {"type": "string"},
+         "role": {"type": "string"}, "visual": {"type": "boolean"}}, "required": ["instruction", "target"]}},
+    {"name": "amplifier_reach_decide", "description": "Paid caller-side typed predicate, choice or score over supplied evidence. Does not operate a device. Returns model selection, usage and inconclusive outcomes.",
+     "inputSchema": {"type": "object", "properties": {
+         "request": {"type": "object"}, "config": {"type": "object"}, "limits": {"type": "object"},
+         "purpose": {"type": "string"}, "evidence": {"type": "object"}}, "required": ["request"]}},
+]
+_controller_lock = threading.Lock()
+
+
+def caller_operations(client):
+    from amplifier_reach.caller import CallerOperations
+
+    with _controller_lock:
+        if not hasattr(client, "_mcp_operations"):
+            client._mcp_operations = CallerOperations(client)
+        return client._mcp_operations
+
 
 def content(value):
     images = []
@@ -72,7 +97,7 @@ def rpc_error(code, message, request_id=None, **data):
     return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
-def dispatch(client, message, *, supported_versions=PROTOCOL_VERSIONS):
+def dispatch(client, message, *, supported_versions=PROTOCOL_VERSIONS, admitted_epoch=None):
     """Handle one RPC message. Notifications never dispatch device operations."""
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return rpc_error(-32600, "Expected one JSON-RPC 2.0 object.")
@@ -89,6 +114,7 @@ def dispatch(client, message, *, supported_versions=PROTOCOL_VERSIONS):
         if method.startswith("notifications/"):
             return None
         return rpc_error(-32600, "This method requires a request id.")
+    available = TOOLS + MODEL_TOOLS if getattr(client, "caller_side", False) else TOOLS
     if method == "initialize":
         requested = params.get("protocolVersion")
         if not isinstance(requested, str):
@@ -101,7 +127,7 @@ def dispatch(client, message, *, supported_versions=PROTOCOL_VERSIONS):
     elif method == "tools/list":
         if params.get("cursor"):
             return rpc_error(-32602, "Amplifier Reach tools fit in one page; no cursor is available.", request_id)
-        result = {"tools": TOOLS}
+        result = {"tools": available}
     elif method == "ping":
         result = {}
     elif method == "tools/call":
@@ -113,7 +139,7 @@ def dispatch(client, message, *, supported_versions=PROTOCOL_VERSIONS):
                    "reach_stop": "amplifier_reach_interrupt", "amplifier_reach_stop": "amplifier_reach_interrupt"}
         legacy_resume = name in {"reach_resume", "amplifier_reach_resume"}
         name = "amplifier_reach_interrupt" if legacy_resume else aliases.get(name, name) if isinstance(name, str) else name
-        tool = next((tool for tool in TOOLS if tool["name"] == name), None)
+        tool = next((tool for tool in available if tool["name"] == name), None)
         if tool is None:
             return rpc_error(-32602, "Unknown Amplifier Reach tool.", request_id)
         arguments = params.get("arguments", {})
@@ -125,20 +151,32 @@ def dispatch(client, message, *, supported_versions=PROTOCOL_VERSIONS):
         ):
             return rpc_error(-32602, "Tool arguments do not match its input schema.", request_id)
         for key, value in arguments.items():
-            expected = schema["properties"][key]["type"]
+            expected = schema["properties"][key].get("type")
             if (expected == "object" and not isinstance(value, dict)) or (
                 expected == "string" and (not isinstance(value, str) or not value)
-            ):
+            ) or (expected == "boolean" and type(value) is not bool):
                 return rpc_error(-32602, f"Invalid {key} argument.", request_id)
         try:
             if name == "amplifier_reach_methods":
                 value = {"methods": methods(), "capabilities": client.call("system.capabilities")}
+                if getattr(client, "caller_side", False):
+                    from amplifier_reach.client import CALLER_METHODS
+
+                    value["methods"].update({key: {"description": row[0], "params": row[1]}
+                                             for key, row in CALLER_METHODS.items()})
             elif name == "amplifier_reach_call":
-                value = client.call(
-                    arguments["method"], arguments.get("params"), request_id=arguments.get("request_id")
-                )
+                if arguments["method"] == "control.stop" and getattr(client, "caller_side", False):
+                    value = caller_operations(client).interrupt((arguments.get("params") or {}).get("scope", "device"))
+                else:
+                    value = client.call(
+                        arguments["method"], arguments.get("params"), request_id=arguments.get("request_id")
+                    )
             elif name == "amplifier_reach_interrupt" and not legacy_resume:
-                value = client.call("control.stop", {"scope": arguments.get("scope", "device")})
+                scope = arguments.get("scope", "device")
+                value = (caller_operations(client).interrupt(scope) if getattr(client, "caller_side", False)
+                         else client.call("control.stop", {"scope": scope}))
+            elif name in {"amplifier_reach_perform", "amplifier_reach_decide"}:
+                value = asyncio.run(caller_operations(client).execute(name.removeprefix("amplifier_reach_"), arguments, admitted_epoch=admitted_epoch))
             else:
                 scope = arguments.get("scope", "device")
                 state = client.call("control.status", {"scope": scope})
@@ -166,13 +204,53 @@ def parse_message(raw):
 
 
 def run(client):
-    for line in sys.stdin:
-        try:
-            reply = dispatch(client, parse_message(line), supported_versions=STDIO_VERSIONS)
-        except AmplifierReachError as error:
-            reply = rpc_error(-32700, str(error))
+    # There is no input queue behind model waits. Interrupt has a separate lane;
+    # saturation is an explicit unstarted receipt, never delayed future input.
+    output_lock = threading.Lock()
+    capacity = threading.BoundedSemaphore(8)
+    controller = caller_operations(client) if getattr(client, "caller_side", False) else None
+
+    def write(reply):
         if reply is not None:
-            print(json.dumps(reply), flush=True)
+            with output_lock:
+                print(json.dumps(reply), flush=True)
+
+    def respond(message, epoch=None):
+        write(dispatch(client, message, supported_versions=STDIO_VERSIONS, admitted_epoch=epoch))
+
+    def work(message, epoch):
+        try:
+            respond(message, epoch)
+        finally:
+            capacity.release()
+
+    with ThreadPoolExecutor(max_workers=8, thread_name_prefix="reach-mcp") as workers:
+        try:
+            for line in sys.stdin:
+                try:
+                    message = parse_message(line)
+                except AmplifierReachError as error:
+                    write(rpc_error(-32700, str(error)))
+                    continue
+                params = message.get("params", {}) if isinstance(message, dict) else {}
+                arguments = params.get("arguments", {}) if isinstance(params, dict) else {}
+                call = isinstance(message, dict) and message.get("method") == "tools/call"
+                interrupt = isinstance(params, dict) and (
+                    params.get("name") in {"amplifier_reach_interrupt", "amplifier_reach_stop", "reach_stop"}
+                    or (params.get("name") in {"amplifier_reach_call", "reach_call"}
+                        and isinstance(arguments, dict) and arguments.get("method") == "control.stop"))
+                if call and not interrupt:
+                    if capacity.acquire(blocking=False):
+                        workers.submit(work, message, controller.epoch() if controller else None)
+                    else:
+                        write({"jsonrpc": "2.0", "id": message.get("id"), "result": {
+                            "isError": True, "content": content({"status": "not_started", "effect": "none",
+                            "error": {"code": "caller_busy", "message": "This caller is busy. Wait for an active operation or interrupt it before submitting fresh work."}})}})
+                else:
+                    respond(message)
+        finally:
+            if controller:
+                controller.cancel_local()
 
 
 def handle_http(handler, client, authenticate):

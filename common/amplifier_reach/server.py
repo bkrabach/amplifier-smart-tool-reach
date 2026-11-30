@@ -130,6 +130,7 @@ def json_reply(handler, status, body, content_type="application/json", *, header
     handler.send_header("Content-Length", str(len(data)))
     handler.send_header("Connection", "close")
     handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Referrer-Policy", "no-referrer")
     handler.send_header("X-Content-Type-Options", "nosniff")
     for name, value in (headers or {}).items():
         handler.send_header(name, value)
@@ -141,7 +142,14 @@ def json_reply(handler, status, body, content_type="application/json", *, header
 
 
 def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
+    from amplifier_reach.handoff import Handoffs
     from amplifier_reach.mcp_server import handle_http
+
+    if not hasattr(engine, "handoffs"):
+        engine.handoffs = Handoffs(engine.store)
+
+    def authenticate(token):
+        return engine.store.authenticate(token) or engine.handoffs.authenticate(token)
 
     class Handler(BaseHTTPRequestHandler):
         def handle(self):
@@ -165,8 +173,8 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
 
         def mcp(self):
             header = self.headers.get("Authorization", "")
-            link_id = engine.store.authenticate(header[7:]) if header.startswith("Bearer ") else None
-            handle_http(self, engine.for_link(link_id), engine.store.authenticate)
+            link_id = authenticate(header[7:]) if header.startswith("Bearer ") else None
+            handle_http(self, engine.for_link(link_id), authenticate)
 
         def do_GET(self):
             if not self.boundary():
@@ -205,6 +213,8 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
                     result = engine.store.pair(
                         body["code"], body.get("name", "Amplifier Reach caller"), mode=body.get("access_mode")
                     )
+                elif self.path == "/handoff/claim":
+                    result = engine.handoffs.claim(body.get("handoff"))
                 elif self.path == "/browser-extension/exchange":
                     if tls or self.client_address[0] not in {"127.0.0.1", "::1"}:
                         raise AmplifierReachError(
@@ -220,12 +230,18 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
                 else:
                     header = self.headers.get("Authorization", "")
                     token = header.removeprefix("Bearer ") if header.startswith("Bearer ") else ""
-                    link_id = engine.store.authenticate(token) if token else None
+                    link_id = authenticate(token) if token else None
                     if not link_id:
                         raise AmplifierReachError(
                             "unauthorized", "This link is missing or revoked. Pair with the target again."
                         )
-                    if self.path == "/pairing":
+                    if self.path == "/handoff":
+                        result = engine.handoffs.create(link_id, body.get("section", "workspace"))
+                    elif self.path == "/links":
+                        if engine.store.link_mode(link_id) != "full-computer":
+                            raise AmplifierReachError("access_denied", "Creating an integration link requires full-computer access.")
+                        result = engine.store.create_link(body.get("name", "Integration"), mode=body.get("access_mode", "browser-only"))
+                    elif self.path == "/pairing":
                         mode = body.get("access_mode", engine.store.link_mode(link_id))
                         if engine.store.link_mode(link_id) == "browser-only" and mode != "browser-only":
                             raise AmplifierReachError(
