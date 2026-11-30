@@ -244,3 +244,26 @@ async def test_scoped_epoch_fences_only_matching_admitted_tasks(tmp_path):
     assert (await operations.execute('decide', args, admitted_epoch=epoch))['status'] == 'not_started'
     assert (await operations.execute('decide', {**args, 'task_id': 'chat-b'}, admitted_epoch=epoch))['status'] == 'completed'
     assert (await operations.execute('decide', args, admitted_epoch=operations.epoch()))['status'] == 'completed'
+
+
+@pytest.mark.asyncio
+async def test_decision_interrupt_also_fences_related_work_on_connected_helper(tmp_path):
+    with endpoint(tmp_path) as (_, _link, client):
+        operations = CallerOperations(client)
+        started = asyncio.Event()
+        async def decide(*, request, cancel_event):
+            started.set()
+            while not cancel_event.is_set():
+                await asyncio.sleep(0.01)
+            return {'status': 'cancelled'}
+        client.decide = decide
+        before = client.call('control.status', {'scope': 'task:related'})
+        task = asyncio.create_task(operations.execute('decide', {'request': {}, 'task_id': 'related'}))
+        await asyncio.wait_for(started.wait(), 2)
+        result = operations.interrupt('task:related')
+        assert result['local_cancellation']['requested'] == 1
+        assert result['device_interruption'] == {'attempted': True, 'confirmed': True}
+        after = client.call('control.status', {'scope': 'task:related'})
+        assert after['generation'] > before['generation']
+        assert after['stopped'] is False
+        assert (await asyncio.wait_for(task, 2))['status'] == 'cancelled'

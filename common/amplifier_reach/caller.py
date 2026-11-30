@@ -29,7 +29,7 @@ class CallerOperations:
             for entry in selected:
                 entry["cancel"].set()
         local = {"requested": len(selected), "reason": "human_requested"}
-        if selected and all(entry["method"] == "decide" for entry in selected):
+        if selected and all(entry["method"] == "decide" for entry in selected) and not getattr(self.client, "token", None):
             return {"status": "completed", "reason": "human_requested", "local_cancellation": local,
                     "device_interruption": {"attempted": False, "reason": "Decisions do not operate a device."}}
         try:
