@@ -342,30 +342,42 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
                 pytest.skip("Requires amplifier-reach setup browser")
             raise
         page = opened["target"]
-        await browser.action(page, "eval", {"expression": "() => {const input=document.createElement('input');input.id='key-proof';document.body.append(input);input.focus();}"})
+        await browser.action(page, "eval", {"expression": "() => {const input=document.createElement('input');input.id='key-proof';document.body.append(input);}"})
         native = await asyncio.to_thread(
             wait_for,
             lambda: next(
                 (
                     t
                     for t in backend.targets()
-                    if t.get("kind") == "window" and "Amplifier Reach native zoom proof" in t.get("title", "")
+                    if t.get("kind") == "window" and t.get("display") == root["display"]
+                    and "Amplifier Reach native zoom proof" in t.get("title", "")
                 ),
                 None,
             ),
         )
-        await asyncio.to_thread(backend.action, native, "type", {"text": "abc"})
-        for keys, expected in [("BackSpace", "ab"), ("Backspace", "a"), ("Space", "a ")]:
-            await asyncio.to_thread(backend.action, native, "keys", {"keys": keys})
-            # A dispatch does not establish renderer consumption. Read only
-            # until the observed input value changes; never repeat a key here.
+        # Establish both the native window and its input before sending text.
+        # DOM focus while a new browser is still acquiring OS focus is not a
+        # guarantee that its content (rather than browser chrome) owns typing.
+        await asyncio.to_thread(backend.action, native, "focus", {})
+        await browser.action(page, "click", {"selector": "#key-proof"})
+
+        async def readback(expected, action):
             until = time.monotonic() + 3
             while True:
-                result = await browser.action(page, "eval", {"expression": "document.getElementById('key-proof').value"})
-                if result["result"] == expected:
+                result = await browser.action(page, "eval", {"expression": "({value:document.getElementById('key-proof').value,active:document.activeElement.id,focused:document.hasFocus()})"})
+                observed = result["result"]
+                if observed == {"value": expected, "active": "key-proof", "focused": True}:
                     break
-                assert time.monotonic() < until, result
+                assert time.monotonic() < until, {"action": action, "expected": expected, "observed": observed}
                 await asyncio.sleep(0.03)
+
+        await readback("", "focus input")
+        await asyncio.to_thread(backend.action, native, "type", {"text": "abc"})
+        await readback("abc", "native type")
+        for keys, expected in [("BackSpace", "ab"), ("Backspace", "a"), ("Space", "a ")]:
+            await asyncio.to_thread(backend.action, native, "keys", {"keys": keys})
+            # Read renderer consumption; never repeat a dispatched key.
+            await readback(expected, keys)
         await asyncio.to_thread(backend.action, native, "keys", {"keys": ["ctrl+0"] + ["ctrl+plus"] * 5})
         await asyncio.sleep(0.2)
         observed = await browser.action(

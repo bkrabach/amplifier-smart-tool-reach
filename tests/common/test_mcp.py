@@ -9,6 +9,7 @@ import threading
 import time
 from collections import deque
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -138,7 +139,13 @@ def test_http_negotiation_methods_and_error_shapes(endpoint):
 
 
 def test_caller_method_discovery_preserves_catalog_shape_and_calls_advertised_readiness(endpoint, tmp_path):
-    _, link, http, url = endpoint
+    engine, link, http, url = endpoint
+    # Catalog/transport qualification is portable; it must not compile or ask
+    # for access to the test machine's native helper. Packaged platform smoke
+    # separately exercises discovery with the actual native backend.
+    engine.backend = SimpleNamespace(
+        capabilities=lambda: {"available": False, "reason": "catalog fixture"}, release_inputs=lambda: None
+    )
     helper = value(rpc(http, "tools/call", {"name": "amplifier_reach_methods", "arguments": {}}))
     client = AmplifierReach(url, token=link["token"], device_id=link["device_id"], state_dir=tmp_path / "caller")
     message = {"jsonrpc": "2.0", "id": "discover", "method": "tools/call",
