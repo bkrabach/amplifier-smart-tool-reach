@@ -160,6 +160,29 @@ def main():
                 "amplifier_reach_interrupt",
             }
             assert mcp_call("system.info")["device_id"] == info["device_id"]
+            # Exercise the frozen caller adapter too: helper HTTP discovery
+            # does not include caller-only methods and cannot catch that path.
+            messages = [
+                {"jsonrpc": "2.0", "id": "init", "method": "initialize",
+                 "params": {"protocolVersion": "2025-11-25", "capabilities": {}}},
+                {"jsonrpc": "2.0", "id": "discover", "method": "tools/call",
+                 "params": {"name": "amplifier_reach_methods", "arguments": {}}},
+            ]
+            caller = subprocess.run(
+                [str(binary), "--state-dir", str(state), "--local", "mcp"],
+                input="".join(json.dumps(message) + "\n" for message in messages),
+                text=True, capture_output=True, check=True, timeout=30,
+            )
+            replies = {reply["id"]: reply for reply in map(json.loads, caller.stdout.splitlines())}
+            assert replies["init"]["result"]["protocolVersion"] == "2025-11-25"
+            discovery = replies["discover"]["result"]
+            assert not discovery.get("isError"), discovery
+            methods = json.loads(discovery["content"][0]["text"])["methods"]
+            assert isinstance(methods, list)
+            names = {row["method"] for row in methods}
+            assert len(names) == len(methods)
+            assert {"system.info", "desktop.foreground", "caller.connections", "caller.readiness", "caller.handoff"} <= names
+            assert all(isinstance(row["arguments"], dict) and row["model_backed"] is False for row in methods)
             page = call("browser.open")["result"]["target"]
             mcp_call(
                 "browser.action",
@@ -199,6 +222,7 @@ def main():
                 "checks": [
                     "http_mcp_initialize_and_discover",
                     "http_mcp_device_identity",
+                    "caller_stdio_method_discovery",
                     "http_mcp_observed_browser_effect",
                     "bundled_browser_launch",
                     "observed_form_effect",
