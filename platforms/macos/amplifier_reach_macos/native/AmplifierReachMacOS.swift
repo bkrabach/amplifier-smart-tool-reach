@@ -150,20 +150,31 @@ func targets() -> [[String: Any]] {
     }
 }
 func foreground() -> [String: Any] {
-    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
-          let focused = attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute),
+    // Workspace's cached frontmost app can remain on the previous application
+    // after native activation. Use the same live AX state as input admission.
+    guard AXIsProcessTrusted() else {
+        return ["available":false,"reason":"Accessibility access is required to identify the foreground window."]
+    }
+    let visible = windowList().filter { $0[kCGWindowIsOnscreen as String] as? Bool == true }
+    let pids = Set(visible.compactMap { $0[kCGWindowOwnerPID as String] as? Int })
+    let active = pids.filter { applicationFrontmost(pid_t($0)).0 == true }
+    guard active.count == 1, let pid = active.first else {
+        return ["available":false,"reason":"The foreground application is unavailable or ambiguous. Observe again."]
+    }
+    let app = AXUIElementCreateApplication(pid_t(pid))
+    AXUIElementSetMessagingTimeout(app, 2)
+    guard let focused = attr(app, kAXFocusedWindowAttribute),
           CFGetTypeID(focused) == AXUIElementGetTypeID() else {
         return ["available":false,"reason":"The current foreground window is unavailable. Accessibility access and a logged-in session are required."]
     }
-    let matches = windowList().filter {
-        ($0[kCGWindowOwnerPID as String] as? Int) == Int(app.processIdentifier)
-        && ($0[kCGWindowIsOnscreen as String] as? Bool == true)
+    let matches = visible.filter {
+        ($0[kCGWindowOwnerPID as String] as? Int) == pid
         && sameWindow(focused as! AXUIElement, $0)
     }
     guard matches.count == 1, let id = matches[0][kCGWindowNumber as String] as? Int,
           let target = targets().first(where: { ($0["window_id"] as? Int) == id }),
-          NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-          let current = attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute),
+          applicationFrontmost(pid_t(pid)).0 == true,
+          let current = attr(app, kAXFocusedWindowAttribute),
           CFEqual(current,focused) else {
         return ["available":false,"reason":"The foreground window changed or could not be uniquely bound. Observe again."]
     }

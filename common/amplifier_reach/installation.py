@@ -42,7 +42,7 @@ def _launcher(executable=None):
     return {"kind": "executable", "command": command}
 
 
-def local_client(state_dir=None, *, timeout=3):
+def local_client(state_dir=None, *, timeout=None):
     root = Path(state_dir or state_directory()).expanduser().resolve()
     try:
         connection = json.loads((root / "local-connection.json").read_text())
@@ -55,7 +55,8 @@ def local_client(state_dir=None, *, timeout=3):
         raise AmplifierReachError("invalid_local_connection", "This local connection is missing its device identity. Reopen its owning application.")
     client = AmplifierReach(url, token=connection["token"], fingerprint=connection.get("fingerprint"),
                             state_dir=root, device_id=connection["device_id"])
-    client.timeout = timeout
+    if timeout is not None:
+        client.timeout = timeout
     return client
 
 

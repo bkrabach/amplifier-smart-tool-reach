@@ -2,6 +2,7 @@ import json
 import socket
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from urllib.parse import parse_qs, urlsplit
 
@@ -104,6 +105,39 @@ def test_missing_inspection_is_read_only(tmp_path):
     absent = tmp_path / "absent"
     assert not inspect_installation(absent)["ready"]
     assert not absent.exists()
+
+
+def test_local_mcp_discovery_outlives_the_short_installation_probe(tmp_path):
+    import subprocess
+
+    class SlowCapabilities(Native):
+        def capabilities(self):
+            # A cold native capability probe can take longer than installation
+            # liveness inspection. Ordinary MCP calls must retain their budget.
+            time.sleep(3.3)
+            return super().capabilities()
+
+    with endpoint(tmp_path) as (engine, link, client):
+        engine.backend = SlowCapabilities()
+        (tmp_path / "local-connection.json").write_text(json.dumps({**link, "url": client.url}))
+        assert inspect_installation(tmp_path, timeout=0.5)["ready"]
+        messages = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-11-25", "capabilities": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+             "params": {"name": "amplifier_reach_methods", "arguments": {}}},
+        ]
+        completed = subprocess.run(
+            [sys.executable, "-m", "amplifier_reach", "--state-dir", str(tmp_path), "--local", "mcp"],
+            input="".join(json.dumps(row) + "\n" for row in messages),
+            text=True, capture_output=True, check=True, timeout=20,
+        )
+        responses = {row["id"]: row for row in map(json.loads, completed.stdout.splitlines())}
+        result = responses[2]["result"]
+        assert not result.get("isError"), result
+        value = json.loads(result["content"][0]["text"])
+        assert "caller.readiness" in {row["method"] for row in value["methods"]}
+        assert value["capabilities"]["native"]["platform"] == "windows"
 
 
 @pytest.mark.parametrize("native,expected", [
