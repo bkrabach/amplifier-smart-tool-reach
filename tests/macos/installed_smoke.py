@@ -147,8 +147,17 @@ def run(args):
         owned_targets.extend(anchor_targets)
         anchor = next(t for t in anchor_targets if t["title"] == "Anchor Amplifier Reach Native Test A")
         report["foreground_anchor"] = {"pid": anchor["pid"], "target": anchor["id"]}
+
+        def assert_foreground(target):
+            current = backend.foreground()
+            report.setdefault("foreground_readbacks", []).append(current)
+            assert current.get("available"), current
+            assert current["target"]["id"] == target["id"], current
+            assert current["target"]["pid"] == target["pid"], current
+
         act(anchor, "window_focus", {})
         assert backend.activity(anchor)["frontmost"]
+        assert_foreground(anchor)
         focus_observations = []
         report["consecutive_focus_observations"] = focus_observations
 
@@ -156,6 +165,7 @@ def run(args):
             current = backend.activity(a)
             focus_observations.append(current)
             assert current["frontmost"], "Native action unexpectedly moved focus away from its target"
+            assert_foreground(a)
 
         field = node(a, identifier="reach-entry-A")
         g = field["geometry"]
@@ -176,6 +186,8 @@ def run(args):
         record("selected_window_keeps_focus_between_native_actions", {"observations": focus_observations})
         act(anchor, "window_focus", {})
         assert backend.activity(anchor)["frontmost"]
+        assert_foreground(anchor)
+        record("foreground_tracks_native_app_switches", {"observations": report["foreground_readbacks"]})
         record("explicit_focus_returns_to_other_app", {"target": anchor["id"]})
         # Scroll must independently activate the selected window when the
         # overlapping app is in front; no keyboard or click prepares it first.
