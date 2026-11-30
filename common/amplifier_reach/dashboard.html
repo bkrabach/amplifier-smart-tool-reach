@@ -647,8 +647,10 @@
       >
     </footer>
     <script>
+      const navigation = new URLSearchParams(location.hash.slice(1));
+      let handoff = navigation.get("handoff"), section = "workspace";
       let token =
-        new URLSearchParams(location.hash.slice(1)).get("token") ||
+        navigation.get("token") ||
         sessionStorage.getItem("reachToken");
       if (location.hash) history.replaceState(null, "", location.pathname);
       let targets = [],
@@ -893,6 +895,13 @@
         }
       }
       async function init() {
+        if (handoff) {
+          const claim = handoff;
+          handoff = null;
+          const session = await post("/handoff/claim", {handoff: claim});
+          token = session.token;
+          section = session.section;
+        }
         if (!token) {
           status("Use a pairing code to connect.");
           return;
@@ -1227,7 +1236,12 @@
             status("Select the pairing code or command above to copy it.");
           }
         });
-      run(init);
+      run(async () => {
+        await init();
+        if (section === "settings" || section === "connections") $("settingsTab").click();
+        const destination = {profiles: "connectProfile", access: "permissions", connections: "newCode"}[section];
+        if (destination) $(destination).scrollIntoView({block: "center"});
+      });
     </script>
   </body>
 </html>

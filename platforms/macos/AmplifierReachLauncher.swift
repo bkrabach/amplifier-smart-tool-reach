@@ -56,7 +56,10 @@ final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
             }
             runnerURL = runner
             stateArguments = arguments
-            arguments += ["serve","--host","127.0.0.1","--port",String(port),"--open","--remote"]
+            let quiet = launchArguments.contains("--quiet")
+            arguments += ["serve","--host","127.0.0.1","--port",String(port)]
+            if !quiet { arguments += ["--open"] }
+            if !quiet || launchArguments.contains("--remote") { arguments += ["--remote"] }
             process.arguments = arguments
             var environment = ProcessInfo.processInfo.environment
             environment["AMPLIFIER_REACH_MACOS_HELPER"] = helper.path
@@ -74,8 +77,10 @@ final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
             }
             // Guide first launch through the OS grants automatically. Only the
             // person confirms them; a pending pane is never repeatedly opened.
-            accessTimer = Timer.scheduledTimer(withTimeInterval:2,repeats:true) { [weak self] _ in
-                self?.advanceAccessSetup()
+            if !quiet {
+                accessTimer = Timer.scheduledTimer(withTimeInterval:2,repeats:true) { [weak self] _ in
+                    self?.advanceAccessSetup()
+                }
             }
         } catch { showError(error.localizedDescription) }
     }

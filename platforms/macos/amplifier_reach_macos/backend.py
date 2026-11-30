@@ -209,6 +209,9 @@ class MacOSBackend:
     def targets(self) -> list[dict]:
         return self._request("targets")
 
+    def foreground(self) -> dict:
+        return self._request("foreground")
+
     def observe(self, target: dict, screenshot: bool = True) -> dict:
         return self._request("observe", target=target, params={"screenshot": screenshot})
 

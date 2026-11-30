@@ -19,6 +19,13 @@ real operation from the actual calling host without repeated setup rituals.
 - Pairing fixes the permitted mode; a new caller cannot raise it. Existing trusted
   links migrate as full-computer. Device names/identities and normal pairings
   survive updates. Replaced identity does not silently inherit a link.
+- Applications inspect and quietly reuse the authenticated local installation
+  through public setup operations. Reuse does not replace its identity, listeners,
+  browser registration or grants. A separately revocable integration link preserves
+  other links and pending pairings. Readiness separates connection, setup and an
+  observed target; unknown native readiness is not usable native control.
+- Authenticated configuration handoffs use expiring one-use navigation tickets,
+  scoped to the originating link. Durable credentials never enter handoff URLs.
 - List/revoke links without exposing secrets. Revocation affects existing callers
   but cannot undo completed effects. Report reachability, identity, missing grant,
   unavailable session and unsupported capability with a useful remedy.

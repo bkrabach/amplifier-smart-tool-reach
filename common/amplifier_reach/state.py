@@ -160,6 +160,20 @@ class Store:
             )
         return code
 
+    def _new_link(self, db, name, mode):
+        token = secrets.token_urlsafe(32)
+        link_id = secrets.token_hex(8)
+        db.execute(
+            "INSERT INTO links VALUES (?,?,?,?,?)",
+            (link_id, str(name)[:120], digest(token), time.time(), access_mode(mode)),
+        )
+        return {"link_id": link_id, "token": token, "device_id": self.get("device_id"), "access_mode": mode}
+
+    def create_link(self, name, *, mode="browser-only"):
+        """Trusted setup delegation; callers must already hold full-computer authority."""
+        with self.connect() as db:
+            return self._new_link(db, name, mode)
+
     def pair(self, code, name, *, mode=None):
         failed = False
         with self.connect() as db:
@@ -174,23 +188,13 @@ class Store:
                 selected_mode = access_mode(mode or row["access_mode"])
                 if row["access_mode"] == "browser-only" and selected_mode != "browser-only":
                     raise AmplifierReachError("access_denied", "This pairing code grants browser-only access.")
-                token = secrets.token_urlsafe(32)
-                link_id = secrets.token_hex(8)
-                db.execute(
-                    "INSERT INTO links VALUES (?,?,?,?,?)",
-                    (link_id, str(name)[:120], digest(token), time.time(), selected_mode),
-                )
+                link = self._new_link(db, name, selected_mode)
                 db.execute("DELETE FROM pairing")
         if failed:
             raise AmplifierReachError(
                 "pairing_rejected", "That code did not match. Check the target device's current pairing code."
             )
-        return {
-            "link_id": link_id,
-            "token": token,
-            "device_id": self.get("device_id"),
-            "access_mode": selected_mode,
-        }
+        return link
 
     def link_mode(self, link_id):
         with self.connect() as db:

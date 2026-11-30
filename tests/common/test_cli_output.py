@@ -15,6 +15,16 @@ from amplifier_reach.server import make_server
 TITLE = "Window\u200b — café 日本語 🧪"
 
 
+def test_discovery_and_installed_help_report_the_runtime_version(capsys):
+    from amplifier_reach import __version__
+    from amplifier_reach.catalog import manifest, skill
+
+    assert manifest()["version"] == __version__
+    assert f"Version: {__version__}" in skill()
+    assert main(["--version"]) == 0
+    assert capsys.readouterr().out.strip() == __version__
+
+
 @pytest.fixture
 def title_helper(tmp_path):
     class Backend:
