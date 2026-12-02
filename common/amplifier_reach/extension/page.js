@@ -33,12 +33,19 @@ export async function pageOperation(command, args = {}) {
           if (!e.isTrusted) return;
           const now = Date.now();
           state.expected = state.expected.filter((item) => item.expires >= now);
+          // The browser carries pointer positions and wheel deltas as 32-bit
+          // floats in device pixels, so a requested 100.3 arrives as
+          // 100.30000305. Numbers match within a hundredth of a CSS pixel.
+          const same = (wanted, actual) =>
+            typeof wanted === "number" && typeof actual === "number"
+              ? Math.abs(actual - wanted) <= 0.01
+              : actual === wanted;
           const index = state.expected.findIndex(
             (item) =>
               item.type === e.type &&
               Object.entries(item).every(
                 ([key, value]) =>
-                  key === "expires" || key === "type" || e[key] === value,
+                  key === "expires" || key === "type" || same(value, e[key]),
               ),
           );
           if (index >= 0) {

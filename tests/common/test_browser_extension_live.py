@@ -1,5 +1,6 @@
 """Actual unpacked-extension behavior in an owned browser/profile, no user device."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -11,13 +12,32 @@ from playwright.async_api import async_playwright
 async def extension_browser(tmp_path):
     configure_browser_cache()
     assets = Path(__file__).resolve().parents[2] / "common/amplifier_reach/extension"
+    # A second, unrelated extension that puts its own frame into one fixture origin,
+    # as a password manager does with its inline menu.
+    other = tmp_path / "other-extension"
+    other.mkdir()
+    (other / "manifest.json").write_text(
+        json.dumps(
+            {
+                "manifest_version": 3,
+                "name": "Frame fixture",
+                "version": "1",
+                "content_scripts": [{"matches": ["https://blocked.test/*"], "js": ["inject.js"]}],
+                "web_accessible_resources": [{"resources": ["frame.html"], "matches": ["<all_urls>"]}],
+            }
+        )
+    )
+    (other / "inject.js").write_text(
+        "const f=document.createElement('iframe');f.src=chrome.runtime.getURL('frame.html');document.documentElement.append(f);"
+    )
+    (other / "frame.html").write_text("<p>Another extension</p>")
     async with async_playwright() as pw:
         context = await pw.chromium.launch_persistent_context(
             str(tmp_path / "profile"),
             channel="chromium",
             headless=True,
             ignore_default_args=["--disable-extensions"],
-            args=[f"--disable-extensions-except={assets}", f"--load-extension={assets}"],
+            args=[f"--disable-extensions-except={assets},{other}", f"--load-extension={assets},{other}"],
         )
         try:
             worker = (
@@ -361,3 +381,48 @@ async def test_extension_protocol_input_matches_only_own_events_and_releases_on_
     assert events[-1] == {"type": "pointerup", "buttons": 0}
     # The second controller sent real trusted protocol events. This is a
     # deterministic overlap regression, not a claimed physical-human test.
+
+
+async def test_real_extension_protocol_pointer_matches_its_own_events_at_fractional_coordinates(
+    extension_browser,
+):
+    context, call = extension_browser
+    await context.route(
+        "https://fraction.test/**",
+        lambda route: route.fulfill(
+            body='<title>Fraction fixture</title><body style="height:3000px">'
+            '<textarea id=field style="position:absolute;left:100.3px;top:120.7px;width:201px;height:51px"></textarea>',
+            content_type="text/html",
+        ),
+    )
+    page = await context.new_page()
+    await page.goto("https://fraction.test/one")
+    target = next(t for t in await call("tabs") if t["url"] == page.url)
+    # The browser reports these positions back as 32-bit floats, a few millionths away.
+    await call("click", target, {"selector": "#field", "trusted": True})
+    assert await page.evaluate("document.activeElement.id") == "field"
+    await call("click", target, {"x": 333.3333333333333, "y": 251.5})
+    assert await page.evaluate("document.activeElement.id") != "field"
+    await call("scroll", target, {"origin": {"x": 100.3, "y": 120.7}, "delta_y": 120})
+    await page.wait_for_function("scrollY > 0")
+
+
+async def test_real_extension_names_a_debugger_refusal_caused_by_another_extensions_frame(extension_browser):
+    context, call = extension_browser
+    await context.route(
+        "https://blocked.test/**",
+        lambda route: route.fulfill(
+            body="<title>Blocked fixture</title><button id=go onclick=\"document.title='clicked'\">Go</button>",
+            content_type="text/html",
+        ),
+    )
+    page = await context.new_page()
+    await page.goto("https://blocked.test/one")
+    await page.wait_for_function("document.querySelector('iframe')")
+    target = next(t for t in await call("tabs") if t["url"] == page.url)
+    with pytest.raises(Exception, match="Another extension placed its own frame"):
+        await call("mhtml", target)
+    # Injected-script actions need no debugger and keep working on that page.
+    assert "Go" in (await call("read", target))["text"]
+    await call("click", target, {"selector": "#go"})
+    assert await page.title() == "clicked"
