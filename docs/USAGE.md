@@ -78,6 +78,11 @@ background browser APIs where possible and attaches the debugger only for
 capabilities that need it. The browser may show its own debugging indication while
 attached. One operation interface reports the route, document and available data.
 
+The browser refuses debugger access to a tab that holds another extension's frame,
+such as a password manager's inline menu on a sign-in field. Capabilities that
+need the debugger then return `debugger_blocked` for that tab. Reading, querying
+and selector or ref input do not need it and keep working there.
+
 Inventory includes tabs/windows/groups, lifecycle, profile history, bookmarks,
 reading list, top sites and sessions. Capture and investigation include DOM/text,
 forms, scroll, frames, storage, selected cookies, screenshots, MHTML, downloads,
