@@ -176,6 +176,7 @@ export async function pageOperation(command, args = {}) {
           : null,
         last_activity: state.lastHuman,
         activity_sequence: state.activitySequence,
+        visible: document.visibilityState === "visible",
         scope: "page",
         attribution:
           "Exact expected protocol events are matched once; unmatched events interrupt. Identical simultaneous physical events require OS sensing to distinguish.",

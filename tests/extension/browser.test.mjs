@@ -145,3 +145,54 @@ test("a new tab group is created in the selected tab's own window", async () => 
     { tabIds: [1], groupId: 7 },
   ]);
 });
+
+test("pointer input to a hidden page is refused before the debugger attaches", async () => {
+  const calls = browser();
+  let visible = false;
+  chrome.scripting.executeScript = async ({ args: [command] }) => [
+    {
+      result:
+        command === "activity"
+          ? {
+              idle_seconds: null,
+              last_activity: 0,
+              activity_sequence: 0,
+              visible,
+            }
+          : {
+              geometry: { viewport_width: 800, viewport_height: 600 },
+              pending: 0,
+            },
+    },
+  ];
+  for (const [command, args] of [
+    ["click", { x: 80, y: 70 }],
+    ["hover", { x: 80, y: 70 }],
+    [
+      "drag",
+      {
+        path: [
+          { x: 10, y: 10 },
+          { x: 60, y: 10 },
+        ],
+      },
+    ],
+    ["scroll", { origin: { x: 80, y: 70 }, delta_y: 200 }],
+  ])
+    await assert.rejects(
+      execute(request(command, args)),
+      (e) => e.code === "page_hidden" && e.outcome === "not_started",
+      command,
+    );
+  assert.deepEqual(calls, []);
+  // Text input is not held for a hidden page.
+  await execute(
+    request("type", { selector: "#field", text: "a", trusted: true }),
+  );
+  assert.deepEqual(calls, ["attach", "Input.insertText"]);
+  // A visible page takes the same click as before.
+  visible = true;
+  calls.length = 0;
+  await execute(request("click", { x: 80, y: 70 }));
+  assert.ok(calls.includes("Input.dispatchMouseEvent"));
+});
