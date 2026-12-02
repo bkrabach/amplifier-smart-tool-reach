@@ -204,6 +204,7 @@ See [recovery semantics](USAGE.md#native-control-and-coexistence).
 | `not_linked` | Start the helper or pair from the caller's account/state directory. |
 | Connection fails | Confirm the helper is running and its copied address is reachable from the caller. |
 | A native permission is missing | Open Amplifier Reach on the target and finish the setup shown there. |
+| An existing Edge profile stays disconnected after the helper restarted | A companion from 0.3.0 or earlier does not reconnect by itself. Reload it, or switch it off and on, in that profile's `edge://extensions`. Later companions reconnect within about 30 seconds. |
 | No tools appear in the agent | Check that host's MCP connection/error log; a skill file alone does not connect MCP. |
 | Host accepts only HTTP MCP or rejects local programs | Run the authenticated HTTP adapter on the caller and register its `/mcp` URL and secret-backed header. |
 | HTTP MCP returns 401 | Check the adapter token file or helper pairing; never put a device pairing code in the Bearer header. |

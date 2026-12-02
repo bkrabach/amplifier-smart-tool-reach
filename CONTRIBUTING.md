@@ -17,7 +17,10 @@ uv sync --extra dev --frozen
 uv run amplifier-reach --help
 uv run pytest
 uv run ruff check common platforms tests scripts
+node --test tests/extension/browser.test.mjs
 ```
+
+The browser companion's protocol checks run in Node 20 or newer.
 
 The frozen lock is the supported development dependency set. Start with the
 relevant focused checks; the commands above are the broader source checks used

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 globalThis.__REACH_EXTENSION_TEST__ = true;
-const { execute, setConnection, isDormant, wireChunks } =
+const { connect, execute, setConnection, isDormant, wireChunks } =
   await import("../../common/amplifier_reach/extension/background.js");
 function request(
   command,
@@ -88,4 +88,50 @@ test("artifact transport chunks preserve unicode", () => {
   assert.ok(pieces.length > 1);
   assert.deepEqual(JSON.parse(pieces.map((p) => p.data).join("")), v);
   assert.ok(pieces.every((p) => JSON.stringify(p).length < 1024 * 1024));
+});
+function nativePort() {
+  // As in Chromium, disconnect() never fires onDisconnect on the calling end.
+  const port = {
+    sent: [],
+    disconnected: false,
+    onMessage: { addListener: (listener) => (port.deliver = listener) },
+    onDisconnect: { addListener: () => {} },
+    postMessage(message) {
+      if (port.disconnected)
+        throw new Error("Attempting to use a disconnected port object.");
+      port.sent.push(message);
+    },
+    disconnect: () => (port.disconnected = true),
+  };
+  return port;
+}
+test("helper-requested disconnect leaves the profile able to reconnect", async () => {
+  browser();
+  const ports = [];
+  chrome.storage = {
+    local: {
+      get: async () => ({ profile_id: "profile" }),
+      set: async () => {},
+    },
+  };
+  chrome.windows = { getAll: async () => [] };
+  chrome.runtime = {
+    connectNative: () => ports[ports.push(nativePort()) - 1],
+    getManifest: () => ({ version: "test" }),
+  };
+  await connect();
+  assert.equal(ports[0].sent[0].type, "hello");
+  // The native host sends this when the local helper stops, e.g. for a restart.
+  await ports[0].deliver({
+    disconnect: true,
+    reason: "local_helper_unavailable",
+  });
+  assert.equal(ports[0].disconnected, true);
+  await connect(); // the next reconnect alarm
+  assert.equal(ports.length, 2);
+  assert.equal(ports[1].sent[0].type, "hello");
+  assert.notEqual(
+    ports[1].sent[0].connection_id,
+    ports[0].sent[0].connection_id,
+  );
 });
