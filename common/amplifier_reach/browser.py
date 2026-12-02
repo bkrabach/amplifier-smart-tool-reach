@@ -652,6 +652,11 @@ class BrowserManager:
 
     async def observe(self, target: dict, screenshot: bool = True, **params) -> dict:
         if target.get("route") == "browser_extension" or target.get("profile_id"):
+            if target.get("tab_id") is None:
+                raise BrowserError(
+                    "tab_required",
+                    "A browser profile has no page to observe. Select one of its tabs from browser.targets.",
+                )
             current = {k: v for k, v in target.items() if k != "document_id"}
             result = await self._extension_command("snapshot", current, params)
             updated = {
