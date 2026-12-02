@@ -44,6 +44,10 @@ when no new events arrive; native input waits until they are released.
 If Windows declines programmatic activation, Amplifier Reach can select a visible caption
 verified by native hit testing on that exact window, then verify foreground again.
 It never types an activation key into an unrelated application.
+When another window keeps the foreground, the refusal names that window's app and
+class. A Windows Security prompt (`PickerHost.exe`, `CredentialUIBroker.exe`) or a
+UAC prompt keeps it until a person answers; native input to every other window is
+refused meanwhile, while UI Automation, browser control and capture continue.
 
 `set_cancel_event()` makes native sequences and UIA helper waits cancellable.
 `release_inputs()` releases Amplifier Reach's held keys/buttons. Interruption,
@@ -63,7 +67,11 @@ public repository. Ordinary portable unit tests do not launch desktop fixtures.
 
 ### Optional Tailscale access
 
-Amplifier Reach's remote helper listens with its own TLS on port 7332. If Windows inbound
+Amplifier Reach's remote helper listens with its own TLS on port 7332. The first
+`--remote` start from a new program path, or on a network profile without a rule
+for it, makes Windows show its firewall prompt. That prompt holds the foreground
+until a person answers it, so native input is refused until then; installing an
+update into a new folder asks again. If Windows inbound
 networking does not admit that connection, an existing Tailscale installation can
 forward a tailnet port to the loopback helper without changing Windows firewall
 policy. Inspect the current configuration first:

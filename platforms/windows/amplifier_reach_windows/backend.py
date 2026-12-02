@@ -712,9 +712,25 @@ class WindowsBackend:
             time.sleep(0.05)
         if not self._owns_foreground(hwnd):
             raise WindowsBackendError(
-                "Windows did not allow the selected window to become foreground; native input was not delivered"
+                "Windows did not allow the selected window to become foreground; native input was not delivered. "
+                + self._foreground_holder()
             )
         self._check(hwnd)
+
+    def _foreground_holder(self):
+        """Say which app kept the foreground: a system prompt there waits for a person."""
+        holder = self.u.GetForegroundWindow()
+        if not holder:
+            return "No window holds the foreground."
+        try:
+            window = self._window(holder)
+        except (OSError, WindowsBackendError):
+            return "Another window holds the foreground."
+        # The title can be a person's content; the app and window class are enough.
+        return (
+            f"{window.get('app') or 'Another app'} holds the foreground (window class {window.get('class') or 'unknown'}); "
+            "if it is a system prompt, a person must answer it first."
+        )
 
     def _caption_focus(self, hwnd):
         """Activate by clicking a verified caption, never another app's input."""

@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 spec = importlib.util.spec_from_file_location(
     "reach_windows_backend",
     Path(__file__).parents[2] / "platforms/windows/amplifier_reach_windows/backend.py",
@@ -248,3 +250,35 @@ def test_foreground_uses_exact_current_hwnd_and_rejects_change():
     assert result["available"] and result["target"]["hwnd"] == 42
     assert instance.foreground()["available"] is False
     assert len(checked) == 1
+
+
+def test_refused_foreground_names_the_app_that_holds_it_without_its_title():
+    instance = object.__new__(backend.WindowsBackend)
+    instance._check = lambda hwnd=None: None
+    instance._owns_foreground = lambda hwnd: False
+    instance._caption_focus = lambda hwnd: None
+    instance.u = SimpleNamespace(
+        IsWindowEnabled=lambda hwnd: True,
+        IsIconic=lambda hwnd: False,
+        SetForegroundWindow=lambda hwnd: False,
+        GetForegroundWindow=lambda: 77,
+    )
+    instance._window = lambda hwnd: {
+        "hwnd": hwnd,
+        "app": "PickerHost.exe",
+        "class": "Shell_SystemDialogProxy",
+        "title": "Private title",
+    }
+    with patch.object(backend.time, "sleep"), pytest.raises(backend.WindowsBackendError) as refused:
+        instance._foreground(42)
+    message = str(refused.value)
+    assert "native input was not delivered" in message
+    assert "PickerHost.exe holds the foreground (window class Shell_SystemDialogProxy)" in message
+    assert "a person must answer it" in message
+    assert "Private title" not in message
+
+    instance.u.GetForegroundWindow = lambda: 0
+    with patch.object(backend.time, "sleep"), pytest.raises(backend.WindowsBackendError) as refused:
+        instance._foreground(42)
+    assert "No window holds the foreground." in str(refused.value)
+
