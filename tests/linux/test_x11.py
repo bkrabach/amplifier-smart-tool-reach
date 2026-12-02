@@ -30,6 +30,7 @@ pytestmark = pytest.mark.skipif(
             "scrot",
             "xprintidle",
             "xinput",
+            "xmodmap",
         )
     ),
     reason="Requires the optional Linux private desktop prerequisites",

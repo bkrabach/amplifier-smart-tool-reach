@@ -23,7 +23,7 @@ requires:
     optional: true
     install: https://bkrabach.github.io/amplifier-smart-tool-reach/
   - name: native-desktop
-    purpose: Native input needs an interactive session and OS grants. Linux native/private desktop uses X11 with Xvfb, xauth, openbox, xdotool, xprintidle, scrot, xclip, xterm, xinput and xprop; Wayland support is reported by capabilities, not assumed.
+    purpose: Native input needs an interactive session and OS grants. Linux native/private desktop uses X11 with Xvfb, xauth, openbox, xdotool, xprintidle, scrot, xclip, xterm, xinput, xprop and xmodmap; Wayland support is reported by capabilities, not assumed.
     optional: true
     install: https://github.com/bkrabach/amplifier-smart-tool-reach/blob/main/docs/AGENT_SETUP.md
   - name: http-mcp-credential
