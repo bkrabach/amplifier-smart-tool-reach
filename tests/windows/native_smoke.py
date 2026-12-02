@@ -317,6 +317,24 @@ def main():
         finally:
             backend.u.SetForegroundWindow = activation
         passed("verified caption click activates exact window when programmatic activation is refused")
+        # A window a person is using often covers the selected one. Put the Edge
+        # fixture over the other fixture's caption and refuse activation again.
+        backend.action(browser, "focus", {})
+        assert backend.u.SetWindowPos(
+            browser["hwnd"], None, bounds["x"], bounds["y"], bounds["width"] + 200, bounds["height"], 0x14
+        )
+        time.sleep(0.2)
+        backend.u.SetForegroundWindow = lambda hwnd: False
+        try:
+            backend.action(target, "focus", {})
+            assert backend.u.GetForegroundWindow() == target["hwnd"]
+            assert not backend.u.GetWindowLongPtrW(target["hwnd"], -20) & 0x8
+        finally:
+            backend.u.SetForegroundWindow = activation
+        passed(
+            "covered window comes forward and is not left always-on-top",
+            held_on_top_for_the_click=bool(backend._caption_diagnostic.get("raised")),
+        )
         # Exact binding: switch to our other fixture and check input still chooses
         # the requested Edge window, not whichever window happened to be active.
         backend.action(target, "focus", {})

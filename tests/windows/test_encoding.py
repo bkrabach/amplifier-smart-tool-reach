@@ -166,12 +166,90 @@ class EncodingTests(unittest.TestCase):
             MonitorFromPoint=lambda point, flags: 1,
             WindowFromPoint=window,
             GetAncestor=lambda hwnd, flags: hwnd,
+            GetWindowLongPtrW=lambda hwnd, index: 0,
         )
         instance._send = lambda event: self.fail("Another window received native input")
         with patch.object(backend.time, "sleep"):
             instance._caption_focus(123)
-        self.assertEqual(len(checked), 9)
+        # Every point is checked again while the window is held on top.
+        self.assertEqual(len(checked), 18)
         self.assertTrue(all(x < 0 for x, _ in checked))
+
+    def covered(self, on_top=(), stays_covered=False, click_takes_foreground=True):
+        """Window 123 with its caption under window 456 until 123 is always-on-top."""
+        instance = object.__new__(backend.WindowsBackend)
+        instance._check = lambda hwnd=None: None
+        instance._geometry = lambda hwnd: {"x": 100, "y": 100, "width": 800, "height": 600}
+        instance._input_lock = threading.RLock()
+        instance._held_buttons = set()
+        instance._button = lambda name, up=False: None
+        instance.release_inputs = lambda: None
+        state = {"on_top": set(on_top), "foreground": 456, "placed_after": [], "clicked_while_on_top": []}
+
+        def place(hwnd, after, *rest):
+            state["placed_after"].append(after)
+            if after == backend.HWND_TOPMOST:
+                state["on_top"].add(hwnd)
+            if after == backend.HWND_NOTOPMOST:
+                state["on_top"].discard(hwnd)
+
+        def hit_test(hwnd, message, wparam, point, flags, timeout, result):
+            result._obj.value = 2  # HTCAPTION
+            return 1
+
+        def click(event):
+            state["clicked_while_on_top"].append(123 in state["on_top"])
+            if click_takes_foreground:
+                state["foreground"] = 123
+
+        instance.u = SimpleNamespace(
+            SetWindowPos=place,
+            GetForegroundWindow=lambda: state["foreground"],
+            MonitorFromPoint=lambda point, flags: 1,
+            WindowFromPoint=lambda point: 123 if 123 in state["on_top"] and not stays_covered else 456,
+            GetAncestor=lambda hwnd, flags: hwnd,
+            GetWindowLongPtrW=lambda hwnd, index: 8 if hwnd in state["on_top"] else 0,
+            SendMessageTimeoutW=hit_test,
+            GetSystemMetrics=lambda index: {76: 0, 77: 0, 78: 2560, 79: 1440}[index],
+        )
+        instance._send = click
+        return instance, state
+
+    def test_covered_caption_is_held_on_top_for_its_click_and_then_released(self):
+        instance, state = self.covered()
+        with patch.object(backend.time, "sleep"):
+            instance._caption_focus(123)
+        self.assertEqual(state["clicked_while_on_top"], [True])
+        self.assertEqual(state["foreground"], 123)
+        self.assertEqual(state["placed_after"], [None, backend.HWND_TOPMOST, backend.HWND_NOTOPMOST])
+        self.assertEqual(state["on_top"], set())
+
+    def test_window_that_does_not_come_forward_goes_back_beneath_its_cover(self):
+        back_beneath = [None, backend.HWND_TOPMOST, backend.HWND_NOTOPMOST, 456]
+        # A credential prompt in front: Windows drops the click.
+        instance, state = self.covered(click_takes_foreground=False)
+        with patch.object(backend.time, "sleep"):
+            instance._caption_focus(123)
+        self.assertEqual(state["clicked_while_on_top"], [True])
+        self.assertEqual(state["placed_after"], back_beneath)
+        self.assertEqual(state["on_top"], set())
+
+        # Something else still covers the caption: no input goes anywhere.
+        instance, state = self.covered(stays_covered=True)
+        instance._send = lambda event: self.fail("A covered caption received native input")
+        with patch.object(backend.time, "sleep"):
+            instance._caption_focus(123)
+        self.assertEqual(state["placed_after"], back_beneath)
+
+    def test_always_on_top_windows_keep_their_place(self):
+        # 456 is a system prompt's dim layer or a window a person pinned; 123 may be pinned too.
+        for on_top in ({456}, {123, 456}):
+            instance, state = self.covered(on_top=on_top, stays_covered=True)
+            instance._send = lambda event: self.fail("A covered caption received native input")
+            with patch.object(backend.time, "sleep"):
+                instance._caption_focus(123)
+            self.assertEqual(state["placed_after"], [None])
+            self.assertEqual(state["on_top"], on_top)
 
 
 class PointerProtocolTests(unittest.TestCase):
@@ -274,12 +352,13 @@ def test_refused_foreground_names_the_app_that_holds_it_without_its_title():
     message = str(refused.value)
     assert "native input was not delivered" in message
     assert "PickerHost.exe holds the foreground (window class Shell_SystemDialogProxy)" in message
-    assert "only through its own visible title bar" in message
-    assert "have a person answer a system prompt" in message
+    assert "could not be brought forward through a click on its own title bar" in message
+    assert "If a system prompt is in front, a person has to answer it" in message
+    assert "move the window clear of an always-on-top window" in message
     assert "Private title" not in message
 
     instance.u.GetForegroundWindow = lambda: 0
     with patch.object(backend.time, "sleep"), pytest.raises(backend.WindowsBackendError) as refused:
         instance._foreground(42)
-    assert "No window holds the foreground. Windows lets another app come forward" in str(refused.value)
+    assert "No window holds the foreground. The window could not be brought forward" in str(refused.value)
 

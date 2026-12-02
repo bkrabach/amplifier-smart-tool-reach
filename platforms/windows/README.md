@@ -43,15 +43,16 @@ Held external keys and mouse buttons keep the relevant input scope busy even
 when no new events arrive; native input waits until they are released.
 If Windows declines programmatic activation, Amplifier Reach can select a visible caption
 verified by native hit testing on that exact window, then verify foreground again.
+When another window covers the caption, as a maximized window a person used last
+does, the selected window is held always-on-top for that one click and released
+straight after. If it is still covered, it goes back beneath the window it was under.
 It never types an activation key into an unrelated application.
-When another window keeps the foreground, the refusal names that window's app and
-class. Two situations cause it. The selected window's title bar is covered, for
-example by a maximized window that a person used last: Windows then leaves no way
-forward for a background app, and native input works again once the title bar is
-visible (move or uncover the window). Or a Windows Security prompt
-(`PickerHost.exe`, `CredentialUIBroker.exe`) or a UAC prompt is in front, which
-keeps the foreground until a person answers. UI Automation, browser control and
-capture continue in both cases.
+When another window still keeps the foreground, the refusal names that window's app
+and class. A Windows Security prompt or a UAC prompt causes this until a person
+answers it. A firewall prompt (`PickerHost.exe`) dims its whole display, and windows
+on other displays still come forward. A credential prompt (`CredentialUIBroker.exe`)
+stops all sent input while it is in front. An always-on-top window over the title
+bar causes it too. UI Automation, browser control and capture continue in every case.
 
 `set_cancel_event()` makes native sequences and UIA helper waits cancellable.
 `release_inputs()` releases Amplifier Reach's held keys/buttons. Interruption,
