@@ -18,6 +18,23 @@ spec.loader.exec_module(backend)
 
 
 class EncodingTests(unittest.TestCase):
+    def test_readiness_is_claimed_only_for_the_unlocked_interactive_desktop(self):
+        for session, expected in [
+            ({"window_station": "WinSta0", "input_desktop": "Default"}, True),
+            # Locked, UAC prompt: the input desktop cannot be opened.
+            ({"window_station": "WinSta0", "input_desktop": None}, False),
+            ({"window_station": "WinSta0", "input_desktop": "Screen-saver"}, False),
+            # A service or scheduled task without a desktop.
+            ({"window_station": "Service-0x0-3e7$", "input_desktop": None}, False),
+            ({"window_station": None, "input_desktop": None}, False),
+        ]:
+            instance = backend.WindowsBackend.__new__(backend.WindowsBackend)
+            instance._session = lambda session=session: session
+            capabilities = instance.capabilities()
+            self.assertIs(capabilities["ready"], expected, session)
+            self.assertEqual(capabilities["session"], session)
+            self.assertIs(capabilities["native"], True)
+
     def test_physical_sensor_needs_no_window_and_preserves_stable_marker(self):
         instance = backend.WindowsBackend.__new__(backend.WindowsBackend)
         instance._hook_error = None

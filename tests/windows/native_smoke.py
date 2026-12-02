@@ -74,6 +74,7 @@ def main():
 
     try:
         report["capabilities"] = backend.capabilities()
+        assert report["capabilities"]["ready"] is True, report["capabilities"]["session"]
         # Do not inject into a desktop that is currently receiving human input.
         wait_for(lambda: time.monotonic() - backend._last_global >= 2, "desktop idle", 30)
         fixture_exe = compile_helper(
