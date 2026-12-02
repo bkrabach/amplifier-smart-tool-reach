@@ -6,7 +6,8 @@ without a desktop. Native Wayland control and AT-SPI accessibility trees are not
 implemented; the capability response says so.
 
 Run `amplifier-reach setup linux-desktop` for the optional Ubuntu packages: Xvfb, Xauth,
-Openbox, xdotool, xprintidle, scrot, xclip, xterm, xinput and x11-utils. This runs
+Openbox, xdotool, xprintidle, scrot, xclip, xterm, xinput, x11-utils and
+x11-xserver-utils. This runs
 the system package manager. A downloaded Amplifier Reach executable already contains its
 Python dependencies. Microsoft Edge is the preferred browser. Install it from
 [Microsoft](https://www.microsoft.com/edge/download) on Linux x86_64, then run
@@ -24,6 +25,12 @@ separation, not filesystem, account or network isolation.
 Native coordinates are relative to the returned screenshot geometry. Window
 capture accounts for the window manager's reparenting. `desktop.action` sends real
 X11 keyboard and pointer input; browser-protocol keys remain a different route.
+
+`type` delivers text exactly, including characters the keymap does not contain.
+It binds those characters to spare keys with `xmodmap`, waits a quarter of a second
+for applications to take the keymap, types, and releases the keys the same way. Text
+inside the keymap is typed directly. A private desktop has about nineteen spare
+keys, so text with many distinct outside characters is typed in several steps.
 
 The activity monitor reads XI2 raw events for the selected display. It excludes
 the X server's XTEST source devices, tracks held physical keys/buttons and cancels

@@ -372,6 +372,12 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
                 await asyncio.sleep(0.03)
 
         await readback("", "focus input")
+        # Characters outside the keymap must arrive exactly. Typed through xdotool's own
+        # one-keystroke rebinding, this text loses or changes several of them.
+        outside = "Nätive ✓ Ünïcødé 日本 😀"
+        await asyncio.to_thread(backend.action, native, "type", {"text": outside})
+        await readback(outside, "native type outside the keymap")
+        await browser.action(page, "eval", {"expression": "() => { document.getElementById('key-proof').value = ''; }"})
         await asyncio.to_thread(backend.action, native, "type", {"text": "abc"})
         await readback("abc", "native type")
         for keys, expected in [("BackSpace", "ab"), ("Backspace", "a"), ("Space", "a ")]:

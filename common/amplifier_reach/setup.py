@@ -10,7 +10,7 @@ from amplifier_reach.state import state_directory
 
 DESKTOP_PACKAGES = (
     "xvfb", "xauth", "openbox", "xdotool", "xprintidle", "scrot", "xclip",
-    "xterm", "xinput", "x11-utils", "libgtk-3-0",
+    "xterm", "xinput", "x11-utils", "x11-xserver-utils", "libgtk-3-0",
 )
 
 
