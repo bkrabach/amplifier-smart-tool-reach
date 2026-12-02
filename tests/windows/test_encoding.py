@@ -274,11 +274,12 @@ def test_refused_foreground_names_the_app_that_holds_it_without_its_title():
     message = str(refused.value)
     assert "native input was not delivered" in message
     assert "PickerHost.exe holds the foreground (window class Shell_SystemDialogProxy)" in message
-    assert "a person must answer it" in message
+    assert "only through its own visible title bar" in message
+    assert "have a person answer a system prompt" in message
     assert "Private title" not in message
 
     instance.u.GetForegroundWindow = lambda: 0
     with patch.object(backend.time, "sleep"), pytest.raises(backend.WindowsBackendError) as refused:
         instance._foreground(42)
-    assert "No window holds the foreground." in str(refused.value)
+    assert "No window holds the foreground. Windows lets another app come forward" in str(refused.value)
 

@@ -45,9 +45,13 @@ If Windows declines programmatic activation, Amplifier Reach can select a visibl
 verified by native hit testing on that exact window, then verify foreground again.
 It never types an activation key into an unrelated application.
 When another window keeps the foreground, the refusal names that window's app and
-class. A Windows Security prompt (`PickerHost.exe`, `CredentialUIBroker.exe`) or a
-UAC prompt keeps it until a person answers; native input to every other window is
-refused meanwhile, while UI Automation, browser control and capture continue.
+class. Two situations cause it. The selected window's title bar is covered, for
+example by a maximized window that a person used last: Windows then leaves no way
+forward for a background app, and native input works again once the title bar is
+visible (move or uncover the window). Or a Windows Security prompt
+(`PickerHost.exe`, `CredentialUIBroker.exe`) or a UAC prompt is in front, which
+keeps the foreground until a person answers. UI Automation, browser control and
+capture continue in both cases.
 
 `set_cancel_event()` makes native sequences and UIA helper waits cancellable.
 `release_inputs()` releases Amplifier Reach's held keys/buttons. Interruption,
