@@ -87,6 +87,24 @@ async def test_real_extension_observes_without_refresh_preserves_other_tab_and_r
     assert after["debugger_attached"] is False
 
 
+async def test_real_extension_groups_a_tab_in_its_own_window(extension_browser):
+    context, call = extension_browser
+    await context.route(
+        "https://group.test/**",
+        lambda route: route.fulfill(body="<title>Group fixture</title>", content_type="text/html"),
+    )
+    # The fixture's own page is in the browser's current window; this tab is not.
+    async with context.expect_page() as opened:
+        window = await call("window_create", args={"url": "https://group.test/other"})
+    await (await opened.value).wait_for_url("https://group.test/**")
+    tab = next(t for t in await call("tabs") if t["url"].startswith("https://group.test"))
+    assert tab["window_id"] == window["id"]
+    group = await call("tab_group", tab)
+    after = next(t for t in await call("tabs") if t["tab_id"] == tab["tab_id"])
+    assert after["group_id"] == group["group_id"]
+    assert after["window_id"] == window["id"]
+
+
 async def test_real_extension_lazy_cdp_mhtml_and_capture_preserve_document(extension_browser):
     context, call = extension_browser
     await context.route(
