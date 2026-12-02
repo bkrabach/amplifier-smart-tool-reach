@@ -78,6 +78,15 @@ func selected(_ target: [String: Any]) throws -> [String: Any] {
     }
     return row
 }
+// The window server's number for an Accessibility window: the one exact tie between
+// the two views of a window. Apple does not publish this call, so every caller
+// treats a failure as "unknown" and falls back to public attributes.
+@_silgen_name("_AXUIElementGetWindow")
+func _AXUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
+func windowNumber(_ element: AXUIElement) -> Int? {
+    var id: CGWindowID = 0
+    return _AXUIElementGetWindow(element, &id) == .success && id != 0 ? Int(id) : nil
+}
 func axWindow(_ row: [String: Any]) throws -> AXUIElement {
     guard AXIsProcessTrusted() else { throw Failure("Accessibility access is missing. Enable Amplifier Reach in System Settings > Privacy & Security > Accessibility") }
     let app = AXUIElementCreateApplication(pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0))
@@ -98,6 +107,10 @@ func axWindow(_ row: [String: Any]) throws -> AXUIElement {
         pending = next
         if pending.isEmpty { break }
     }
+    // Several windows can share exact bounds (maximized, tiled, tabbed), and a browser's
+    // Accessibility title need not contain the name the window server reports.
+    if let number = row[kCGWindowNumber as String] as? Int,
+       let exact = windows.first(where: { windowNumber($0) == number }) { return exact }
     let expected = bounds(row)
     let matches = windows.filter {
         guard let p = position($0), let s = size($0) else { return false }

@@ -20,7 +20,12 @@ clipboard reads/writes are also available. Native input uses short foreground
 bursts; Accessibility operations can work in the background. It does not claim
 that all native keyboard input is background-safe.
 
-Targets bind a window number, PID and process start time. Native dispatch verifies
+Targets bind a window number, PID and process start time. The Accessibility window
+for a target is the one with that same window number, so windows sharing exact
+bounds (maximized, tiled) or titled differently by Accessibility still bind to
+themselves. Reading that number uses `_AXUIElementGetWindow`, which Apple does not
+publish; when it is unavailable the helper falls back to matching bounds, then an
+identical title, and refuses an ambiguous match. Native dispatch verifies
 the selected window's focus; pointer coordinates are **window-local logical
 points**. Screenshots contain pixel dimensions, scale and global logical origin.
 Modal panels and attached sheets are separate targets. When a sheet takes focus,
