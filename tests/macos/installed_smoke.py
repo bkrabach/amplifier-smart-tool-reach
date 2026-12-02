@@ -75,6 +75,33 @@ def run(args):
             check=True,
             capture_output=True,
         )
+        # Two windows at identical bounds whose Accessibility titles differ from their
+        # names: each must bind to itself, by window number, not be refused as ambiguous.
+        twins_process = subprocess.Popen(
+            [str(Path(args.fixture) / "Contents/MacOS/ReachNativeTest")],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={**os.environ, "AMPLIFIER_REACH_NATIVE_FIXTURE_TWINS": "1"},
+        )
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                twins = {t["title"][-1]: t for t in backend.targets() if t["pid"] == twins_process.pid and t["title"]}
+                if set(twins) == {"A", "B"}:
+                    break
+                if time.monotonic() > deadline:
+                    raise RuntimeError("Dedicated fixture did not create its twin windows")
+                time.sleep(0.2)
+            assert twins["A"]["geometry"] == twins["B"]["geometry"]
+            for name, other in (("A", "B"), ("B", "A")):
+                state = observation(twins[name])
+                assert "accessibility_error" not in state, state["accessibility_error"]
+                identifiers = {n.get("identifier") for n in walk(state["accessibility"])}
+                assert f"reach-entry-{name}" in identifiers and f"reach-entry-{other}" not in identifiers
+            record("same_bounds_windows_bind_to_themselves", {"geometry": twins["A"]["geometry"]})
+        finally:
+            twins_process.terminate()
+            twins_process.wait(timeout=10)
         fixture_process = subprocess.Popen(
             [str(Path(args.fixture) / "Contents/MacOS/ReachNativeTest")],
             stdout=subprocess.DEVNULL,
