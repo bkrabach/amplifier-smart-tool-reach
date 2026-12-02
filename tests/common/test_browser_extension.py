@@ -280,3 +280,19 @@ async def test_browser_caller_cannot_set_internal_activity_expectations(tmp_path
     with pytest.raises(BrowserError) as error:
         await manager.action({"profile_id": "p"}, "expect_input", {"events": []})
     assert error.value.code == "unsupported_action"
+
+
+async def test_observing_a_profile_asks_for_a_tab_without_reaching_the_browser(tmp_path):
+    from amplifier_reach.browser import BrowserError, BrowserManager
+
+    manager = BrowserManager(tmp_path)
+
+    async def unreachable(*_):
+        pytest.fail("Observing a profile must not send a browser command")
+
+    manager._extension_command = unreachable
+    profile = {"kind": "browser", "route": "browser_extension", "profile_id": "p", "connection_id": "c"}
+    with pytest.raises(BrowserError) as error:
+        await manager.observe(profile)
+    assert error.value.code == "tab_required"
+    await manager.close()

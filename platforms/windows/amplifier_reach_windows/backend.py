@@ -185,6 +185,17 @@ def _png(width: int, height: int, bgra: bytes) -> bytes:
     )
 
 
+def interactive(session: dict) -> bool:
+    """Whether native input and capture reach a person's signed-in, unlocked desktop.
+
+    A locked workstation, a UAC prompt or a screen saver moves input to another
+    desktop this process cannot open; a service has no interactive window station.
+    """
+    return (session.get("window_station") or "").lower() == "winsta0" and (
+        session.get("input_desktop") or ""
+    ).lower() == "default"
+
+
 class WindowsBackend:
     def __init__(self, state_dir: Path | None = None):
         if os.name != "nt":
@@ -264,6 +275,15 @@ class WindowsBackend:
         sig(self.u, "PrintWindow", W.BOOL, [W.HWND, W.HDC, W.UINT])
         sig(self.u, "SendInput", W.UINT, [W.UINT, C.POINTER(INPUT), C.c_int])
         sig(self.u, "MapVirtualKeyW", W.UINT, [W.UINT, W.UINT])
+        sig(self.u, "GetProcessWindowStation", W.HANDLE, [])
+        sig(self.u, "OpenInputDesktop", W.HANDLE, [W.DWORD, W.BOOL, W.DWORD])
+        sig(self.u, "CloseDesktop", W.BOOL, [W.HANDLE])
+        sig(
+            self.u,
+            "GetUserObjectInformationW",
+            W.BOOL,
+            [W.HANDLE, C.c_int, C.c_void_p, W.DWORD, C.POINTER(W.DWORD)],
+        )
         sig(self.u, "CallNextHookEx", LRESULT, [W.HHOOK, C.c_int, W.WPARAM, W.LPARAM])
         sig(self.u, "SetWindowsHookExW", W.HHOOK, [C.c_int, C.c_void_p, W.HINSTANCE, W.DWORD])
         sig(self.u, "UnhookWindowsHookEx", W.BOOL, [W.HHOOK])
@@ -349,10 +369,38 @@ class WindowsBackend:
                 )
         return hwnd
 
+    def _session(self):
+        """Name the window station and input desktop this process can actually reach."""
+
+        def name(handle):
+            if not handle:
+                return None
+            needed = W.DWORD()
+            self.u.GetUserObjectInformationW(handle, 2, None, 0, C.byref(needed))  # UOI_NAME
+            buffer = C.create_unicode_buffer(needed.value // 2 + 1)
+            if not self.u.GetUserObjectInformationW(
+                handle, 2, buffer, C.sizeof(buffer), C.byref(needed)
+            ):
+                return None
+            return buffer.value
+
+        desktop = self.u.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
+        try:
+            return {
+                "window_station": name(self.u.GetProcessWindowStation()),
+                "input_desktop": name(desktop),
+            }
+        finally:
+            if desktop:
+                self.u.CloseDesktop(desktop)
+
     def capabilities(self):
+        session = self._session()
         return {
             "platform": "windows",
             "native": True,
+            "ready": interactive(session),
+            "session": session,
             "requires_wsl": False,
             "targets": ["window"],
             "observation": ["uia", "window", "screenshot"],

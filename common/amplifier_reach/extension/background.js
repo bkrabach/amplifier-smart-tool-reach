@@ -285,12 +285,22 @@ async function page(request, command, args = request.args) {
     woke: !!request.woke,
   };
 }
+// The browser refuses debugger access to a tab holding another extension's
+// frame, such as a password manager's inline menu. Say so, and what still works.
+function debuggerRefused(error) {
+  if (/URL of different extension/.test(String(error?.message || error)))
+    failure(
+      "debugger_blocked",
+      "Another extension placed its own frame in this page, so the browser refuses debugger access to this tab. Actions that need no debugger still work here: read, query, snapshot, and click, type, select, check, key, hover or scroll by selector or ref.",
+    );
+  throw error;
+}
 async function attach(request) {
   await selected(request, { page: true });
   check(request);
   const tabId = request.target.tab_id;
   if (!attached.has(tabId)) {
-    await chrome.debugger.attach({ tabId }, "1.3");
+    await chrome.debugger.attach({ tabId }, "1.3").catch(debuggerRefused);
     attached.add(tabId);
   }
   return { attached: true, tab_id: tabId, woke: !!request.woke };
@@ -298,11 +308,9 @@ async function attach(request) {
 async function cdp(request, method, params = {}) {
   await attach(request);
   check(request);
-  return chrome.debugger.sendCommand(
-    { tabId: request.target.tab_id },
-    method,
-    params,
-  );
+  return chrome.debugger
+    .sendCommand({ tabId: request.target.tab_id }, method, params)
+    .catch(debuggerRefused);
 }
 async function releaseKeys(tabId, keys) {
   for (const key of [...keys].reverse())
@@ -777,11 +785,15 @@ export async function execute(request) {
     return chrome.tabs.duplicate(request.target.tab_id);
   }
   if (command === "tab_group") {
-    await selected(request);
+    const { tab } = await selected(request);
     return {
       group_id: await chrome.tabs.group({
-        tabIds: [request.target.tab_id],
-        ...(p.group_id != null ? { groupId: p.group_id } : {}),
+        tabIds: [tab.id],
+        // A new group stays in the tab's own window. Left unset, the browser
+        // creates it in its current window and moves the tab there.
+        ...(p.group_id != null
+          ? { groupId: p.group_id }
+          : { createProperties: { windowId: tab.windowId } }),
       }),
     };
   }

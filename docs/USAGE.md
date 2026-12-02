@@ -78,6 +78,11 @@ background browser APIs where possible and attaches the debugger only for
 capabilities that need it. The browser may show its own debugging indication while
 attached. One operation interface reports the route, document and available data.
 
+The browser refuses debugger access to a tab that holds another extension's frame,
+such as a password manager's inline menu on a sign-in field. Capabilities that
+need the debugger then return `debugger_blocked` for that tab. Reading, querying
+and selector or ref input do not need it and keep working there.
+
 Inventory includes tabs/windows/groups, lifecycle, profile history, bookmarks,
 reading list, top sites and sessions. Capture and investigation include DOM/text,
 forms, scroll, frames, storage, selected cookies, screenshots, MHTML, downloads,
@@ -126,7 +131,11 @@ and lets an agent retry without another human approval.
 
 **Interrupt** cancels active and queued work and releases held input. It creates
 no persistent stopped state. The next attempt obtains a fresh observation/work
-reference after idle; old work references cannot revive. `stop` is a compatibility
+reference after idle; old work references cannot revive. Pass that reference as
+`work` with each later action. An action sent without it is refused once with
+`reobserve_required` and returns the current view and reference. A browser profile
+or sleeping tab has no page to view; its refusal carries the reference and an
+`observation_error`, so listing the profile or closing that tab still proceeds. `stop` is a compatibility
 spelling and `resume` is a compatibility no-op. An uncertain effect still needs
 readback. Update/restart fences earlier work even though new work may proceed.
 

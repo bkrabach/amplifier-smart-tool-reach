@@ -5,6 +5,12 @@ interactive session. WSL is not required. A WSL or remote caller connects to the
 companion in that Windows session; it must not assume its own SSH/service session
 has an interactive desktop.
 
+Capabilities report `ready: true` only while the companion's window station is
+`WinSta0` and it can open the `Default` input desktop. They report `ready: false`,
+with the observed `session`, when the workstation is locked, a UAC prompt or screen
+saver owns input, or the process runs as a service. Caller readiness with
+`require_native` follows that claim.
+
 The adapter uses Win32 through `ctypes` for window discovery, physical-pixel window
 captures, keyboard/mouse input and clipboard text. Native input binds the window
 handle to its process identity. It activates that window when needed and checks

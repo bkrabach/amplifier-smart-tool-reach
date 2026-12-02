@@ -135,3 +135,13 @@ test("helper-requested disconnect leaves the profile able to reconnect", async (
     ports[0].sent[0].connection_id,
   );
 });
+test("a new tab group is created in the selected tab's own window", async () => {
+  const calls = browser({ id: 1, windowId: 2, status: "complete" });
+  chrome.tabs.group = async (options) => calls.push(options) && 7;
+  assert.deepEqual(await execute(request("tab_group")), { group_id: 7 });
+  await execute(request("tab_group", { group_id: 7 }));
+  assert.deepEqual(calls, [
+    { tabIds: [1], createProperties: { windowId: 2 } },
+    { tabIds: [1], groupId: 7 },
+  ]);
+});

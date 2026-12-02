@@ -193,3 +193,55 @@ def test_viewer_activity_echo_avoids_self_pause_but_never_bypasses_new_activity_
         assert native.effects == ["busy"]
     finally:
         engine.close()
+
+
+def test_interrupted_helper_hands_a_work_reference_for_browser_targets_without_a_page(tmp_path):
+    from amplifier_reach.browser import BrowserError
+
+    class Browser:
+        def __init__(self):
+            self.actions = []
+
+        async def observe(self, target, **_):
+            if target.get("tab_id") is None:
+                raise BrowserError("tab_required", "A browser profile has no page to observe.")
+            if target.get("asleep"):
+                raise BrowserError("would_wake", "This tab is discarded or frozen.")
+            if target.get("replaced"):
+                raise BrowserError("stale_target", "Select this profile's current connection.")
+            return {"target": target, "title": "live"}
+
+        async def action(self, target, action, params):
+            self.actions.append((target.get("id"), action))
+            return {"status": "completed"}
+
+        async def close(self):
+            pass
+
+    engine = Engine(tmp_path, idle_seconds=0.02)
+    engine.browser = Browser()
+    profile = {"kind": "browser", "route": "browser_extension", "profile_id": "profile"}
+    asleep = {**profile, "id": "asleep", "tab_id": 7, "asleep": True}
+    live = {**profile, "id": "live", "tab_id": 8}
+    try:
+        engine.call("control.stop", {"scope": "device"})
+        # No page to view: the refusal still carries the work reference, and says why.
+        for target, action in ((profile, "tabs"), (asleep, "tab_close")):
+            refused = engine.call("browser.action", {"target": target, "action": action})["result"]
+            assert refused["status"] == "not_started" and refused["code"] == "reobserve_required"
+            assert refused["observation"] is None and refused["effect"] == "none"
+            assert refused["observation_error"]["code"] in {"tab_required", "would_wake"}
+            assert engine.browser.actions == [a for a in engine.browser.actions if a[1] != action]
+            done = engine.call("browser.action", {"target": target, "action": action, "work": refused["work"]})
+            assert done["result"]["status"] == "completed"
+        assert engine.browser.actions == [(None, "tabs"), ("asleep", "tab_close")]
+        # A live page is still viewed before any new action.
+        refused = engine.call("browser.action", {"target": live, "action": "click"})["result"]
+        assert refused["code"] == "reobserve_required" and refused["observation"]["title"] == "live"
+        assert "observation_error" not in refused
+        # A target that is wrong, not merely pageless, is still reported as such.
+        with pytest.raises(AmplifierReachError) as stale:
+            engine.call("browser.action", {"target": {**live, "id": "old", "replaced": True}, "action": "click"})
+        assert stale.value.code == "stale_target"
+    finally:
+        engine.close()
