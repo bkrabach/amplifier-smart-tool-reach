@@ -718,18 +718,22 @@ class WindowsBackend:
         self._check(hwnd)
 
     def _foreground_holder(self):
-        """Say which app kept the foreground: a system prompt there waits for a person."""
+        """Say which app kept the foreground and the two ways out of it."""
+        remedy = (
+            "Windows lets another app come forward only through its own visible title bar: "
+            "uncover the selected window, or have a person answer a system prompt that is in front."
+        )
         holder = self.u.GetForegroundWindow()
         if not holder:
-            return "No window holds the foreground."
+            return "No window holds the foreground. " + remedy
         try:
             window = self._window(holder)
         except (OSError, WindowsBackendError):
-            return "Another window holds the foreground."
+            return "Another window holds the foreground. " + remedy
         # The title can be a person's content; the app and window class are enough.
         return (
-            f"{window.get('app') or 'Another app'} holds the foreground (window class {window.get('class') or 'unknown'}); "
-            "if it is a system prompt, a person must answer it first."
+            f"{window.get('app') or 'Another app'} holds the foreground "
+            f"(window class {window.get('class') or 'unknown'}). " + remedy
         )
 
     def _caption_focus(self, hwnd):
