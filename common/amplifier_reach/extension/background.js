@@ -119,6 +119,15 @@ function send(value) {
   if (!port) return;
   for (const chunk of wireChunks(value)) port.postMessage(chunk);
 }
+// The one way a connection ends, whichever side ended it. The browser does not
+// fire onDisconnect on the end that calls disconnect(), so a helper-requested
+// disconnect must release the port here or connect() would never run again.
+function release(current, reason) {
+  if (port !== current) return;
+  connectionError = reason;
+  port = null;
+  for (const id of seen) cancelled.add(id);
+}
 async function flushEvidence() {
   if (!port)
     failure("not_connected", "Connect this profile before retaining evidence.");
@@ -1191,7 +1200,7 @@ function toBase64(bytes) {
     s += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(s);
 }
-async function receive(message) {
+async function receive(message, from) {
   if (message.chunk) {
     const saved = pieces.get(message.chunk) || [];
     saved[message.index] = message.data;
@@ -1201,8 +1210,8 @@ async function receive(message) {
     message = JSON.parse(saved.join(""));
   }
   if (message.disconnect) {
-    connectionError = message.reason;
-    port?.disconnect();
+    from.disconnect();
+    release(from, message.reason);
     return;
   }
   for (const id of message.ack || []) {
@@ -1238,7 +1247,7 @@ async function receive(message) {
     });
   }
 }
-async function connect() {
+export async function connect() {
   if (port || connecting) return;
   connecting = true;
   try {
@@ -1253,15 +1262,14 @@ async function connect() {
     setConnection(crypto.randomUUID());
     const current = chrome.runtime.connectNative(HOST);
     port = current;
-    current.onMessage.addListener(receive);
-    current.onDisconnect.addListener(() => {
-      if (port !== current) return;
-      connectionError =
+    current.onMessage.addListener((message) => receive(message, current));
+    current.onDisconnect.addListener(() =>
+      release(
+        current,
         chrome.runtime.lastError?.message ||
-        "Open Amplifier Reach on this device.";
-      port = null;
-      for (const id of seen) cancelled.add(id);
-    });
+          "Open Amplifier Reach on this device.",
+      ),
+    );
     send({
       type: "hello",
       profile_id: profileId,
