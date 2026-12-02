@@ -183,8 +183,13 @@ export async function pageOperation(command, args = {}) {
       };
     if (command === "expect_input") {
       if (args.clear) state.expected = [];
+      // An expectation lasts as long as the request that sends the input, and
+      // the sender clears what is left when it finishes. A release is announced
+      // when the button goes down; a long drag or a busy page delivers it
+      // seconds later, and it must still count as the browser's own.
+      const expires = args.until ?? Date.now() + 2000;
       for (const event of args.events || [])
-        state.expected.push({ ...event, expires: Date.now() + 2000 });
+        state.expected.push({ ...event, expires });
       state.expected = state.expected.slice(-128);
       return { pending: state.expected.length };
     }
