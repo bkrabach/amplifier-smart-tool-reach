@@ -785,11 +785,15 @@ export async function execute(request) {
     return chrome.tabs.duplicate(request.target.tab_id);
   }
   if (command === "tab_group") {
-    await selected(request);
+    const { tab } = await selected(request);
     return {
       group_id: await chrome.tabs.group({
-        tabIds: [request.target.tab_id],
-        ...(p.group_id != null ? { groupId: p.group_id } : {}),
+        tabIds: [tab.id],
+        // A new group stays in the tab's own window. Left unset, the browser
+        // creates it in its current window and moves the tab there.
+        ...(p.group_id != null
+          ? { groupId: p.group_id }
+          : { createProperties: { windowId: tab.windowId } }),
       }),
     };
   }
