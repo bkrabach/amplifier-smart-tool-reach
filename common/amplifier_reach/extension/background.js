@@ -334,6 +334,14 @@ async function trusted(request, command) {
     failure("invalid_modifier", "Use Alt, Control, Meta or Shift.");
   await selected(request, { page: true, mutating: true });
   const activity = await page(request, "activity", {});
+  // The browser holds pointer input for a hidden page for about five seconds.
+  // Its expectation has lapsed by then, so the late event would count as a
+  // person's and the caller would be told a human interrupted.
+  if (activity.visible === false && !["type", "key"].includes(command))
+    failure(
+      "page_hidden",
+      "This page is hidden (a background tab, or a minimized or covered window), so the browser holds pointer input. Act on an element by ref or selector without trusted input, or show the page first (tab_activate, window_update).",
+    );
   if (activity.idle_seconds != null && activity.idle_seconds < 1)
     failure(
       "user_active",

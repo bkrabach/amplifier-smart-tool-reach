@@ -83,6 +83,12 @@ such as a password manager's inline menu on a sign-in field. Capabilities that
 need the debugger then return `debugger_blocked` for that tab. Reading, querying
 and selector or ref input do not need it and keep working there.
 
+The browser holds pointer input for a hidden page: a background tab, or a tab whose
+window is minimized or fully covered. Coordinate and trusted clicks, hovers, drags
+and wheel scrolls return `page_hidden` there and send nothing. Element actions by
+ref or selector, typing and keys still work, and the same pointer input works once
+the page is shown with `tab_activate` or `window_update`.
+
 Inventory includes tabs/windows/groups, lifecycle, profile history, bookmarks,
 reading list, top sites and sessions. Capture and investigation include DOM/text,
 forms, scroll, frames, storage, selected cookies, screenshots, MHTML, downloads,
