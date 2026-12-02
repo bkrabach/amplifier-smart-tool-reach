@@ -98,12 +98,15 @@ class LinuxBackend:
             env["XAUTHORITY"] = target["xauthority"]
         return env
 
-    def _run(self, target, argv, **kw):
+    def _run(self, target, argv, *, capture=True, **kw):
         if not shutil.which(argv[0]):
             raise NativeCommandError(f"{argv[0]} is missing.", "Run amplifier-reach setup linux-desktop.")
         remedy = "Check the selected DISPLAY/XAUTHORITY and running window manager. Refresh desktop.targets and observe the target before retrying input."
+        # A command that leaves a process behind (xclip serving the clipboard) keeps
+        # captured pipes open, so waiting for their end would wait for that process.
+        output = {"capture_output": True} if capture else {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
         try:
-            done = subprocess.run(argv, env=self._env(target), capture_output=True, timeout=15, **kw)
+            done = subprocess.run(argv, env=self._env(target), timeout=15, **output, **kw)
         except subprocess.TimeoutExpired as error:
             # Do not serialize argv: type/clipboard commands may contain private text.
             raise NativeCommandError(
@@ -114,7 +117,7 @@ class LinuxBackend:
                 f"Could not start {argv[0]}: {error.strerror or type(error).__name__}.", remedy
             ) from error
         if done.returncode:
-            diagnostic = done.stderr.decode(errors="replace").strip()
+            diagnostic = (done.stderr or b"").decode(errors="replace").strip()
             # Xdotool uses exit 1 for a successful search with no matching windows.
             if argv[:2] == ["xdotool", "search"] and done.returncode == 1 and not diagnostic:
                 return ""
@@ -122,7 +125,7 @@ class LinuxBackend:
                 f"{argv[0]} failed (exit {done.returncode}): {diagnostic[:2000] or 'no diagnostic output'}.",
                 remedy,
             )
-        return done.stdout.decode(errors="replace").strip()
+        return (done.stdout or b"").decode(errors="replace").strip()
 
     def _geometry(self, target):
         window = target.get("window_id")
@@ -578,7 +581,9 @@ class LinuxBackend:
             if action == "clipboard.read":
                 value = self._run(target, ["xclip", "-selection", "clipboard", "-o"])
                 return {"text": value, "route": "x11_clipboard"}
-            self._run(target, ["xclip", "-selection", "clipboard"], input=str(params["text"]).encode())
+            self._run(
+                target, ["xclip", "-selection", "clipboard"], capture=False, input=str(params["text"]).encode()
+            )
             return {"written": True, "route": "x11_clipboard"}
         if target.get("window_id") and action != "close":
             self._run(target, ["xdotool", "windowactivate", "--sync", str(target["window_id"])])

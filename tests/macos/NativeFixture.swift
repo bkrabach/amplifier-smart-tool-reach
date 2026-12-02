@@ -20,6 +20,10 @@ final class Pad: NSView {
     override func mouseUp(with event: NSEvent) { label.stringValue = "pointer up \(drags)" }
     override func scrollWheel(with event: NSEvent) { scrolls += 1; label.stringValue = "scroll \(scrolls)" }
 }
+// Like a browser window, its Accessibility title is not the name the window server reports.
+final class TwinWindow: NSWindow {
+    override func accessibilityTitle() -> String? { "Shared accessibility title" }
+}
 final class Fixture: NSObject, NSApplicationDelegate {
     var windows: [NSWindow] = []
     var counters: [ObjectIdentifier:Int] = [:]
@@ -29,8 +33,11 @@ final class Fixture: NSObject, NSApplicationDelegate {
         let edit=NSMenu(title:"Edit");editItem.submenu=edit
         edit.addItem(withTitle:"Select All",action:#selector(NSText.selectAll(_:)),keyEquivalent:"a")
         NSApplication.shared.mainMenu=menu
+        // Twins occupy identical bounds, as maximized or tiled windows do.
+        let twins=ProcessInfo.processInfo.environment["AMPLIFIER_REACH_NATIVE_FIXTURE_TWINS"] != nil
         for (index,name) in ["A","B"].enumerated() {
-            let window=NSWindow(contentRect:NSRect(x:100+index*80,y:150+index*80,width:560,height:360),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+            let offset=twins ? 0 : index*80
+            let window=(twins ? TwinWindow.self : NSWindow.self).init(contentRect:NSRect(x:100+offset,y:150+offset,width:560,height:360),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
             let prefix=ProcessInfo.processInfo.environment["AMPLIFIER_REACH_NATIVE_FIXTURE_PREFIX"] ?? ""
             window.title="\(prefix)Amplifier Reach Native Test \(name)"; window.isReleasedWhenClosed=false
             let content=window.contentView!

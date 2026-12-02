@@ -185,6 +185,18 @@ def test_capture_absolute_geometry_and_real_typed_effect(desktop, tmp_path):
     assert wait_for(lambda: proof.read_text() if proof.exists() else None) == "Amplifier Reach typed this"
 
 
+def test_clipboard_write_returns_promptly_and_reads_back(desktop):
+    backend, _, root = desktop
+    text = "Amplifier Reach clipboard ✓ ä 日本"
+    started = time.monotonic()
+    # xclip stays behind to serve the selection; the write must not wait for it.
+    assert backend.action(root, "clipboard.write", {"text": text}) == {"written": True, "route": "x11_clipboard"}
+    assert time.monotonic() - started < 5
+    assert backend.action(root, "clipboard.read", {}) == {"text": text, "route": "x11_clipboard"}
+    backend.action(root, "clipboard.write", {"text": "second"})
+    assert backend.action(root, "clipboard.read", {})["text"] == "second"
+
+
 def test_own_xtest_is_ignored_but_non_xtest_xi2_event_is_seen(desktop):
     backend, _, root = desktop
     target = terminal(backend, root)
