@@ -1,6 +1,7 @@
 """Actual unpacked-extension behavior in an owned browser/profile, no user device."""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -423,6 +424,30 @@ async def test_real_extension_protocol_pointer_matches_its_own_events_at_fractio
     assert await page.evaluate("document.activeElement.id") != "field"
     await call("scroll", target, {"origin": {"x": 100.3, "y": 120.7}, "delta_y": 120})
     await page.wait_for_function("scrollY > 0")
+
+
+async def test_real_extension_drag_longer_than_two_seconds_still_owns_its_release(extension_browser):
+    context, call = extension_browser
+    # Each move keeps the page busy, so the release arrives well after the press.
+    await context.route(
+        "https://slowdrag.test/**",
+        lambda route: route.fulfill(
+            body='<title>Slow drag fixture</title><body style="margin:0;height:600px"><script>'
+            "window.seen={down:0,up:0,move:0};"
+            "addEventListener('pointerdown',()=>seen.down++);addEventListener('pointerup',()=>seen.up++);"
+            "addEventListener('pointermove',()=>{seen.move++;const end=performance.now()+45;while(performance.now()<end);})"
+            "</script>",
+            content_type="text/html",
+        ),
+    )
+    page = await context.new_page()
+    await page.goto("https://slowdrag.test/one")
+    target = next(t for t in await call("tabs") if t["url"] == page.url)
+    path = [{"x": 40 + index * 8, "y": 100} for index in range(60)]
+    started = time.monotonic()
+    await call("drag", target, {"path": path})
+    assert time.monotonic() - started > 2
+    assert await page.evaluate("seen") == {"down": 1, "up": 1, "move": 60}
 
 
 async def test_real_extension_names_a_debugger_refusal_caused_by_another_extensions_frame(extension_browser):

@@ -367,7 +367,11 @@ async function trusted(request, command) {
         sent ? "unknown" : "not_started",
       );
   };
-  const expect = async (events) => page(request, "expect_input", { events });
+  const expect = async (events) =>
+    page(request, "expect_input", {
+      events,
+      until: request.expires_at * 1000,
+    });
   const step = async (method, args, events = []) => {
     await activityCheck();
     await expect(events);
