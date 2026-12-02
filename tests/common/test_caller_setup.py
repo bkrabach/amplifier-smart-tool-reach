@@ -143,6 +143,8 @@ def test_local_mcp_discovery_outlives_the_short_installation_probe(tmp_path):
 @pytest.mark.parametrize("native,expected", [
     ({}, "native_readiness_unknown"),
     ({"platform": "windows", "native": True}, "native_readiness_unknown"),
+    ({"platform": "windows", "native": True, "ready": False}, "native_readiness_unknown"),
+    ({"platform": "windows", "native": True, "ready": True}, None),
     ({"platform": "macos", "native": True}, "native_readiness_unknown"),
     ({"platform": "macos", "native": True, "permission_setup": {"missing": ["screen_capture"]}}, "native_setup_required"),
     ({"platform": "macos", "native": True, "permission_setup": {"missing": []}}, None),
