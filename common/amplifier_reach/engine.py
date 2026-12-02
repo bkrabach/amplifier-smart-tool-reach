@@ -21,6 +21,10 @@ from amplifier_reach.state import access_mode as validate_access_mode
 READ_ACTIONS = {"clipboard.read", "query", "evaluate", "eval", "read", "text", "screenshot", "get_zoom"}
 
 
+# Browser targets that are valid to act on but have no page to observe.
+NO_PAGE_TO_VIEW = {"tab_required", "would_wake", "document_unavailable"}
+
+
 class Engine:
     def __init__(self, state_dir=None, backend=None, *, idle_seconds=2.0):
         self.store = Store(state_dir)
@@ -615,7 +619,16 @@ class Engine:
                     waited or (not params.get("work") and any(snapshot.values()))
                 ):
                     backend = self.native() if native else self.browsers()
-                    observation = await self._invoke(backend.observe, target, screenshot=True)
+                    observation = unavailable = None
+                    try:
+                        observation = await self._invoke(backend.observe, target, screenshot=True)
+                    except Exception as error:
+                        # A browser profile, or a tab that is asleep or between documents,
+                        # has no page to view. Listing that profile or closing that tab
+                        # needs none, so still hand back the current work reference.
+                        if native or getattr(error, "code", None) not in NO_PAGE_TO_VIEW:
+                            raise
+                        unavailable = {"code": error.code, "message": str(error)}
                     self._check_control(scopes, snapshot)
                     result = {
                         "status": "not_started",
@@ -626,6 +639,13 @@ class Engine:
                         "work": {"incarnation": self._incarnation, "generations": snapshot},
                         "message": "Activity interrupted this action. Use this fresh view to choose the next action; no input was sent and no approval is needed.",
                     }
+                    if unavailable:
+                        result["observation_error"] = unavailable
+                        result["message"] = (
+                            "Activity interrupted this action; no input was sent and no approval is needed. "
+                            "This target has no page to view. Repeat an action that needs no view with this "
+                            "work reference, or observe a live page first."
+                        )
                 elif method == "desktop.action":
                     self._native_scopes = set(scopes)
                     self._running[request_id]["state"] = "working"
