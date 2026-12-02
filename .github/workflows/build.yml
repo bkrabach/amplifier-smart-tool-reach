@@ -58,7 +58,7 @@ jobs:
       - run: uv sync --extra dev --frozen
       - name: Private Linux desktop prerequisites
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y xvfb xauth openbox xdotool xprintidle scrot xclip xterm xinput x11-utils
+        run: sudo apt-get update -qq && sudo apt-get install -y xvfb xauth openbox xdotool xprintidle scrot xclip xterm xinput x11-utils x11-xserver-utils
       - name: Microsoft Edge on Linux x64
         if: matrix.platform == 'linux-x86_64'
         run: uv run playwright install msedge

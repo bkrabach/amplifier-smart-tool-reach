@@ -17,6 +17,9 @@ from PIL import Image
 from amplifier_reach_linux.activity import InputMonitor
 from amplifier_reach_linux.desktop import DesktopManager
 
+# How long X11 clients get to take a changed keymap before and after typing with it.
+KEYMAP_SETTLE_SECONDS = 0.25
+
 
 class NativeCommandError(RuntimeError):
     code = "native_command_failed"
@@ -400,6 +403,53 @@ class LinuxBackend:
                 )
             raise RuntimeError("Input cancelled; observe the target before continuing.")
 
+    def _type(self, target, text):
+        """Type text exactly, including characters the keymap does not contain.
+
+        xdotool binds such a character to a spare key for a single keystroke.
+        Applications that reload their keymap late then see no key or the wrong
+        one: "Nätive" arrived as "Ntive". Bind those characters first, give
+        clients a moment to take the new keymap, type, then release the keys.
+        """
+        pending = text
+        while pending:
+            self._check_cancel()
+            foreign = [c for c in dict.fromkeys(pending[:32]) if ord(c) > 126]
+            spare = []
+            if foreign:
+                listing = self._run(target, ["xmodmap", "-pke"])
+                spare = [row.split()[1] for row in listing.splitlines() if len(row.split()) == 3]
+                if not spare:
+                    raise NativeCommandError(
+                        "This X11 keymap has no spare key for characters outside it.",
+                        "Type the remaining text through browser control or the clipboard.",
+                    )
+            # Stop this chunk before the first character that has no spare key left.
+            bound = dict(zip(foreign, spare))
+            chunk = pending[:32]
+            for index, character in enumerate(chunk):
+                if ord(character) > 126 and character not in bound:
+                    chunk = chunk[:index]
+                    break
+            pending = pending[len(chunk):]
+
+            def keymap(symbol):
+                # One call per direction; a private desktop has about nineteen spare keys.
+                expressions = [f"keycode {key} = {symbol(c)}" for c, key in bound.items() if c in chunk]
+                if expressions:
+                    self._run(target, ["xmodmap", *[part for e in expressions for part in ("-e", e)]])
+                return bool(expressions)
+
+            if keymap(lambda character: f"U{ord(character):04X}"):
+                time.sleep(KEYMAP_SETTLE_SECONDS)
+            try:
+                self._run(target, ["xdotool", "type", "--delay", "1", "--", chunk])
+            finally:
+                if any(c in bound for c in chunk):
+                    # The keystrokes must be consumed under this keymap before it goes.
+                    time.sleep(KEYMAP_SETTLE_SECONDS)
+                    keymap(lambda character: "NoSymbol")
+
     def _pointer_action(self, target, action, params):
         geometry = self._geometry(target)
         button = {"left": 1, "middle": 2, "right": 3, "back": 8, "forward": 9}.get(
@@ -556,9 +606,7 @@ class LinuxBackend:
                 self._check_cancel()
                 self._run(target, ["xdotool", "key", str(key)])
         elif action == "type":
-            for chunk in [str(params["text"])[i : i + 32] for i in range(0, len(str(params["text"])), 32)]:
-                self._check_cancel()
-                self._run(target, ["xdotool", "type", "--delay", "1", "--", chunk])
+            self._type(target, str(params["text"]))
         elif action in {"click", "hover", "move", "scroll", "drag"}:
             self._pointer_action(target, action, params)
         elif action == "close":
