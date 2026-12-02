@@ -79,13 +79,16 @@ func selected(_ target: [String: Any]) throws -> [String: Any] {
     return row
 }
 // The window server's number for an Accessibility window: the one exact tie between
-// the two views of a window. Apple does not publish this call, so every caller
-// treats a failure as "unknown" and falls back to public attributes.
-@_silgen_name("_AXUIElementGetWindow")
-func _AXUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
+// the two views of a window. Apple does not publish this call. It is looked up at
+// run time, so a system without it still launches this helper, and every caller
+// treats "unknown" as a reason to fall back to public attributes.
+typealias AXWindowNumber = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+let axWindowNumber: AXWindowNumber? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow")
+    .map { unsafeBitCast($0, to: AXWindowNumber.self) }
 func windowNumber(_ element: AXUIElement) -> Int? {
+    guard let axWindowNumber else { return nil }
     var id: CGWindowID = 0
-    return _AXUIElementGetWindow(element, &id) == .success && id != 0 ? Int(id) : nil
+    return axWindowNumber(element, &id) == .success && id != 0 ? Int(id) : nil
 }
 func axWindow(_ row: [String: Any]) throws -> AXUIElement {
     guard AXIsProcessTrusted() else { throw Failure("Accessibility access is missing. Enable Amplifier Reach in System Settings > Privacy & Security > Accessibility") }
