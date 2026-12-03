@@ -216,8 +216,22 @@ def main():
             lambda: next((t for t in call("desktop.targets") if t["pid"] == fixture.pid), None),
             "binary native fixture target",
         )
-        observed = call("desktop.observe", {"target": target})
-        assert observed["accessibility"]["available"]
+        # A window that has just appeared may not answer accessibility requests yet. Observe until
+        # it does, and keep what the first observations said.
+        early = []
+
+        def accessible():
+            seen = call("desktop.observe", {"target": target})
+            if not seen["accessibility"]["available"]:
+                early.append({key: seen["accessibility"].get(key) for key in ("reason", "error")})
+            return seen if seen["accessibility"]["available"] else None
+
+        try:
+            observed = wait_for(accessible, "accessibility of the new window")
+        except AssertionError as error:
+            raise AssertionError(f"{error}; its answers began with {early[:5]}") from None
+        if early:
+            report["accessibility_not_ready_at_first"] = early[:5]
         png = base64.b64decode(observed["screenshot"]["base64"])
         assert png.startswith(b"\x89PNG")
         (root / "binary-fixture.png").write_bytes(png)
