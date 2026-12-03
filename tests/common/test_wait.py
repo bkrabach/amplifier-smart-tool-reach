@@ -79,6 +79,7 @@ def test_an_answering_helper_is_ready_at_once_and_a_restart_needs_its_own_eviden
         # The helper answering from another boot is the evidence of a restart.
         other = client.wait(timeout=3, since="identity-of-an-earlier-boot")
         assert other["status"] == "ready" and other["boot"]["changed"] is True
+        assert "restarted" in other["message"] and "restarted" not in ready["message"]
         assert client.call("caller.wait", {"timeout": 1})["status"] == "ready"
 
 

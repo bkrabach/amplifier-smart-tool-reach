@@ -255,6 +255,8 @@ class AmplifierReach:
         elif require_native and not desktop["ready"]:
             status, message = "desktop_not_ready", (
                 "The helper answers, but its native desktop is not known to be ready. See desktop.issues.")
+        elif since is not None:
+            status, message = "ready", "The helper answers from a different boot than before: the device restarted."
         else:
             status, message = "ready", "The helper answers."
         return {"status": status, "ready": status == "ready", "message": message,
