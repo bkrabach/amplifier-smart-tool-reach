@@ -324,7 +324,8 @@ async def test_dashboard_lists_background_programs_and_stops_only_the_one_asked(
             assert (await second.bounding_box())["height"] < 200
             # A row is left alone from one poll to the next: the focused button keeps the focus.
             stop = first.get_by_role("button", name="Stop")
-            assert "time.sleep(120)" in await stop.get_attribute("aria-label")
+            # Its spoken name begins with the program it stops, however long that program's path is.
+            assert (await stop.get_attribute("aria-label")).startswith("Stop " + sys.executable[:60])
             await stop.focus()
             await page.wait_for_timeout(3500)
             assert await stop.evaluate("button => document.activeElement === button")
