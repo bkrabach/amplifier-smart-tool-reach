@@ -185,6 +185,34 @@ def main():
             },
         )["result"]["target"]
         browser_window = window("Amplifier Reach package zoom")
+
+        def typed():
+            return call(
+                "browser.action",
+                {
+                    "target": page,
+                    "action": "eval",
+                    "params": {
+                        "expression": "({value:document.getElementById('typed').value,active:document.activeElement.id,focused:document.hasFocus()})"
+                    },
+                },
+            )["result"]["result"]
+
+        def until_typed(expected):
+            until = time.monotonic() + 4
+            while typed() != {"value": expected, "active": "typed", "focused": True}:
+                assert time.monotonic() < until, typed()
+                time.sleep(0.05)
+
+        # Text outside the keymap must arrive exactly, also from a helper started in a C locale.
+        # A new browser can still hold the keyboard in its own chrome, so give it to the field first.
+        native(browser_window, "focus", {})
+        call("browser.action", {"target": page, "action": "click", "params": {"selector": "#typed"}})
+        until_typed("")
+        outside = "Nätive ✓ 日本 😀"
+        native(browser_window, "type", {"text": outside})
+        until_typed(outside)
+        report["checks"]["native_typing_outside_keymap_in_c_locale"] = True
         native(browser_window, "keys", {"keys": ["ctrl+0"] + ["ctrl+plus"] * 5})
         time.sleep(0.3)
         zoom = call(
@@ -199,28 +227,6 @@ def main():
         report["checks"]["native_keyboard_zoom_200"] = zoom
         observed_zoom = call("desktop.observe", {"target": browser_window})
         (root / "native-zoom.png").write_bytes(base64.b64decode(observed_zoom["screenshot"]["base64"]))
-        # Text outside the keymap must arrive exactly, also from a helper started in a C locale.
-        outside = "Nätive ✓ 日本 😀"
-        call(
-            "browser.action",
-            {"target": page, "action": "eval", "params": {"expression": "document.getElementById('typed').focus()"}},
-        )
-        native(browser_window, "type", {"text": outside})
-        until = time.monotonic() + 4
-        while True:
-            value = call(
-                "browser.action",
-                {
-                    "target": page,
-                    "action": "eval",
-                    "params": {"expression": "document.getElementById('typed').value"},
-                },
-            )["result"]["result"]
-            if value == outside:
-                break
-            assert time.monotonic() < until, value
-            time.sleep(0.05)
-        report["checks"]["native_typing_outside_keymap_in_c_locale"] = True
         call("browser.close", {"target": page})
         page = None
 
