@@ -184,9 +184,23 @@ native desktop as well.
 When the helper does not answer, Reach does not guess. From the caller it cannot
 tell a device that is off or still starting from one that waits for sign-in or
 one whose helper is not running. A refused connection shows only that the last
-hop of the route is up; through a tunnel, that hop is the tunnel. The helper
-starts when its user starts it, so after a restart `wait` reports `unreachable`
-until then.
+hop of the route is up; through a tunnel, that hop is the tunnel.
+
+The helper starts when its user starts it. To have sign-in start it, opt in on
+the device:
+
+```sh
+amplifier-reach installation autostart --enable --remote
+amplifier-reach installation autostart            # status
+amplifier-reach installation autostart --disable
+```
+
+The entry belongs to the signed-in user and needs no administrator rights. It
+runs the same quiet start as `installation ensure` on the same state folder, so
+the device identity, pairings and settings stay as they are. Windows uses the
+user's Run key, macOS a per-user launch agent, Linux the desktop session's
+autostart folder or, without a desktop, a systemd user unit. Signing in is still
+the person's step: until someone signs in, `wait` reports `unreachable`.
 
 ## Existing Edge profiles and browser investigation
 

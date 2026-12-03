@@ -268,6 +268,7 @@ reading private connection files:
 amplifier-reach diagnose
 amplifier-reach installation inspect
 amplifier-reach installation ensure
+amplifier-reach installation autostart
 amplifier-reach connections
 amplifier-reach --local readiness
 amplifier-reach --local manage --section profiles

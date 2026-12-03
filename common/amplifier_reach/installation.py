@@ -15,7 +15,10 @@ from amplifier_reach import __version__
 from amplifier_reach.client import AmplifierReach
 from amplifier_reach.dashboard import _local_url
 from amplifier_reach.errors import AmplifierReachError
-from amplifier_reach.state import default_state_directories, state_directory, try_lock, unlock
+from amplifier_reach.state import default_state_directories, state_directory, try_lock, unlock, write_durable
+
+RUN_KEY, RUN_VALUE = r"Software\Microsoft\Windows\CurrentVersion\Run", "Amplifier Reach"
+LAUNCH_AGENT = "io.github.bkrabach.amplifier-reach"
 
 
 def _launcher(executable=None):
@@ -151,6 +154,116 @@ def running_notice():
             f"{this_command_text()} open")
 
 
+def _sign_in_command(root, remote, executable):
+    """What sign-in runs: the same quiet start that installation ensure performs."""
+    launcher = _launcher(executable)
+    if launcher is None:
+        raise AmplifierReachError("installation_required", "Install or select the packaged Amplifier Reach application first.")
+    if launcher["kind"] == "mac-app":
+        if not launcher["quiet_start"]:
+            raise AmplifierReachError("quiet_start_unavailable", "This installed Mac app predates quiet start. Update it first.")
+        command = [*launcher["command"], "--state-dir", str(root)]
+    else:
+        command = [*launcher["command"], "--state-dir", str(root), "installation", "ensure"]
+    return command + (["--remote"] if remote else [])
+
+
+def _sign_in_entries(command):
+    """Where this user's sign-in keeps its list of programs, with the entry for this one first."""
+    if sys.platform == "win32":
+        # conhost --headless runs a console program without showing a window at every sign-in.
+        text = "conhost.exe --headless " + subprocess.list2cmdline(command)
+        return [{"mechanism": "windows-run-key", "location": f"HKCU\\{RUN_KEY}\\{RUN_VALUE}", "text": text}]
+    if sys.platform == "darwin":
+        import plistlib
+
+        path = Path.home() / "Library/LaunchAgents" / f"{LAUNCH_AGENT}.plist"
+        text = plistlib.dumps({"Label": LAUNCH_AGENT, "ProgramArguments": command, "RunAtLoad": True,
+                               "LimitLoadToSessionType": "Aqua"}).decode()
+        return [{"mechanism": "macos-launch-agent", "location": str(path), "text": text}]
+    config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    quoted = " ".join('"' + re.sub(r'(["`$\\])', r"\\\1", part) + '"' for part in command)
+    desktop = {"mechanism": "linux-desktop-autostart", "location": str(config / "autostart/amplifier-reach.desktop"),
+               "text": ("[Desktop Entry]\nType=Application\nName=Amplifier Reach\n"
+                        f"Comment=Start the Amplifier Reach helper at sign-in\nExec={quoted}\nNoDisplay=true\n")}
+    quoted = " ".join('"' + part.replace("%", "%%").replace("\\", "\\\\").replace('"', '\\"') + '"' for part in command)
+    service = {"mechanism": "linux-systemd-user", "location": str(config / "systemd/user/amplifier-reach.service"),
+               "text": ("[Unit]\nDescription=Amplifier Reach helper\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\n"
+                        f"ExecStart={quoted}\n# The helper and its background jobs stay when this unit stops.\n"
+                        "KillMode=process\n\n[Install]\nWantedBy=default.target\n")}
+    # A desktop sign-in starts the helper inside that session, so it sees the display. Without a
+    # desktop, this user's systemd instance starts it at the first sign-in of any kind.
+    graphical = any(os.environ.get(name) for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"))
+    return [desktop, service] if graphical else [service, desktop]
+
+
+def autostart(state_dir=None, *, enable=None, remote=False, executable=None):
+    """Read or change whether this user's sign-in starts the installed helper. Off unless enabled.
+
+    The entry runs the same quiet start as installation ensure, on the same
+    state folder, so the device identity, pairings and settings stay as they
+    are. Nothing is started now and no other installation is touched.
+    """
+    root = Path(state_dir or state_directory()).expanduser().resolve()
+    entries = _sign_in_entries(_sign_in_command(root, remote, executable))
+    if sys.platform == "win32":
+        import winreg
+
+        def read(entry):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+                    return winreg.QueryValueEx(key, RUN_VALUE)[0]
+            except OSError:
+                return None
+
+        def write(entry):
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+                winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, entry["text"])
+
+        def remove(entry):
+            if read(entry) is not None:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                    winreg.DeleteValue(key, RUN_VALUE)
+    else:
+        def wanted(entry):
+            location = Path(entry["location"])
+            return location.parent / "default.target.wants" / location.name
+
+        def read(entry):
+            location = Path(entry["location"])
+            return location.read_text() if location.exists() else None
+
+        def write(entry):
+            location = Path(entry["location"])
+            location.parent.mkdir(parents=True, exist_ok=True)
+            write_durable(location, entry["text"])
+            if entry["mechanism"] == "linux-systemd-user":
+                wanted(entry).parent.mkdir(parents=True, exist_ok=True)
+                if not wanted(entry).is_symlink():
+                    wanted(entry).symlink_to(location)
+
+        def remove(entry):
+            for path in (Path(entry["location"]), wanted(entry)):
+                path.unlink(missing_ok=True)
+
+    if enable is not None:
+        for entry in entries[0 if enable is False else 1:]:
+            remove(entry)
+        if enable:
+            write(entries[0])
+    entry = next((row for row in entries if read(row) is not None), entries[0])
+    present = read(entry)
+    result = {"status": "enabled" if present else "disabled", "enabled": bool(present),
+              "mechanism": entry["mechanism"], "location": entry["location"], "state_dir": str(root)}
+    if present:
+        # An entry written by another installation, or for another state folder, is there but is not this one.
+        result["current"] = present == entry["text"]
+        result["message"] = ("The next sign-in of this user starts the helper quietly with its existing identity and pairings."
+                             if result["current"] else
+                             "Sign-in starts a helper, but not with this program, state folder and options. Enable again to point it here.")
+    return result
+
+
 def this_command():
     """The command line that runs this program again, whatever the name it was started under."""
     if getattr(sys, "frozen", False):
@@ -236,6 +349,13 @@ def diagnose(client=None, *, state_dir=None, executable=None, selection_error=No
     installation = inspect_installation(root, executable=executable)
     report = {"caller": {"version": __version__, "command": here, "state_dir": str(root)},
               "commands": commands, "installation": installation}
+    try:
+        report["autostart"] = autostart(root, executable=executable)
+        if report["autostart"].get("current") is False:
+            finding("stale_autostart", True, report["autostart"]["message"],
+                    f"Run `{typed} installation autostart --enable` to point sign-in at this program; pairings stay as they are.")
+    except AmplifierReachError as error:
+        report["autostart"] = {"status": "unavailable", "enabled": False, "error": error.as_dict()}
     if client is None and selection_error is None:
         try:
             client = local_client(root, timeout=5)
