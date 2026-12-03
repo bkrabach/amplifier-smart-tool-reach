@@ -96,6 +96,10 @@ class LinuxBackend:
         env["DISPLAY"] = display
         if target.get("xauthority"):
             env["XAUTHORITY"] = target["xauthority"]
+        # xdotool reads the text to type in the locale's encoding. An ordinary Python
+        # start turns a C locale into C.UTF-8 by itself; the packaged helper does not.
+        if "utf" not in (env.get("LC_ALL") or env.get("LC_CTYPE") or env.get("LANG") or "").lower():
+            env["LC_ALL" if env.get("LC_ALL") else "LC_CTYPE"] = "C.UTF-8"
         return env
 
     def _run(self, target, argv, *, capture=True, **kw):

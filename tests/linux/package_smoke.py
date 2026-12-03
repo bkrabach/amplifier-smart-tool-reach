@@ -41,6 +41,8 @@ def main():
             stdout=log,
             stderr=log,
             start_new_session=True,
+            # A service or an agent often starts the helper without a UTF-8 locale.
+            env={**os.environ, "LC_ALL": "C"},
         )
         until = time.monotonic() + 30
         while time.monotonic() < until:
@@ -175,7 +177,7 @@ def main():
         page = call(
             "browser.open",
             {
-                "url": "data:text/html,<title>Amplifier Reach package zoom</title><h1>Native keyboard zoom</h1><p>200 percent proof</p>",
+                "url": "data:text/html,<title>Amplifier Reach package zoom</title><h1>Native keyboard zoom</h1><p>200 percent proof</p><input id=typed>",
                 "headless": False,
                 "display": desktop["display"],
                 "xauthority": desktop["xauthority"],
@@ -197,6 +199,28 @@ def main():
         report["checks"]["native_keyboard_zoom_200"] = zoom
         observed_zoom = call("desktop.observe", {"target": browser_window})
         (root / "native-zoom.png").write_bytes(base64.b64decode(observed_zoom["screenshot"]["base64"]))
+        # Text outside the keymap must arrive exactly, also from a helper started in a C locale.
+        outside = "Nätive ✓ 日本 😀"
+        call(
+            "browser.action",
+            {"target": page, "action": "eval", "params": {"expression": "document.getElementById('typed').focus()"}},
+        )
+        native(browser_window, "type", {"text": outside})
+        until = time.monotonic() + 4
+        while True:
+            value = call(
+                "browser.action",
+                {
+                    "target": page,
+                    "action": "eval",
+                    "params": {"expression": "document.getElementById('typed').value"},
+                },
+            )["result"]["result"]
+            if value == outside:
+                break
+            assert time.monotonic() < until, value
+            time.sleep(0.05)
+        report["checks"]["native_typing_outside_keymap_in_c_locale"] = True
         call("browser.close", {"target": page})
         page = None
 

@@ -3,12 +3,14 @@
 import base64
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from amplifier_reach_linux.backend import LinuxBackend
@@ -390,6 +392,11 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
         outside = "Nätive ✓ Ünïcødé 日本 😀"
         await asyncio.to_thread(backend.action, native, "type", {"text": outside})
         await readback(outside, "native type outside the keymap")
+        # The packaged helper gets no UTF-8 locale from Python; neither does this one now.
+        await browser.action(page, "eval", {"expression": "() => { document.getElementById('key-proof').value = ''; }"})
+        with patch.dict(os.environ, {"LC_ALL": "C"}):
+            await asyncio.to_thread(backend.action, native, "type", {"text": outside})
+        await readback(outside, "native type outside the keymap in a C locale")
         await browser.action(page, "eval", {"expression": "() => { document.getElementById('key-proof').value = ''; }"})
         await asyncio.to_thread(backend.action, native, "type", {"text": "abc"})
         await readback("abc", "native type")
