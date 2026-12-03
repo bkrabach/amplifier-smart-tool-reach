@@ -381,3 +381,41 @@ async def test_dashboard_keeps_working_when_a_job_cannot_be_described(tmp_path):
         server.shutdown()
         server.server_close()
         engine.close()
+
+
+async def test_dashboard_goes_on_polling_after_a_request_that_never_answers(tmp_path):
+    engine = Engine(tmp_path, HighDpiNative(), idle_seconds=0.01)
+    server = make_server(engine, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    token = engine.store.pair(engine.store.new_pairing_code(), "UI test")["token"]
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(**browser_options())
+            page = await browser.new_page()
+            held, polls = [], []
+
+            async def hold_one_status(route):
+                if (route.request.post_data_json or {}).get("method") == "control.status":
+                    polls.append(route)
+                    if len(polls) == 2:  # The first one belongs to loading the page.
+                        held.append(route)  # Never answered.
+                        return
+                await route.continue_()
+
+            await page.route("**/call", hold_one_status)
+            # The page's clock runs fast, so that fifteen seconds of waiting take one.
+            await page.add_init_script("{ const now = Date.now.bind(Date), from = now(); Date.now = () => from + (now() - from) * 15; }")
+            await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await page.locator("#targets option").wait_for(state="attached")
+            work = {"argv": [sys.executable, "-c", "import time; time.sleep(120)"]}
+            await asyncio.to_thread(engine.call, "process.start", work, request_id="late job")
+            # One poll hangs for good; a later one still shows the job.
+            await page.locator("#jobList li").wait_for(state="visible", timeout=20_000)
+            assert len(held) == 1 and len(polls) >= 3
+            await browser.close()
+    finally:
+        for job in engine.call("process.list"):
+            engine.call("process.cancel", {"job": job["job"]})
+        server.shutdown()
+        server.server_close()
+        engine.close()

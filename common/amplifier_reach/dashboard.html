@@ -888,14 +888,25 @@
         }
         show("jobs", jobRows.size > 0);
       }
-      let controlling = false;
-      async function control() {
-        if (controlling) return; // A slow connection must not stack one poll on another.
-        controlling = true;
+      let controlling = 0,
+        controlAgain = false;
+      async function control(asked = true) {
+        // A slow connection must not stack one poll on another, and a request that never
+        // answers must not stop the polls for good: after fifteen seconds the next one starts.
+        if (controlling && Date.now() - controlling < 15000) {
+          // Asked for by an action, such as Stop: look once more when the poll in flight is back.
+          controlAgain ||= asked;
+          return;
+        }
+        const mine = (controlling = Date.now());
         try {
           await controlOnce();
         } finally {
-          controlling = false;
+          if (controlling === mine) controlling = 0;
+        }
+        if (controlAgain && !controlling) {
+          controlAgain = false;
+          await control();
         }
       }
       async function controlOnce() {
@@ -1015,7 +1026,7 @@
         if (platform === "Darwin" && accessMode === "full-computer") await permissions();
         await refresh();
         if (!token) return;
-        if (!controlTimer) controlTimer = setInterval(() => run(control), 3000);
+        if (!controlTimer) controlTimer = setInterval(() => run(() => control(false)), 3000);
         status("Connected. Choose a window or open a browser.");
       }
       async function capture() {
