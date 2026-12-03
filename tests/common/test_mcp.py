@@ -465,8 +465,12 @@ async def test_official_sdk_http_client_initialize_list_call_and_image(endpoint)
     from mcp.client.streamable_http import streamable_http_client
 
     _, link, _, url = endpoint
+    # The SDK's own client waits 30 s, and 300 s on a read. A bare client gives up on a
+    # read after 5 s, which a browser launch on a slow machine can exceed.
     async with httpx2.AsyncClient(
-        headers={"Authorization": f"Bearer {link['token']}"}, trust_env=False
+        headers={"Authorization": f"Bearer {link['token']}"},
+        trust_env=False,
+        timeout=httpx2.Timeout(30, read=300),
     ) as http:
         async with streamable_http_client(url + "/mcp", http_client=http) as transport:
             async with ClientSession(transport[0], transport[1]) as session:
