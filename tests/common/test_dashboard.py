@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import sys
 import threading
 
 import pytest
@@ -286,6 +287,39 @@ async def test_mac_permission_card_updates_after_grant_without_check_again(tmp_p
             assert native.capability_reads > initial_reads
             await browser.close()
     finally:
+        server.shutdown()
+        server.server_close()
+        engine.close()
+
+
+async def test_dashboard_lists_background_programs_and_stops_one(tmp_path):
+    engine = Engine(tmp_path, HighDpiNative(), idle_seconds=0.01)
+    server = make_server(engine, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    token = engine.store.pair(engine.store.new_pairing_code(), "UI test")["token"]
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(**browser_options())
+            page = await browser.new_page()
+            await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await page.locator("#targets option").wait_for(state="attached")
+            assert not await page.locator("#jobs").is_visible()
+            work = {"argv": [sys.executable, "-c", "import time; time.sleep(120)  # <b>nightly</b>"]}
+            started = await asyncio.to_thread(engine.call, "process.start", work, request_id="dashboard job")
+            assert started["result"]["status"] == "running"
+            row = page.locator("#jobList li")
+            await row.wait_for(state="visible", timeout=10_000)
+            # The command is shown as text, never as markup.
+            assert "time.sleep(120)  # <b>nightly</b>" in await row.locator("code").text_content()
+            assert await page.locator("#jobList b").count() == 0
+            await row.get_by_role("button", name="Stop").click()
+            await page.locator("#jobs").wait_for(state="hidden", timeout=15_000)
+            ended = await asyncio.to_thread(engine.call, "process.status", {"job": "dashboard job"})
+            assert ended["status"] == "cancelled"
+            await browser.close()
+    finally:
+        for job in engine.call("process.list"):
+            engine.call("process.cancel", {"job": job["job"]})
         server.shutdown()
         server.server_close()
         engine.close()

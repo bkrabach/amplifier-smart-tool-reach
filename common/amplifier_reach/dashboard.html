@@ -305,6 +305,22 @@
         padding-left: 20px;
         color: var(--muted);
       }
+      .job-list {
+        list-style: none;
+        margin: 12px 0 0;
+        padding: 0;
+      }
+      .job-list li {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        padding: 8px 0;
+        border-top: 1px solid var(--line);
+      }
+      .job-list code {
+        flex: 1;
+        overflow-wrap: anywhere;
+      }
       .settings-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -544,6 +560,14 @@
               /><button id="type">Send text</button>
             </div>
           </div>
+        </section>
+        <section id="jobs" class="card hidden">
+          <h2>Programs running in the background</h2>
+          <p class="quiet">
+            A connected agent started these. They keep running when the agent
+            disconnects; Interrupt stops them all.
+          </p>
+          <ul id="jobList" class="job-list"></ul>
         </section>
         <section class="card">
           <h2>Use your existing Edge profiles</h2>
@@ -812,8 +836,41 @@
           await refresh();
         }
       }
+      const jobCommands = new Map();
+      async function showJobs(jobs) {
+        // Only a full-computer connection is told about jobs; the command line is read once per job.
+        for (const job of jobs)
+          if (!jobCommands.has(job.job))
+            jobCommands.set(job.job, ((await call("process.status", { job: job.job })).argv || []).join(" "));
+        $("jobList").replaceChildren(
+          ...jobs.map((job) => {
+            const row = document.createElement("li"),
+              command = document.createElement("code"),
+              since = document.createElement("span"),
+              stop = document.createElement("button");
+            command.textContent = jobCommands.get(job.job) || job.job;
+            since.className = "quiet";
+            since.textContent = job.started
+              ? "since " + new Date(job.started * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+              : "starting";
+            stop.textContent = "Stop";
+            stop.onclick = () =>
+              run(() =>
+                withButton(stop, async () => {
+                  await call("process.cancel", { job: job.job, timeout: 10 });
+                  status("Stopped a background program.");
+                  await control();
+                }),
+              );
+            row.append(command, since, stop);
+            return row;
+          }),
+        );
+        show("jobs", jobs.length > 0);
+      }
       async function control() {
         const device = await call("control.status");
+        await showJobs(Array.isArray(device.jobs) ? device.jobs : []);
         const activity = Array.isArray(device.activity) ? (device.activity.find(x => x.state === "cancelling") || device.activity.find(x => x.state === "working") || device.activity[0])?.state || "idle" : device.activity?.state || "idle";
         $("control").textContent = ({working: "Agent working", waiting: "Waiting while you use this device", cancelling: "Interrupting current work…", idle: "Ready"})[activity] || "Ready";
         if (!$("profileSetup").classList.contains("hidden")) {

@@ -144,6 +144,9 @@ changes, and its output every five seconds and when the program ends, so a power
 loss costs at most the last seconds of a running job's output. Ended jobs and their output are kept for
 seven days, or until `process.remove`.
 
+On the device, the dashboard lists the programs running in the background with
+their command lines and a Stop button for each. Interrupt stops them all.
+
 ## After a restart or a lost helper
 
 `system.info` reports `boot_id`, a value that changes when the device restarts and
