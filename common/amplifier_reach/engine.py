@@ -15,7 +15,7 @@ from pathlib import Path
 
 from amplifier_reach import __version__, jobs
 from amplifier_reach.errors import AmplifierReachError, incomplete_result
-from amplifier_reach.state import Store
+from amplifier_reach.state import Store, digest
 from amplifier_reach.state import access_mode as validate_access_mode
 
 READ_ACTIONS = {"clipboard.read", "query", "evaluate", "eval", "read", "text", "screenshot", "get_zoom"}
@@ -40,6 +40,7 @@ class Engine:
         self._native_scopes = set()
         self._browser_stop_snapshot = ContextVar("reach_browser_stop_snapshot", default=None)
         self._incarnation = uuid.uuid4().hex
+        self._started = time.time()
         self._running = {}
         self.indicator = None
         self._loop = asyncio.new_event_loop()
@@ -406,14 +407,19 @@ class Engine:
         )
         if method == "system.info":
             identity = Path(__file__).parent / "build-info.json"
+            boot = jobs.boot_identity()
             return {
                 "name": "Amplifier Reach",
                 "access_mode": access_mode,
                 "version": __version__,
                 "protocol": {"name": "amplifier-reach", "version": 1,
                              "features": ["scoped-links", "work-interruption", "browser-profiles", "ui-handoff", "desktop-foreground",
-                                          "background-jobs"]},
+                                          "background-jobs", "boot-identity"]},
                 "device_id": self.store.get("device_id"),
+                # Changes when the device restarts, never while it keeps running. It is derived,
+                # so the operating system's own boot identifier is not handed out.
+                "boot_id": digest([self.store.get("device_id"), boot])[:32] if boot else None,
+                "helper_started": self._started,
                 "platform": platform.system(),
                 "architecture": platform.machine(),
                 "hostname": platform.node(),

@@ -55,6 +55,10 @@ def main(argv=None):
         return _help(sub.add_parser(name, add_help=False, **kwargs), name)
     for name in ["manifest", "methods", "open", "connections", "readiness"]:
         command_parser(name, help=CAPABILITIES[name].split(".")[0])
+    wait = command_parser("wait")
+    wait.add_argument("--timeout", type=float, default=60)
+    wait.add_argument("--since")
+    wait.add_argument("--require-native", action="store_true")
     manage = command_parser("manage")
     manage.add_argument("--section", default="workspace", choices=["workspace", "profiles", "access", "connections", "settings"])
     installation = command_parser("installation")
@@ -188,6 +192,8 @@ def main(argv=None):
                 result = client.connections()
             elif args.command == "readiness":
                 result = client.readiness()
+            elif args.command == "wait":
+                result = client.wait(timeout=args.timeout, since=args.since, require_native=args.require_native)
             elif args.command == "manage":
                 result = client.handoff(args.section)
             elif args.command in {"interrupt", "stop"}:
@@ -210,6 +216,8 @@ def main(argv=None):
         failure = incomplete_result(result)
         if args.command in {"installation", "readiness"} and isinstance(result, dict) and result.get("ready") is False:
             failure = result.get("error") or {"code": "needs_setup", "message": "The requested setup is not ready; inspect its issues before continuing."}
+        if args.command == "wait" and not result["ready"]:
+            failure = {"code": result["status"], "message": result["message"]}
         if args.command in {"perform", "decide"} and result.get("status") not in {"completed", "answered"}:
             failure = failure or result.get("error") or {
                 "code": result.get("status", "incomplete"),

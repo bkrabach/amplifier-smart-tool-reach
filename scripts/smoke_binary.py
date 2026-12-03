@@ -181,7 +181,9 @@ def main():
             assert isinstance(methods, list)
             names = {row["method"] for row in methods}
             assert len(names) == len(methods)
-            assert {"system.info", "desktop.foreground", "caller.connections", "caller.readiness", "caller.handoff"} <= names
+            assert {"system.info", "desktop.foreground", "caller.connections", "caller.readiness", "caller.handoff",
+                    "caller.wait", "process.start"} <= names
+            assert info["boot_id"] and info["helper_started"]
             assert all(isinstance(row["arguments"], dict) and row["model_backed"] is False for row in methods)
             page = call("browser.open")["result"]["target"]
             mcp_call(
@@ -220,7 +222,10 @@ def main():
                 assert spanning["status"] == "running", spanning
             stop()
             connection = start()
-            assert call("system.info")["device_id"] == info["device_id"]
+            restarted = call("system.info")
+            assert restarted["device_id"] == info["device_id"]
+            # The helper restarted; the device did not.
+            assert restarted["boot_id"] == info["boot_id"] and restarted["helper_started"] > info["helper_started"]
             kept = call("process.output", {"job": job["job"]})
             assert kept["status"] == "completed" and kept["stdout"].strip() == info["version"], kept
             if os.name != "nt":
@@ -245,6 +250,7 @@ def main():
                     "background_job_result_kept_after_restart",
                     "background_job_outlives_helper" if os.name != "nt" else "background_job_outlives_helper_not_run",
                     "device_identity_after_restart",
+                    "same_boot_identity_after_helper_restart",
                     "interruption_epoch_after_restart",
                     "fresh_work_without_resume",
                 ],
