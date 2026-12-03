@@ -372,12 +372,20 @@ async function trusted(request, command) {
       events,
       until: request.expires_at * 1000,
     });
-  const step = async (method, args, events = []) => {
+  const step = async (method, args, events = [], seenLater = false) => {
     await activityCheck();
-    await expect(events);
+    const { pending } = await expect(events);
     check(request);
     sent = true;
     await chrome.debugger.sendCommand({ tabId }, method, args);
+    // The browser confirms a wheel before the page has seen it. Wait until the
+    // page has matched it (half a second at most, for a wheel that went to
+    // another document), or it arrives after this request and counts as a
+    // person's input.
+    for (let tries = 0; seenLater && tries < 50; tries++) {
+      if ((await expect([])).pending < pending) break;
+      await new Promise((done) => setTimeout(done, 10));
+    }
     await activityCheck();
   };
   const held = [];
@@ -485,13 +493,15 @@ async function trusted(request, command) {
         },
         [
           {
+            // A wheel reports its position in whole pixels, unlike a pointer move.
             type: "wheel",
-            clientX: point.x,
-            clientY: point.y,
+            clientX: Math.floor(point.x),
+            clientY: Math.floor(point.y),
             deltaX: p.delta_x ?? 0,
             deltaY: p.delta_y ?? 500,
           },
         ],
+        true,
       );
       return { delivery: "cdp" };
     }
