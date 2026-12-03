@@ -2,6 +2,7 @@ import asyncio
 import base64
 import threading
 import time
+import warnings
 
 import pytest
 import pytest_asyncio
@@ -32,6 +33,10 @@ async def test_observation_and_input_are_bound_to_selected_page(browser):
     )
     second = await page(browser, '<input id="name" value="other page">')
     observed = await browser.observe(first)
+    if "screenshot_error" in observed:
+        # A slow machine's first picture of a new browser can be late. The observation says so; ask once more.
+        warnings.warn(f"The first picture of a new browser was late: {observed['screenshot_error']}", stacklevel=1)
+        observed = await browser.observe(first)
     assert observed["screenshot"]["width"] == 1280
     assert base64.b64decode(observed["screenshot"]["base64"]).startswith(b"\x89PNG")
     ref = next(e["ref"] for e in observed["elements"] if e["tag"] == "input")
@@ -139,6 +144,31 @@ def test_capabilities_do_not_require_model_configuration(tmp_path):
     assert caps["available"]
     assert caps["native_keyboard"] is False
     assert "eval" in caps["actions"]
+
+
+@pytest.mark.asyncio
+async def test_observation_is_kept_when_its_picture_cannot_be_taken(browser, monkeypatch):
+    target = await page(browser, "<button onclick=\"document.title='saved'\">Save</button>")
+
+    async def late(record, **options):
+        raise TimeoutError("Page.screenshot: Timeout 10000ms exceeded.")
+
+    monkeypatch.setattr(browser, "_screenshot", late)
+    observed = await browser.observe(target)
+    assert "screenshot" not in observed and observed["screenshot_error"]["code"] == "screenshot_failed"
+    assert "observe again" in observed["screenshot_error"]["message"] and "Save" in observed["text"]
+    # What was read can be acted on, and an observation without a picture is unchanged.
+    ref = next(e["ref"] for e in observed["elements"] if e["tag"] == "button")
+    await browser.action(target, "click", {"ref": ref})
+    assert (await browser.observe(target, screenshot=False))["title"] == "saved"
+
+    # Any other failure of the picture is the observation's own failure, as before.
+    async def closed(record, **options):
+        raise RuntimeError("Target page, context or browser has been closed")
+
+    monkeypatch.setattr(browser, "_screenshot", closed)
+    with pytest.raises(RuntimeError, match="closed"):
+        await browser.observe(target)
 
 
 @pytest.mark.asyncio

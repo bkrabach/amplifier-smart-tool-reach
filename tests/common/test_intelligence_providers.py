@@ -126,6 +126,40 @@ def test_anthropic_dispatch_checks_toolset_and_preserves_wheel_units():
 
 
 @pytest.mark.asyncio
+async def test_a_picture_that_was_not_taken_fails_the_actions_that_are_the_picture():
+    late = {"work": {"incarnation": "a", "generations": {"device": 0}},
+            "screenshot_error": {"code": "screenshot_failed", "message": "The page's picture was not taken in time."}}
+
+    async def execute(method, params):
+        assert method in {"system.capabilities", "browser.observe"}
+        return late if method.endswith("observe") else {}
+
+    target, geometry = {"id": "target", "kind": "browser"}, Geometry(100, 100, 100, 100)
+    for name, arguments in (("zoom", {"region": [0, 0, 50, 50]}), ("screenshot", {})):
+        item = {"type": "tool_use", "toolset_name": "computer", "name": name, "input": arguments}
+        result = await execute_provider_actions("anthropic", [item], target, execute, geometry=geometry)
+        # Neither a missing-key failure nor a screenshot reported as done without an image.
+        assert result["status"] == "partial" and result["results"][0]["status"] == "failed"
+        assert result["results"][0]["error"]["code"] == "screenshot_failed"
+    # A provider's wait ends in a picture of the result; without it the wait is not done and nothing follows.
+    async def waiting(method, params):
+        if method == "control.wait_ready":
+            return {"status": "not_started", "code": "reobserve_required",
+                    "observation": {"screenshot_error": late["screenshot_error"]} if params["screenshot"] else {}}
+        return late if method.endswith("observe") else {}
+
+    result = await execute_provider_actions(
+        "openai", [{"type": "wait", "duration": 0}, {"type": "type", "text": "not sent"}], target, waiting, geometry=geometry
+    )
+    assert result["status"] == "partial" and result["results"][0]["error"]["code"] == "screenshot_failed"
+    assert result["results"][1]["error"]["code"] == "prior_action_failed"
+    # Without given geometry the picture is where the coordinates come from, so nothing starts.
+    with pytest.raises(AmplifierReachError) as missing:
+        await execute_provider_actions("openai", [{"type": "screenshot"}], target, execute)
+    assert missing.value.code == "screenshot_failed"
+
+
+@pytest.mark.asyncio
 async def test_batch_stops_after_partial_and_accounts_skipped_actions():
     calls = []
 

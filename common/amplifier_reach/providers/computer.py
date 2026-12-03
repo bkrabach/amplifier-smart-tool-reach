@@ -287,6 +287,16 @@ def _body(result):
     return result
 
 
+def _pictured(observation):
+    """An observation whose picture a provider action relies on: its coordinates and screenshots come from it."""
+    missing = _body(observation).get("screenshot_error")
+    if missing:
+        raise AmplifierReachError(
+            missing.get("code", "screenshot_failed"), missing.get("message", "The picture was not taken. Observe again.")
+        )
+    return observation
+
+
 def observation_geometry(observation):
     body = _body(observation)
     shot = body.get("screenshot", {})
@@ -362,7 +372,7 @@ async def execute_provider_actions(
     observed = await executor(f"{prefix}.observe", {"target": target, "screenshot": True})
     work = work or _body(observed).get("work")
     geometry = (
-        Geometry(**geometry) if isinstance(geometry, dict) else geometry or observation_geometry(observed)
+        Geometry(**geometry) if isinstance(geometry, dict) else geometry or observation_geometry(_pictured(observed))
     )
     results = []
     stopped = False
@@ -385,7 +395,7 @@ async def execute_provider_actions(
             action, params = normalize(provider, item, geometry, version=version)
             _require_features(action, params, advertised)
             if action in {"observe", "zoom"}:
-                value = await executor(f"{prefix}.observe", {"target": target, "screenshot": True})
+                value = _pictured(await executor(f"{prefix}.observe", {"target": target, "screenshot": True}))
                 if action == "zoom":
                     from PIL import Image
 
@@ -436,6 +446,8 @@ async def execute_provider_actions(
                         pause = min(0.2, params["seconds"] - elapsed)
                         await asyncio.sleep(pause)
                         elapsed += pause
+                    # A provider's wait ends in a picture of the result, and is not done without it.
+                    _pictured(_body(value).get("observation") or {})
                     value = {"status": "returned", "observation": value}
                 else:
                     value = await executor(

@@ -419,3 +419,31 @@ async def test_dashboard_goes_on_polling_after_a_request_that_never_answers(tmp_
         server.shutdown()
         server.server_close()
         engine.close()
+
+
+
+
+async def test_dashboard_says_when_the_picture_was_not_taken(tmp_path):
+    class Late(HighDpiNative):
+        def observe(self, target, screenshot=True):
+            return {"geometry": {"width": 100, "height": 50},
+                    "screenshot_error": {"code": "screenshot_failed", "message": "The picture was not taken in time."}}
+
+    engine = Engine(tmp_path, Late(), idle_seconds=0.01)
+    server = make_server(engine, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    token = engine.store.pair(engine.store.new_pairing_code(), "UI test")["token"]
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(**browser_options())
+            page = await browser.new_page()
+            await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await page.locator("#targets option").wait_for(state="attached")
+            await page.locator("#view").click()
+            await page.get_by_role("status").filter(has_text="The picture was not taken in time.").wait_for()
+            assert not await page.locator("#screen").is_visible()
+            await browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        engine.close()

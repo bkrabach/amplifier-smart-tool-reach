@@ -864,10 +864,13 @@ async def perform(
         return [api.TextPart(json.dumps(_json(payload), ensure_ascii=False)), *images]
 
     async def observe(arguments, _context):
-        parts = content(
-            await execute(f"{prefix}.observe", {"screenshot": bool(selection.get("images", True))})
-        )
+        observed = await execute(f"{prefix}.observe", {"screenshot": bool(selection.get("images", True))})
+        parts = content(observed)
         if (visual is True or role == "visual") and not any(part.type == "image" for part in parts):
+            late = (observed.get("result", observed) if isinstance(observed, dict) else {}).get("screenshot_error")
+            if late:
+                # The picture was asked for and not taken this time: that is not a setup problem.
+                raise api.ToolFailed(f"image_unavailable: {late.get('message', 'The picture was not taken; observe again.')}")
             raise api.ToolFailed(
                 "image_unavailable: this visual task needs actual screenshot bytes. Configure capture access or choose an explicitly text-only task."
             )
