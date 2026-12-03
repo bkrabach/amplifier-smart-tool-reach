@@ -144,7 +144,8 @@ computer.call("process.run", {"argv": ["shutdown", "/r", "/t", "0"]})
 report = computer.wait(since=before, timeout=600)
 ```
 
-`wait` polls the helper for at most `timeout` seconds and keeps four facts apart:
+`wait` polls the helper for at most `timeout` seconds, lets an attempt that is
+under way finish, and keeps four facts apart:
 
 | Field | Meaning |
 | --- | --- |

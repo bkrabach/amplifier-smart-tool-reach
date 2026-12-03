@@ -211,7 +211,8 @@ class AmplifierReach:
         while True:
             left = timeout - (time.monotonic() - began)
             try:
-                info = self.call("system.info", timeout=max(1, min(10, left)))
+                # Windows takes about two seconds to report a refused connection, so no attempt is shorter.
+                info = self.call("system.info", timeout=max(3, min(10, left)))
                 helper = {"reachable": True, "authenticated": True, "version": info.get("version"),
                           "started": info.get("helper_started")}
                 route = {"answered": True, "detail": "helper"}
