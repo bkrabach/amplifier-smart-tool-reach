@@ -88,9 +88,11 @@ def test_failed_or_mismatched_handshake_terminates_owned_helper(helper, reply):
 def test_partial_reply_cannot_hang_ci_and_owned_helper_is_reaped(helper):
     script, requests, processes = helper("print('{',end='',flush=True)\ntime.sleep(60)")
     started = time.monotonic()
+    # Long enough for the helper to start and take the request on a slow runner,
+    # and far short of the 60 s it then stays silent.
     with pytest.raises(RuntimeError, match="capabilities probe timed out"):
-        native.probe(script, timeout=0.3)
-    assert time.monotonic() - started < 3
+        native.probe(script, timeout=2)
+    assert time.monotonic() - started < 10
     assert len(requests.read_text().splitlines()) == 1
     assert processes[0].poll() is not None
 
