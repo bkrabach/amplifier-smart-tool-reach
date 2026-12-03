@@ -836,43 +836,71 @@
           await refresh();
         }
       }
-      const jobCommands = new Map();
-      async function showJobs(jobs) {
-        // Only a full-computer connection is told about jobs; the command line is read once per job.
-        for (const job of jobs)
-          if (!jobCommands.has(job.job))
-            jobCommands.set(job.job, ((await call("process.status", { job: job.job })).argv || []).join(" "));
-        $("jobList").replaceChildren(
-          ...jobs.map((job) => {
-            const row = document.createElement("li"),
-              command = document.createElement("code"),
-              since = document.createElement("span"),
-              stop = document.createElement("button");
-            command.textContent = jobCommands.get(job.job) || job.job;
-            since.className = "quiet";
-            since.textContent = job.started
-              ? "since " + new Date(job.started * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-              : "starting";
-            stop.textContent = "Stop";
+      const jobRows = new Map();
+      const shorten = (text, most) => (text.length > most ? text.slice(0, most - 1) + "…" : text);
+      function showJobs(jobs) {
+        // Only a full-computer connection is told about jobs. A row is made once and then left
+        // alone, so a focused or busy Stop button stays as it is from one poll to the next.
+        const running = new Set(jobs.map((job) => job.job));
+        for (const [id, known] of jobRows)
+          if (!running.has(id)) {
+            known.row.remove();
+            jobRows.delete(id);
+          }
+        for (const job of jobs) {
+          const started = job.started
+            ? "since " + new Date(job.started * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            : "starting";
+          if (jobRows.has(job.job)) {
+            jobRows.get(job.job).since.textContent = started;
+            continue;
+          }
+          const row = document.createElement("li"),
+            command = document.createElement("code"),
+            since = document.createElement("span"),
+            stop = document.createElement("button");
+          const name = (text) => {
+            command.textContent = shorten(text, 300);
+            command.title = shorten(text, 2000);
             // Several rows have a Stop button; a screen reader hears which program each one stops.
-            stop.setAttribute("aria-label", "Stop " + command.textContent);
-            stop.onclick = () =>
-              run(() =>
-                withButton(stop, async () => {
-                  await call("process.cancel", { job: job.job, timeout: 10 });
-                  status("Stopped a background program.");
-                  await control();
-                }),
-              );
-            row.append(command, since, stop);
-            return row;
-          }),
-        );
-        show("jobs", jobs.length > 0);
+            stop.setAttribute("aria-label", "Stop " + shorten(text, 120));
+          };
+          name(job.job);
+          // The command line is read once. Until it arrives, or if it cannot be read, the job's
+          // own name stands in, and nothing else on the page waits for it.
+          call("process.status", { job: job.job })
+            .then((state) => state.argv?.length && name(state.argv.join(" ")))
+            .catch(() => {});
+          since.className = "quiet";
+          since.textContent = started;
+          stop.textContent = "Stop";
+          stop.onclick = () =>
+            run(() =>
+              withButton(stop, async () => {
+                await call("process.cancel", { job: job.job, timeout: 10 });
+                status("Stopped a background program.");
+                await control();
+              }),
+            );
+          row.append(command, since, stop);
+          jobRows.set(job.job, { row, since });
+          $("jobList").append(row);
+        }
+        show("jobs", jobRows.size > 0);
       }
+      let controlling = false;
       async function control() {
+        if (controlling) return; // A slow connection must not stack one poll on another.
+        controlling = true;
+        try {
+          await controlOnce();
+        } finally {
+          controlling = false;
+        }
+      }
+      async function controlOnce() {
         const device = await call("control.status");
-        await showJobs(Array.isArray(device.jobs) ? device.jobs : []);
+        showJobs(Array.isArray(device.jobs) ? device.jobs : []);
         const activity = Array.isArray(device.activity) ? (device.activity.find(x => x.state === "cancelling") || device.activity.find(x => x.state === "working") || device.activity[0])?.state || "idle" : device.activity?.state || "idle";
         $("control").textContent = ({working: "Agent working", waiting: "Waiting while you use this device", cancelling: "Interrupting current work…", idle: "Ready"})[activity] || "Ready";
         if (!$("profileSetup").classList.contains("hidden")) {
