@@ -196,6 +196,20 @@ def test_a_lost_runner_is_reported_as_unknown_or_interrupted_never_as_done(engin
         os.killpg(job["pid"], 9)
 
 
+def test_a_damaged_record_is_an_unknown_outcome_not_a_missing_job_or_a_second_run(engine, tmp_path):
+    marker = tmp_path / "runs"
+    work = {"argv": [PYTHON, "-c", COUNTED, str(marker), "1", "0"]}
+    engine.call("process.start", work, request_id="lost-record")
+    assert ended(engine, "lost-record")["status"] == "completed"
+    (jobs._folder(engine.store.path, "lost-record") / "job.json").write_text("")
+    for method, params in (("process.status", {"job": "lost-record"}), ("process.start", work)):
+        with pytest.raises(AmplifierReachError) as unknown:
+            engine.call(method, params, request_id="lost-record")
+        assert unknown.value.code == "outcome_unknown" and unknown.value.details["effect"] == "unknown"
+    assert marker.read_text() == "ran\n"
+    assert engine.call("process.list") == []
+
+
 def test_remove_and_seven_day_retention(engine):
     running = engine.call("process.start", {"argv": [PYTHON, "-c", "import time;time.sleep(60)"]})["result"]
     old = engine.call("process.start", {"argv": [PYTHON, "-c", "print('old')"]})["result"]["job"]

@@ -79,10 +79,38 @@ def _read(path):
         return None
 
 
+def _sync(directory):
+    """Make a folder's new entries survive a power loss. Windows offers no such flush for a folder."""
+    if os.name != "nt":
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
 def _write(path, value):
+    # A record has to survive a power loss, not only a clean restart.
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value))
+    with open(temporary, "w") as stream:
+        stream.write(json.dumps(value))
+        stream.flush()
+        os.fsync(stream.fileno())
     temporary.replace(path)
+    _sync(path.parent)
+
+
+def _record(folder):
+    """A job's record, or None when there is no such job. A damaged record is not an absent one."""
+    job = _read(folder / "job.json")
+    if job is None and folder.exists():
+        raise AmplifierReachError(
+            "outcome_unknown",
+            "This job's record cannot be read, so whether its program ran cannot be established. "
+            "Inspect its effects, then use a new request ID for a fresh attempt.",
+            details={"effect": "unknown"},
+        )
+    return job
 
 
 def _work(params):
@@ -108,7 +136,7 @@ def _runner_alive(folder):
 def status(root, job_id):
     """Report what the job's folder shows now, including when its outcome cannot be known."""
     folder = _folder(root, job_id)
-    job = _read(folder / "job.json")
+    job = _record(folder)
     if job is None:
         raise _refuse("not_found", "No job with that ID is kept on this device. List jobs with process.list.")
     started = _read(folder / "started.json") or {}
@@ -150,7 +178,7 @@ def status(root, job_id):
 
 def existing(root, job_id, params):
     """The current state of the job this request already started, or None for new work."""
-    job = _read(_folder(root, job_id) / "job.json")
+    job = _record(_folder(root, job_id))
     if job is None:
         return None
     if job["digest"] != digest(_work(params)):
@@ -212,13 +240,18 @@ def start(root, job_id, params):
     folder = _folder(root, job_id)
     folder.parent.mkdir(mode=0o700, exist_ok=True)
     _prune(root)
-    folder.mkdir(mode=0o700)
+    # The folder appears under its own name only once its record is complete and on disk.
+    draft = folder.with_name(folder.name + ".starting")
+    shutil.rmtree(draft, ignore_errors=True)
+    draft.mkdir(mode=0o700)
     for name in ("stdout", "stderr"):
-        (folder / name).touch(mode=0o600)
+        (draft / name).touch(mode=0o600)
     _write(
-        folder / "job.json",
+        draft / "job.json",
         {"id": job_id, **work, "digest": digest(work), "created": time.time(), "boot": boot_identity()},
     )
+    draft.rename(folder)
+    _sync(folder.parent)
     runner = _spawn(folder)
     deadline = time.monotonic() + START_SECONDS
     while (state := status(root, job_id))["status"] == "starting" and time.monotonic() < deadline:
