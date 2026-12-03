@@ -168,62 +168,89 @@ def _sign_in_command(root, remote, executable):
     return command + (["--remote"] if remote else [])
 
 
+def _desktop_session():
+    """Whether this user has a desktop session on this device, also when asked from a shell outside it."""
+    if any(os.environ.get(name) for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP")):
+        return True
+    try:
+        # logind names the user's graphical session, if there is one.
+        answer = subprocess.run(["loginctl", "show-user", str(os.getuid()), "--value", "-p", "Display"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+        return answer.returncode == 0 and bool(answer.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _sign_in_entries(command):
-    """Where this user's sign-in keeps its list of programs, with the entry for this one first."""
+    """Where this user's sign-in keeps its list of programs, the fitting place first.
+
+    Without a command only the places are named, which is enough to read or remove an entry.
+    """
     if sys.platform == "win32":
         # conhost --headless runs a console program without showing a window at every sign-in.
-        text = "conhost.exe --headless " + subprocess.list2cmdline(command)
+        text = command and "conhost.exe --headless " + subprocess.list2cmdline(command)
         return [{"mechanism": "windows-run-key", "location": f"HKCU\\{RUN_KEY}\\{RUN_VALUE}", "text": text}]
     if sys.platform == "darwin":
         import plistlib
 
         path = Path.home() / "Library/LaunchAgents" / f"{LAUNCH_AGENT}.plist"
-        text = plistlib.dumps({"Label": LAUNCH_AGENT, "ProgramArguments": command, "RunAtLoad": True,
-                               "LimitLoadToSessionType": "Aqua"}).decode()
+        text = command and plistlib.dumps({"Label": LAUNCH_AGENT, "ProgramArguments": command, "RunAtLoad": True,
+                                           "LimitLoadToSessionType": "Aqua"}).decode()
         return [{"mechanism": "macos-launch-agent", "location": str(path), "text": text}]
     config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     # A desktop entry is read twice: as a string, where a backslash is written twice, and then as a
     # command line of quoted words, where a quotation mark takes a backslash and a percent sign is doubled.
-    quoted = " ".join('"' + part.replace('"', '\\\\"').replace("%", "%%") + '"' for part in command)
+    quoted = " ".join('"' + part.replace('"', '\\\\"').replace("%", "%%") + '"' for part in command or [])
     desktop = {"mechanism": "linux-desktop-autostart", "location": str(config / "autostart/amplifier-reach.desktop"),
-               "text": ("[Desktop Entry]\nType=Application\nName=Amplifier Reach\n"
-                        f"Comment=Start the Amplifier Reach helper at sign-in\nExec={quoted}\nNoDisplay=true\n")}
+               "text": command and ("[Desktop Entry]\nType=Application\nName=Amplifier Reach\n"
+                                    f"Comment=Start the Amplifier Reach helper at sign-in\nExec={quoted}\nNoDisplay=true\n")}
     # In a unit a dollar sign starts a variable and a percent sign a specifier; each is written twice.
     quoted = " ".join('"' + part.replace("%", "%%").replace("$", "$$").replace("\\", "\\\\").replace('"', '\\"') + '"'
-                      for part in command)
+                      for part in command or [])
     service = {"mechanism": "linux-systemd-user", "location": str(config / "systemd/user/amplifier-reach.service"),
-               "text": ("[Unit]\nDescription=Amplifier Reach helper\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\n"
-                        f"ExecStart={quoted}\n# The helper and its background jobs stay when this unit stops.\n"
-                        "KillMode=process\n\n[Install]\nWantedBy=default.target\n")}
+               "text": command and ("[Unit]\nDescription=Amplifier Reach helper\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\n"
+                                    f"ExecStart={quoted}\n# The helper and its background jobs stay when this unit stops.\n"
+                                    "KillMode=process\n\n[Install]\nWantedBy=default.target\n")}
     # A desktop sign-in starts the helper inside that session, so it sees the display. Without a
     # desktop, this user's systemd instance starts it at the first sign-in of any kind.
-    graphical = any(os.environ.get(name) for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"))
-    return [desktop, service] if graphical else [service, desktop]
+    return [desktop, service] if _desktop_session() else [service, desktop]
 
 
 def autostart(state_dir=None, *, enable=None, remote=False, executable=None):
     """Read or change whether this user's sign-in starts the installed helper. Off unless enabled.
 
-    The entry runs the same quiet start as installation ensure, on the same
-    state folder, so the device identity, pairings and settings stay as they
-    are. Nothing is started now and no other installation is touched.
+    The entry runs the same quiet start as installation ensure, on its default
+    port and on the same state folder, so the device identity, pairings and
+    settings stay as they are. Nothing is started now. A user has one entry:
+    enabling points it at this program and state folder, and disabling removes
+    it whichever installation wrote it, also after that program is gone.
     """
     root = Path(state_dir or state_directory()).expanduser().resolve()
-    command = _sign_in_command(root, remote, executable)
-    entries = _sign_in_entries(command)
+
+    def texts(flag):
+        """The entry for this program and state folder in each place, or nothing when no program is installed."""
+        try:
+            return {row["mechanism"]: row["text"] for row in _sign_in_entries(_sign_in_command(root, flag, executable))}
+        except AmplifierReachError:
+            if enable:
+                raise
+            return {}
+
+    wanted_text = texts(remote)
+    entries = _sign_in_entries(None)
     if sys.platform == "win32":
         import winreg
 
         def read(entry):
             try:
                 with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-                    return winreg.QueryValueEx(key, RUN_VALUE)[0]
+                    return str(winreg.QueryValueEx(key, RUN_VALUE)[0])
             except OSError:
                 return None
 
-        def write(entry):
+        def write(entry, text):
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-                winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, entry["text"])
+                winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, text)
 
         def remove(entry):
             if read(entry) is not None:
@@ -236,12 +263,15 @@ def autostart(state_dir=None, *, enable=None, remote=False, executable=None):
 
         def read(entry):
             location = Path(entry["location"])
-            return location.read_text() if location.exists() else None
+            # A unit that nothing wants any more is not started at sign-in.
+            if not location.is_file() or (entry["mechanism"] == "linux-systemd-user" and not wanted(entry).is_symlink()):
+                return None
+            return location.read_text(errors="replace")
 
-        def write(entry):
+        def write(entry, text):
             location = Path(entry["location"])
             location.parent.mkdir(parents=True, exist_ok=True)
-            write_durable(location, entry["text"])
+            write_durable(location, text)
             if entry["mechanism"] == "linux-systemd-user":
                 wanted(entry).parent.mkdir(parents=True, exist_ok=True)
                 if not wanted(entry).is_symlink():
@@ -251,17 +281,23 @@ def autostart(state_dir=None, *, enable=None, remote=False, executable=None):
             for path in (Path(entry["location"]), wanted(entry)):
                 path.unlink(missing_ok=True)
 
-    if enable and entries[0]["mechanism"].startswith("linux"):
-        # No Linux sign-in list carries a line break, and desktop sessions do not read \ $ and ` alike.
-        refused = "\n\r" + ("\\$`" if entries[0]["mechanism"] == "linux-desktop-autostart" else "")
+    if enable:
+        # An entry that is already there keeps its place: asking again from another shell must not move it.
+        entries.sort(key=lambda row: read(row) is None)
+        text, command = wanted_text[entries[0]["mechanism"]], _sign_in_command(root, remote, executable)
+        refused = {"linux-desktop-autostart": "\n\r\\$`", "linux-systemd-user": "\n\r"}.get(entries[0]["mechanism"], "")
         if any(mark in part for part in command for mark in refused):
+            # No Linux sign-in list carries a line break, and desktop sessions do not read \ $ and ` alike.
             raise AmplifierReachError("unsupported_path", "This sign-in entry cannot carry a path with a line break or, in a desktop "
                                       "session, a backslash, dollar sign or backtick. Use a program and state folder without them.")
+        if sys.platform == "win32" and len(text) > 260:
+            raise AmplifierReachError("unsupported_path", f"Windows runs a sign-in command of at most 260 characters; this one has "
+                                      f"{len(text)}. Use a shorter program or state folder path.")
     if enable is not None:
         for entry in entries[0 if enable is False else 1:]:
             remove(entry)
         if enable:
-            write(entries[0])
+            write(entries[0], text)
     entry = next((row for row in entries if read(row) is not None), entries[0])
     present = read(entry)
     result = {"status": "enabled" if present else "disabled", "enabled": bool(present),
@@ -269,14 +305,14 @@ def autostart(state_dir=None, *, enable=None, remote=False, executable=None):
     if present:
         # An entry written by another installation, or for another state folder, is there but is not this one.
         # Whether it also opens the remote listener is the entry's own option: either form is this installation's.
-        forms = {flag: next(row["text"] for row in _sign_in_entries(_sign_in_command(root, flag, executable))
-                            if row["mechanism"] == entry["mechanism"]) for flag in (False, True)}
+        forms = {flag: texts(flag).get(entry["mechanism"]) for flag in (False, True)}
         result["current"] = present in forms.values()
         if result["current"]:
             result["remote"] = present == forms[True]
         result["message"] = ("The next sign-in of this user starts the helper quietly with its existing identity and pairings."
                              if result["current"] else
-                             "Sign-in starts a helper, but not with this program and state folder. Enable again to point it here.")
+                             "Sign-in starts a helper, but not with this program and state folder. Enable to point it here, "
+                             "or disable to remove it.")
     return result
 
 
@@ -368,10 +404,13 @@ def diagnose(client=None, *, state_dir=None, executable=None, selection_error=No
     try:
         report["autostart"] = autostart(root, executable=executable)
         if report["autostart"].get("current") is False:
-            finding("stale_autostart", True, report["autostart"]["message"],
-                    f"Run `{typed} installation autostart --enable` to point sign-in at this program; pairings stay as they are.")
-    except AmplifierReachError as error:
-        report["autostart"] = {"status": "unavailable", "enabled": False, "error": error.as_dict()}
+            # It may be another installation's own entry, so this is pointed out and not called a fault.
+            finding("other_autostart", False, report["autostart"]["message"],
+                    f"If sign-in should start this program on {root}, run `{typed} installation autostart --enable`; "
+                    "if the entry is a leftover, `--disable` removes it. Pairings stay as they are either way.")
+    except (AmplifierReachError, OSError, ValueError) as error:
+        report["autostart"] = {"status": "unavailable", "enabled": None,
+                               "error": error.as_dict() if isinstance(error, AmplifierReachError) else {"code": "unreadable", "message": str(error)}}
     if client is None and selection_error is None:
         try:
             client = local_client(root, timeout=5)

@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import pytest
+from amplifier_reach import installation
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows console windows")
 
@@ -65,7 +66,8 @@ def test_headless_start_runs_the_program_and_shows_no_console_window(tmp_path):
     _winapi.CreateJunction(str(Path(sys._base_executable).parent), str(folder))
     try:
         marker = tmp_path / "headless marker"
-        entry = "conhost.exe --headless " + subprocess.list2cmdline([str(folder / "python.exe"), "-c", MARK, str(marker)])
+        entry = installation._sign_in_entries([str(folder / "python.exe"), "-c", MARK, str(marker)])[0]["text"]
+        assert entry.startswith("conhost.exe --headless ")
         headless = new_console_windows(entry, subprocess.DETACHED_PROCESS, marker)
     finally:
         folder.rmdir()

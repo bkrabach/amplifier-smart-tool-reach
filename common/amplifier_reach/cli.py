@@ -155,6 +155,9 @@ def main(argv=None):
             if args.action == "inspect":
                 result = inspect_installation(args.state_dir, executable=args.executable)
             elif args.action == "autostart":
+                if args.port != 7331 or (args.remote and not args.enable):
+                    raise AmplifierReachError("invalid_options", "Sign-in starts the helper on its default port; --remote belongs "
+                                              "to autostart --enable.")
                 result = autostart(args.state_dir, enable=True if args.enable else False if args.disable else None,
                                    remote=args.remote, executable=args.executable)
             elif args.action == "ensure":
