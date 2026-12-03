@@ -45,11 +45,15 @@ def _launcher(executable=None):
 def local_client(state_dir=None, *, timeout=None):
     root = Path(state_dir or state_directory()).expanduser().resolve()
     try:
-        connection = json.loads((root / "local-connection.json").read_text())
+        text = (root / "local-connection.json").read_text()
+        # A power loss can leave the file empty. It then holds nothing to preserve, and starting the helper writes it again.
+        connection = json.loads(text) if text.strip() else None
     except FileNotFoundError:
-        raise AmplifierReachError("not_running", "Start this installed Amplifier Reach helper.") from None
+        connection = None
     except (OSError, ValueError):
         raise AmplifierReachError("invalid_local_connection", "Preserve and repair this installation's local connection file.") from None
+    if connection is None:
+        raise AmplifierReachError("not_running", "Start this installed Amplifier Reach helper.")
     url = _local_url(connection)
     if not connection.get("device_id"):
         raise AmplifierReachError("invalid_local_connection", "This local connection is missing its device identity. Reopen its owning application.")

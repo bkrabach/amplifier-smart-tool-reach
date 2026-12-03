@@ -18,7 +18,9 @@ real operation from the actual calling host without repeated setup rituals.
   administration. It is an API scope, not an OS sandbox or harmless-web guarantee.
 - Pairing fixes the permitted mode; a new caller cannot raise it. Existing trusted
   links migrate as full-computer. Device names/identities and normal pairings
-  survive updates. Replaced identity does not silently inherit a link.
+  survive updates, restarts and a power loss. A helper whose saved state was
+  damaged still starts: it makes its own local link again and says so when it had
+  to replace its TLS identity. Replaced identity does not silently inherit a link.
 - Applications inspect and quietly reuse the authenticated local installation
   through public setup operations. Reuse does not replace its identity, listeners,
   browser registration or grants. A separately revocable integration link preserves
@@ -37,6 +39,7 @@ The extension receives a browser-scoped connection, not an unrestricted helper
 credential. Per-profile setup and identity follow [Control](control-and-scripting.md).
 A hosted internet relay remains optional future work.
 
-**Check:** fresh pairing and actual caller operation; reconnect/update; wrong
+**Check:** fresh pairing and actual caller operation; reconnect/update; a power
+cut seconds after the helper's first start; wrong
 identity and revoked token; browser-only rejection of every native escape; TLS and
 authentication through a loopback tunnel; actionable setup failure and recovery.

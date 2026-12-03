@@ -60,7 +60,14 @@ def write_durable(path, text):
         stream.write(text)
         stream.flush()
         os.fsync(stream.fileno())
-    temporary.replace(path)
+    for attempt in range(20):
+        try:
+            temporary.replace(path)
+            break
+        except PermissionError:  # Windows refuses while another process has the file open.
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
     sync_directory(path.parent)
 
 

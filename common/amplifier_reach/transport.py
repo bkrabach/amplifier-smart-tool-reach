@@ -4,6 +4,7 @@ import hashlib
 import json
 import socket
 import ssl
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -11,6 +12,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.state import write_durable
 
 
 def certificate(state_dir):
@@ -21,7 +23,19 @@ def certificate(state_dir):
 
     root = Path(state_dir)
     cert, key = root / "certificate.pem", root / "private-key.pem"
-    if not cert.exists() or not key.exists():
+
+    def usable():
+        try:
+            saved = x509.load_pem_x509_certificate(cert.read_bytes())
+            private = serialization.load_pem_private_key(key.read_bytes(), None)
+            return saved.public_key().public_numbers() == private.public_key().public_numbers()
+        except (OSError, ValueError, TypeError):
+            return False
+
+    if not usable():
+        if cert.exists() or key.exists():
+            # A power loss can leave these empty. The old identity is gone either way; say so, then start.
+            print(json.dumps({"tls_identity": "recreated", "message": "The saved certificate and key could not be used, so this device has a new TLS identity. Remote callers must pair with it again."}), file=sys.stderr)
         private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Amplifier Reach device")])
         now = datetime.now(timezone.utc)
@@ -36,13 +50,13 @@ def certificate(state_dir):
             .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
             .sign(private, hashes.SHA256())
         )
-        key.write_bytes(
+        write_durable(
+            key,
             private.private_bytes(
                 serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-            )
+            ).decode(),
         )
-        key.chmod(0o600)
-        cert.write_bytes(signed.public_bytes(serialization.Encoding.PEM))
+        write_durable(cert, signed.public_bytes(serialization.Encoding.PEM).decode())
     raw = ssl.PEM_cert_to_DER_cert(cert.read_text())
     return cert, key, hashlib.sha256(raw).hexdigest()
 
