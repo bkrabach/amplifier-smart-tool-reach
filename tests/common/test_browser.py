@@ -172,6 +172,33 @@ async def test_own_wheel_scroll_is_not_taken_for_a_person(browser):
 
 
 @pytest.mark.asyncio
+async def test_own_wheel_that_reaches_a_busy_page_late_is_still_its_own(browser):
+    target = await page(
+        browser, "<div style='height:5000px'>tall</div><button onclick=\"document.title='saved'\">Save</button>"
+    )
+    owned = browser._resolve(target).page
+    observed = await browser.observe(target, screenshot=False)
+    ref = next(e["ref"] for e in observed["elements"] if e["tag"] == "button")
+    # The page becomes busy for longer than the scroll waits, just before the wheel is sent.
+    await owned.evaluate(
+        """() => { const timer = setInterval(() => { if (globalThis.__reachActivity?.wheel) {
+             clearInterval(timer); const end = Date.now() + 1800; while (Date.now() < end); } }, 1); }"""
+    )
+    await browser.action(target, "scroll", {"origin": {"x": 150, "y": 200}, "delta_y": 120})
+    await owned.wait_for_function("scrollY >= 120")
+    await asyncio.sleep(0.3)
+    # The wheel arrived after the action ended. It is not a person's: the earlier reference still holds.
+    await browser.action(target, "click", {"ref": ref, "wait_seconds": 0})
+    assert (await browser.observe(target, screenshot=False))["title"] == "saved"
+    # A wheel that follows is a person's, as before.
+    await owned.mouse.wheel(0, 120)
+    await asyncio.sleep(0.3)
+    with pytest.raises(BrowserError) as error:
+        await browser.action(target, "click", {"selector": "button", "wait_seconds": 0})
+    assert error.value.code == "user_active"
+
+
+@pytest.mark.asyncio
 async def test_wheel_scroll_ends_when_the_page_never_reports_its_wheel(browser):
     frame = (
         "<iframe style='position:fixed;left:0;top:0;width:600px;height:400px' "
