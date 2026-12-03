@@ -212,10 +212,20 @@ def main():
             call("browser.close", {"target": opened})
         fixture_exe = compile_helper(Path(__file__).with_name("fixture.cs"), root / "fixture.exe", gui=True)
         fixture = subprocess.Popen([str(fixture_exe), str(root / "fixture-state.json")])
-        target = wait_for(
-            lambda: next((t for t in call("desktop.targets") if t["pid"] == fixture.pid), None),
-            "binary native fixture target",
-        )
+        listed = {}
+
+        def fixture_window():
+            if fixture.poll() is not None:
+                raise AssertionError(f"The fixture program ended with exit code {fixture.returncode} before its window")
+            windows = call("desktop.targets")
+            listed["windows"] = len(windows)
+            return next((t for t in windows if t["pid"] == fixture.pid), None)
+
+        try:
+            # A new program's first window has taken more than twenty seconds on a slow runner.
+            target = wait_for(fixture_window, "binary native fixture target", timeout=90)
+        except AssertionError as error:
+            raise AssertionError(f"{error}; the helper last listed {listed.get('windows')} windows") from None
         # A window that has just appeared may not answer accessibility requests yet. Observe until
         # it does, and keep what the first observations said.
         early = []
