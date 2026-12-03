@@ -63,7 +63,10 @@ def main(argv=None):
     manage = command_parser("manage")
     manage.add_argument("--section", default="workspace", choices=["workspace", "profiles", "access", "connections", "settings"])
     installation = command_parser("installation")
-    installation.add_argument("action", choices=["inspect", "ensure", "link"])
+    installation.add_argument("action", choices=["inspect", "ensure", "link", "autostart"])
+    switch = installation.add_mutually_exclusive_group()
+    switch.add_argument("--enable", action="store_true")
+    switch.add_argument("--disable", action="store_true")
     installation.add_argument("--executable")
     installation.add_argument("--remote", action="store_true")
     installation.add_argument("--timeout", type=float, default=30)
@@ -140,10 +143,23 @@ def main(argv=None):
             )
             result = client.call("system.info")
         elif args.command == "installation":
-            from amplifier_reach.installation import ensure_running, inspect_installation, local_client
+            from amplifier_reach.installation import (
+                autostart,
+                ensure_running,
+                inspect_installation,
+                local_client,
+            )
 
+            if (args.enable or args.disable) and args.action != "autostart":
+                raise AmplifierReachError("invalid_options", "--enable and --disable belong to installation autostart.")
             if args.action == "inspect":
                 result = inspect_installation(args.state_dir, executable=args.executable)
+            elif args.action == "autostart":
+                if args.port != 7331 or (args.remote and not args.enable):
+                    raise AmplifierReachError("invalid_options", "Sign-in starts the helper on its default port; --remote belongs "
+                                              "to autostart --enable.")
+                result = autostart(args.state_dir, enable=True if args.enable else False if args.disable else None,
+                                   remote=args.remote, executable=args.executable)
             elif args.action == "ensure":
                 result = ensure_running(args.state_dir, executable=args.executable, remote=args.remote,
                                         timeout=args.timeout, port=args.port)
@@ -226,7 +242,8 @@ def main(argv=None):
         # JSON escapes preserve Unicode titles through redirected Windows code pages.
         print(json.dumps(result, default=str))
         failure = incomplete_result(result)
-        if args.command in {"installation", "readiness"} and isinstance(result, dict) and result.get("ready") is False:
+        if (args.command in {"installation", "readiness"} and isinstance(result, dict) and result.get("ready") is False
+                and getattr(args, "action", None) != "autostart"):
             failure = result.get("error") or {"code": "needs_setup", "message": "The requested setup is not ready; inspect its issues before continuing."}
         if args.command == "wait" and not result["ready"]:
             failure = {"code": result["status"], "message": result["message"]}

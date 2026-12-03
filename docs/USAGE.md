@@ -184,9 +184,40 @@ native desktop as well.
 When the helper does not answer, Reach does not guess. From the caller it cannot
 tell a device that is off or still starting from one that waits for sign-in or
 one whose helper is not running. A refused connection shows only that the last
-hop of the route is up; through a tunnel, that hop is the tunnel. The helper
-starts when its user starts it, so after a restart `wait` reports `unreachable`
-until then.
+hop of the route is up; through a tunnel, that hop is the tunnel.
+
+The helper starts when its user starts it. To have sign-in start it, opt in on
+the device:
+
+```sh
+amplifier-reach installation autostart --enable --remote
+amplifier-reach installation autostart            # status
+amplifier-reach installation autostart --disable
+```
+
+The entry belongs to the signed-in user and needs no administrator rights. It
+runs the same quiet start as `installation ensure`, on its default port and on
+the same state folder, so the device identity, pairings and settings stay as
+they are. A user has one entry: `--enable` points it at this program and state
+folder, and `--disable` removes it whichever installation wrote it, also after
+that program is gone. The status says whether the entry starts this program on
+this state folder (`current`) and whether it also opens the remote listener
+(`remote`). Signing in is still the person's step: until someone signs in,
+`wait` reports `unreachable`.
+
+- **Windows** uses the user's Run key. A command longer than the 260 characters
+  Windows allows there is refused with `unsupported_path`.
+- **macOS** uses a per-user launch agent that opens the installed app quietly.
+- **Linux** uses the desktop session's autostart folder when the user has a
+  desktop session (asked of logind, so it also works over SSH), and otherwise a
+  systemd user unit. An entry that exists keeps its place; disable and enable
+  again to move it. A path with a line break is refused with `unsupported_path`,
+  and so is one with a backslash, dollar sign or backtick in a desktop session,
+  because desktop sessions do not read those alike.
+
+Windows (Startup apps) and macOS (Login Items) each have their own switch that
+can turn a sign-in entry off. Reach does not read those switches: if the helper
+does not come back after sign-in although the status says `enabled`, look there.
 
 ## Existing Edge profiles and browser investigation
 

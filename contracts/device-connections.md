@@ -26,6 +26,10 @@ real operation from the actual calling host without repeated setup rituals.
   browser registration or grants. A separately revocable integration link preserves
   other links and pending pairings. Readiness separates connection, setup and an
   observed target; unknown native readiness is not usable native control.
+- Starting the helper at sign-in is the user's choice, off until enabled and
+  removable again. It reuses the installation's state, so the device identity and
+  pairings are the same after a restart. Signing in and secure prompts remain the
+  person's steps.
 - A restart request is not a restart. Within a time limit the caller chooses,
   Reach reports separately whether the helper answers, whether the device's boot
   identity changed and whether its desktop is ready. When the helper does not
@@ -50,6 +54,7 @@ A hosted internet relay remains optional future work.
 
 **Check:** fresh pairing and actual caller operation; reconnect/update; a power
 cut seconds after the helper's first start; a restart that happened and a restart
-request that did not take effect; wrong
+request that did not take effect; the helper back after a restart and sign-in with
+the same identity and link; wrong
 identity and revoked token; browser-only rejection of every native escape; TLS and
 authentication through a loopback tunnel; actionable setup failure and recovery.
