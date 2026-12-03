@@ -312,7 +312,9 @@ async def test_dashboard_lists_background_programs_and_stops_one(tmp_path):
             # The command is shown as text, never as markup.
             assert "time.sleep(120)  # <b>nightly</b>" in await row.locator("code").text_content()
             assert await page.locator("#jobList b").count() == 0
-            await row.get_by_role("button", name="Stop").click()
+            stop = row.get_by_role("button", name="Stop")
+            assert "time.sleep(120)" in await stop.get_attribute("aria-label")
+            await stop.click()
             await page.locator("#jobs").wait_for(state="hidden", timeout=15_000)
             ended = await asyncio.to_thread(engine.call, "process.status", {"job": "dashboard job"})
             assert ended["status"] == "cancelled"
