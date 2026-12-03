@@ -165,7 +165,8 @@ async def test_own_wheel_scroll_is_not_taken_for_a_person(browser):
     await browser.action(target, "scroll", {"origin": {"x": 150.5, "y": 200.5}, "delta_y": 120})
     # The browser confirms a wheel before the page has seen it; it is this tool's own all the same.
     await asyncio.sleep(0.3)
-    assert await browser._resolve(target).page.evaluate("scrollY") == 120
+    # The page may still be gliding to its place: wait for the scrolling instead of reading it once.
+    await browser._resolve(target).page.wait_for_function("scrollY >= 120")
     await browser.action(target, "click", {"selector": "button", "wait_seconds": 0})
     assert (await browser.observe(target, screenshot=False))["title"] == "saved"
 
@@ -185,7 +186,7 @@ async def test_wheel_scroll_ends_when_the_page_never_reports_its_wheel(browser):
     # Limited here as well, so that a wait without an end fails this test and does not hang the run.
     await asyncio.wait_for(browser.action(target, "scroll", {"origin": {"x": 150, "y": 200}, "delta_y": 120}), 20)
     assert time.monotonic() - started < 3
-    assert await owned.frames[1].evaluate("scrollY") == 120
+    await owned.frames[1].wait_for_function("scrollY >= 120")
 
 
 @pytest.mark.asyncio

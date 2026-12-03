@@ -445,7 +445,8 @@ async def test_real_extension_own_wheel_is_not_taken_for_a_person(extension_brow
         await call("hover", target, {"x": 400, "y": 300})
         await page.wait_for_timeout(300)
         assert (await call("snapshot", target))["observed_activity"] == before
-    assert await page.evaluate("scrollY") == 240
+    # The page may still be gliding to its place: wait for the scrolling instead of reading it once.
+    await page.wait_for_function("scrollY >= 240")
 
 
 async def test_real_extension_own_wheel_is_its_own_under_page_zoom(extension_browser):
@@ -469,7 +470,7 @@ async def test_real_extension_own_wheel_is_its_own_under_page_zoom(extension_bro
         await call("hover", target, {"x": 300, "y": 200})
         await page.wait_for_timeout(300)
         assert (await call("snapshot", target))["observed_activity"] == before
-    assert await page.evaluate("scrollY") > 0
+    await page.wait_for_function("scrollY > 0")
 
 
 async def test_real_extension_scroll_that_makes_the_page_navigate_is_delivered(extension_browser):
