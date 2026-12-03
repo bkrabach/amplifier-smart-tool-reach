@@ -703,7 +703,15 @@ class BrowserManager:
             result["accessibility"] = None
             result["accessibility_reason"] = "This page did not provide an accessibility snapshot."
         if screenshot:
-            result["screenshot"] = await self._screenshot(record)
+            try:
+                result["screenshot"] = await self._screenshot(record)
+            except Exception as exc:
+                # The text and elements already read are worth having when the picture is late.
+                result["screenshot_error"] = {
+                    "code": "screenshot_failed",
+                    "message": f"The page's picture was not taken: {type(exc).__name__}. "
+                    "The rest of this observation is complete; observe again for the picture.",
+                }
         record.last_observed_activity = observed_activity
         record.observed_epoch = observed_epoch
         return result

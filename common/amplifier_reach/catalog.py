@@ -49,7 +49,7 @@ METHODS = {
         {"endpoint": "CDP HTTP/WebSocket URL"},
     ),
     "browser.observe": (
-        "Read structured page state and optional screenshot",
+        "Read structured page state and optional screenshot. If the picture cannot be taken the rest is still returned, with screenshot_error in place of screenshot",
         {"target": "page target", "screenshot": "boolean, default true"},
     ),
     "browser.action": (
