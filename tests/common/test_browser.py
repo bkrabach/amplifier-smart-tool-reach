@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import threading
+import time
 
 import pytest
 import pytest_asyncio
@@ -167,6 +168,51 @@ async def test_own_wheel_scroll_is_not_taken_for_a_person(browser):
     assert await browser._resolve(target).page.evaluate("scrollY") == 120
     await browser.action(target, "click", {"selector": "button", "wait_seconds": 0})
     assert (await browser.observe(target, screenshot=False))["title"] == "saved"
+
+
+@pytest.mark.asyncio
+async def test_wheel_scroll_ends_when_the_page_never_reports_its_wheel(browser):
+    frame = (
+        "<iframe style='position:fixed;left:0;top:0;width:600px;height:400px' "
+        "srcdoc=\"<div style='height:5000px'>tall</div>\"></iframe>"
+    )
+    target = await page(browser, frame)
+    owned = browser._resolve(target).page
+    await owned.frame_locator("iframe").locator("div").wait_for()
+    # The wheel goes to the frame, and this page has replaced the timer the wait would fall back on.
+    await owned.evaluate("() => { window.setTimeout = () => 0; }")
+    started = time.monotonic()
+    # Limited here as well, so that a wait without an end fails this test and does not hang the run.
+    await asyncio.wait_for(browser.action(target, "scroll", {"origin": {"x": 150, "y": 200}, "delta_y": 120}), 20)
+    assert time.monotonic() - started < 3
+    assert await owned.frames[1].evaluate("scrollY") == 120
+
+
+@pytest.mark.asyncio
+async def test_wheel_scroll_is_delivered_when_the_page_leaves_during_the_wait(browser):
+    target = await page(browser, "<p>start</p>")
+    owned = browser._resolve(target).page
+    frame = (
+        "<iframe style='position:fixed;left:0;top:0;width:600px;height:400px' "
+        "srcdoc=\"<div style='height:5000px'>tall</div>\"></iframe>"
+    )
+
+    async def fulfil(route):
+        leaving = "leaving" in route.request.url
+        script = "<script>window.leave=()=>setTimeout(()=>{location.href='https://nav.test/arrived'},250)</script>"
+        await route.fulfill(
+            body=f"<title>{'leaving' if leaving else 'arrived'}</title>{frame + script if leaving else '<p>arrived</p>'}",
+            content_type="text/html",
+        )
+
+    await owned.context.route("https://nav.test/**", fulfil)
+    for _ in range(2):
+        await browser.action(target, "navigate", {"url": "https://nav.test/leaving"})
+        await owned.frame_locator("iframe").locator("div").wait_for()
+        # The wheel goes to the frame, so this page waits for one that never comes, and leaves meanwhile.
+        await owned.evaluate("leave()")
+        await browser.action(target, "scroll", {"origin": {"x": 150, "y": 200}, "delta_y": 120})
+        await owned.wait_for_url("https://nav.test/arrived")
 
 
 @pytest.mark.asyncio

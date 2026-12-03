@@ -448,6 +448,51 @@ async def test_real_extension_own_wheel_is_not_taken_for_a_person(extension_brow
     assert await page.evaluate("scrollY") == 240
 
 
+async def test_real_extension_own_wheel_is_its_own_under_page_zoom(extension_browser):
+    context, call = extension_browser
+    await context.route(
+        "https://wheel.test/**",
+        lambda route: route.fulfill(
+            body='<title>Wheel fixture</title><body style="height:3000px"><p>Tall page</p>', content_type="text/html"
+        ),
+    )
+    page = await context.new_page()
+    await page.goto("https://wheel.test/zoomed")
+    target = next(t for t in await call("tabs") if t["url"] == page.url)
+    options = next(p for p in context.pages if p.url.endswith("/options.html"))
+    await options.evaluate("([tab, factor]) => chrome.tabs.setZoom(tab, factor)", [target["tab_id"], 1.1])
+    await page.wait_for_function("devicePixelRatio > 1.05")
+    # At 110% the browser reports this wheel one pixel short of the requested position.
+    for origin in ({"x": 13, "y": 91}, {"x": 19, "y": 133}):
+        before = (await call("snapshot", target))["observed_activity"]
+        await call("scroll", target, {"origin": origin, "delta_y": 120})
+        await call("hover", target, {"x": 300, "y": 200})
+        await page.wait_for_timeout(300)
+        assert (await call("snapshot", target))["observed_activity"] == before
+    assert await page.evaluate("scrollY") > 0
+
+
+async def test_real_extension_scroll_that_makes_the_page_navigate_is_delivered(extension_browser):
+    context, call = extension_browser
+
+    async def fulfil(route):
+        leaving = "leaving" in route.request.url
+        script = "<script>addEventListener('wheel',()=>{location.href='https://wheel.test/arrived'},{passive:true})</script>"
+        await route.fulfill(
+            body=f'<title>{"leaving" if leaving else "arrived"}</title><body style="height:3000px">x{script if leaving else ""}',
+            content_type="text/html",
+        )
+
+    await context.route("https://wheel.test/**", fulfil)
+    page = await context.new_page()
+    for _ in range(3):
+        await page.goto("https://wheel.test/leaving")
+        target = next(t for t in await call("tabs") if t["url"] == page.url)
+        # The wheel arrives and the page leaves: there is no document left to confirm it, and that is no failure.
+        assert (await call("scroll", target, {"origin": {"x": 150, "y": 200}, "delta_y": 120}))["delivery"] == "cdp"
+        await page.wait_for_url("https://wheel.test/arrived")
+
+
 async def test_real_extension_drag_longer_than_two_seconds_still_owns_its_release(extension_browser):
     context, call = extension_browser
     # Each move keeps the page busy, so the release arrives well after the press.

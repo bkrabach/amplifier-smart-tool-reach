@@ -382,11 +382,21 @@ async function trusted(request, command) {
     // page has matched it (half a second at most, for a wheel that went to
     // another document), or it arrives after this request and counts as a
     // person's input.
+    let gone = false;
     for (let tries = 0; seenLater && tries < 50; tries++) {
-      if ((await expect([])).pending < pending) break;
+      try {
+        if ((await expect([])).pending < pending) break;
+      } catch (e) {
+        if (["human_requested", "stale_connection", "expired"].includes(e.code))
+          throw e;
+        // The wheel made the page navigate: it was delivered, and no document
+        // is left to ask.
+        gone = true;
+        break;
+      }
       await new Promise((done) => setTimeout(done, 10));
     }
-    await activityCheck();
+    if (!gone) await activityCheck();
   };
   const held = [];
   let button = null,

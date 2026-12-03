@@ -971,7 +971,12 @@ class BrowserManager:
                 # or the wheel arrives after this action and counts as a person's input.
                 await page.evaluate(_WHEEL_SEEN)
                 await page.mouse.wheel(float(p.get("delta_x", 0)), float(p.get("delta_y", 500)))
-                await page.evaluate("() => globalThis.__reachActivity?.wheel")
+                try:
+                    # The wheel is delivered. A page can replace its timers, and a wheel can make it
+                    # navigate, so the wait is limited here too and its failure is not the action's.
+                    await asyncio.wait_for(page.evaluate("() => globalThis.__reachActivity?.wheel"), 1)
+                except Exception:
+                    pass
                 return {"delivery": "browser_protocol", "origin": p["origin"]}
             x, y = float(p.get("delta_x", p.get("x", 0))), float(p.get("delta_y", p.get("y", 500)))
             if p.get("selector") or p.get("ref"):
