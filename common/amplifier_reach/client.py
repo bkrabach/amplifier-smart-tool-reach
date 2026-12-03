@@ -19,6 +19,10 @@ CALLER_METHODS = {
     "caller.connections": ("List saved device names and identities without credentials", {}),
     "caller.readiness": ("Inspect the selected helper without input or permission prompts", {"require_native": "boolean", "profile_id": "optional connected profile identity"}),
     "caller.handoff": ("Open authenticated device configuration through a one-use URL", {"section": "workspace, profiles, access, connections or settings"}),
+    "caller.diagnose": (
+        "One report of the program in use, other programs of its name on PATH, versions, state folder, connection and desktop readiness, with repairs that keep pairings and settings",
+        {},
+    ),
     "caller.wait": (
         "Wait, within a time limit, for the selected helper to answer, and report separately whether it answered, whether the device restarted and whether its desktop is ready",
         {
@@ -118,7 +122,8 @@ class AmplifierReach:
     def call(self, method, params=None, *, request_id=None, timeout=None):
         if method in CALLER_METHODS:
             function = {"caller.connections": self.connections, "caller.readiness": self.readiness,
-                        "caller.handoff": self.handoff, "caller.wait": self.wait}[method]
+                        "caller.handoff": self.handoff, "caller.wait": self.wait,
+                        "caller.diagnose": self.diagnose}[method]
             return function(**(params or {}))
         if not self.token:
             raise AmplifierReachError(
@@ -263,6 +268,12 @@ class AmplifierReach:
         return {"status": status, "ready": status == "ready", "message": message,
                 "waited_seconds": round(time.monotonic() - began, 1),
                 "helper": helper, "boot": boot, "desktop": desktop, "route": route, "target_verified": False}
+
+    def diagnose(self):
+        """Report this caller's program, state and connection with a repair for each finding."""
+        from amplifier_reach.installation import diagnose
+
+        return diagnose(self, state_dir=self.state_dir)
 
     def handoff(self, section="workspace"):
         # Authenticate identity before handing a navigation URL to another surface.

@@ -347,9 +347,13 @@ def serve(host="127.0.0.1", port=7331, state_dir=None, tls=False, open_browser=F
     engine.store.set(
         "connection", {"url": route, "fingerprint": endpoint.fingerprint, "remote": bool(tls or remote)}
     )
+    from amplifier_reach.installation import running_notice, this_command_text
+
     print(
         json.dumps(
             {
+                "running": True,
+                "dashboard_command": this_command_text() + " open",
                 "listening": f"{scheme}://{host}:{server.server_port}",
                 "pairing_code": code,
                 "remote_url": route,
@@ -359,6 +363,8 @@ def serve(host="127.0.0.1", port=7331, state_dir=None, tls=False, open_browser=F
         ),
         flush=True,
     )
+    # The line above is for programs. This one is for the person looking at the window.
+    print(running_notice(), file=sys.stderr, flush=True)
     if open_browser:
         from amplifier_reach.dashboard import open_dashboard
 

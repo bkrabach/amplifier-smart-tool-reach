@@ -20,19 +20,23 @@ def access_mode(value):
     return value
 
 
+def default_state_directories():
+    """This user's state folder under the current name and under the earlier one."""
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
+        return base / "Amplifier Reach", base / "Reach"
+    if sys.platform == "darwin":
+        base = Path.home() / "Library/Application Support"
+        return base / "Amplifier Reach", base / "Reach"
+    base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return base / "amplifier-reach", base / "reach"
+
+
 def state_directory():
     explicit = os.getenv("AMPLIFIER_REACH_STATE_DIR") or os.getenv("REACH_STATE_DIR")
     if explicit:
         return Path(explicit).expanduser()
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
-        current, legacy = base / "Amplifier Reach", base / "Reach"
-    elif sys.platform == "darwin":
-        base = Path.home() / "Library/Application Support"
-        current, legacy = base / "Amplifier Reach", base / "Reach"
-    else:
-        base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-        current, legacy = base / "amplifier-reach", base / "reach"
+    current, legacy = default_state_directories()
     # Keep identity, pairings and certificates where an existing installation
     # wrote them. Do not copy a live database or create two authorities.
     return legacy if not (current / "reach.sqlite3").exists() and (legacy / "reach.sqlite3").exists() else current

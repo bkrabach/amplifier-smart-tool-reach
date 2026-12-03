@@ -189,7 +189,8 @@ def test_caller_method_discovery_preserves_catalog_shape_and_calls_advertised_re
     assert all(set(row) == {"method", "description", "arguments", "model_backed"}
                and isinstance(row["arguments"], dict) and row["model_backed"] is False for row in rows)
     helper_names = {row["method"] for row in helper["methods"]}
-    assert set(indexed) - helper_names == {"caller.connections", "caller.readiness", "caller.handoff", "caller.wait"}
+    assert set(indexed) - helper_names == {"caller.connections", "caller.readiness", "caller.handoff", "caller.wait",
+                                           "caller.diagnose"}
     assert discovered["capabilities"] == helper["capabilities"]
     message["params"] = {"name": "amplifier_reach_call", "arguments": {"method": indexed["caller.readiness"]["method"]}}
     ready = dispatch(client, message)["result"]

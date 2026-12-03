@@ -86,6 +86,7 @@ def main():
             )
             startup = json.loads(process.stdout.readline())
             assert startup["listening"].startswith("http://127.0.0.1:")
+            assert startup["running"] is True and startup["dashboard_command"].endswith(" open")
             return json.loads((state / "local-connection.json").read_text())
 
         def call(method, params=None):
@@ -182,7 +183,7 @@ def main():
             names = {row["method"] for row in methods}
             assert len(names) == len(methods)
             assert {"system.info", "desktop.foreground", "caller.connections", "caller.readiness", "caller.handoff",
-                    "caller.wait", "process.start"} <= names
+                    "caller.wait", "caller.diagnose", "process.start"} <= names
             assert info["boot_id"] and info["helper_started"]
             assert all(isinstance(row["arguments"], dict) and row["model_backed"] is False for row in methods)
             page = call("browser.open")["result"]["target"]

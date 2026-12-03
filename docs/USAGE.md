@@ -27,6 +27,28 @@ Host/Origin checks and no forwarding trust. An SSH tunnel encrypts the wire but
 does not authenticate other local clients: keep the bearer credential private.
 A TLS endpoint remains available when local encryption is wanted.
 
+## Check an installation
+
+When a command behaves unlike the version you installed, ask one question:
+
+```sh
+amplifier-reach diagnose
+amplifier-reach --device laptop diagnose
+```
+
+The report names the program that is running and its state folder, lists every
+`amplifier-reach` on PATH and every `reach` (the tool's earlier name) with its
+version, and shows what the selected connection reaches: the helper and its
+version, the boot identity, native desktop readiness and the route. Each finding
+has a `repair` that leaves pairings and settings where they are. A program of
+another version that a typed name would run is a `problem`; one further down PATH
+is a `note`. The command exits nonzero when a finding is a problem. It starts and
+changes nothing; it runs each program it finds on PATH with `--version` only.
+
+Starting a helper prints one line of JSON for programs, with `running` and the
+`dashboard_command`, and one sentence for the person at the device. If no
+dashboard appears, that command opens it.
+
 ## Targets, actions and results
 
 Use returned target identities; do not substitute the foreground window when a
