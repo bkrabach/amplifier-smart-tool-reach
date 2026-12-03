@@ -107,8 +107,12 @@ program did before starting it again under a new request ID.
 Interrupt cancels every running job; an Interrupt of scope `task:ID` cancels the
 jobs started with that `task`. The Interrupt returns at once and lists those jobs;
 each reports `cancelled` moments later. An `unknown` job cannot be cancelled,
-because nothing is left that could end its program. A program that moved itself to another session or
-group is not followed. On Windows, cancellation is a forced end of the process tree.
+because nothing is left that could end its program.
+
+A program that moved itself to another session or group is not followed. On
+Windows, cancellation is a forced end of the process tree. Ending the helper by
+itself leaves its jobs running; ending the helper's whole process tree on Windows
+(`taskkill /T`) ends its jobs too, and they then report `unknown`.
 
 Output is read as UTF-8 text, with other bytes replaced. Each state also names the
 two output files (`stdout_path`, `stderr_path`); read one with `files.read` for

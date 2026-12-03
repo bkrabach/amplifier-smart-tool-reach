@@ -40,14 +40,15 @@ def boot_identity():
                     ("zone_bias", ctypes.c_int64),
                     ("zone_id", ctypes.c_uint32),
                     ("reserved", ctypes.c_uint32),
-                    ("boot_bias", ctypes.c_uint64),
-                    ("sleep_bias", ctypes.c_uint64),
+                    ("boot_bias", ctypes.c_int64),
+                    ("sleep_bias", ctypes.c_int64),
                 ]
 
             info = TimeOfDay()
             if ctypes.windll.ntdll.NtQuerySystemInformation(3, ctypes.byref(info), ctypes.sizeof(info), None):
                 return None
-            # Setting the clock moves the boot time and its bias together; their difference stays put.
+            # Setting the clock moves the boot time and its bias together. Their difference
+            # stays put; it is the time Windows itself reports as the last boot.
             return f"windows-{info.boot - info.boot_bias}"
         if sys.platform == "darwin":
             value = subprocess.run(
