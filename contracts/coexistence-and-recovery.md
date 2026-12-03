@@ -12,7 +12,8 @@ not future authority. These rules apply to direct, scripted and model-backed use
 - Ordinary activity clears automatically. Re-observe before continuing; synthetic
   input must not indefinitely pause its own task. Report yielded/no-input separately
   from interrupted/partially delivered input.
-- Interrupt cancels affected active and queued work. Late requests from that work
+- Interrupt cancels affected active and queued work, including background jobs
+  in its scope. A job otherwise outlives its caller. Late requests from that work
   cannot revive after idle, reconnect or restart. Preserve only cancellation and
   outcome information needed for correctness; no durable stopped latch or required
   human Resume. A fresh attempt may be initiated autonomously after idle/readback.
@@ -26,5 +27,5 @@ not future authority. These rules apply to direct, scripted and model-backed use
   selected work. No creator-only ownership or separate recovery approval.
 
 **Check:** unrelated background work; real human yield and idle retry; interruption
-of queued input, held keys and a batch; no late action after reconnect; a fresh
+of queued input, held keys, a batch and a background job; no late action after reconnect; a fresh
 attempt succeeds without Resume; screenshot content and user focus remain intact.

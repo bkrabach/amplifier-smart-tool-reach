@@ -62,6 +62,66 @@ choosing a new action.
 `Amplifier Reach` connects to a persistent helper. Closing a dashboard view leaves the target
 running. `browser.close` closes the selected tab, including a borrowed tab.
 
+## Programs and background jobs
+
+`process.run` runs a program and waits for it, up to its `timeout`. At the timeout
+the program is ended and the error carries the output written so far.
+
+For work that may outlast one call, start a background job. The request ID you
+supply is the job ID. Repeating it with the same arguments returns that job's
+current state and never runs the program a second time, so a lost response is
+safe to repeat:
+
+```sh
+amplifier-reach --device laptop call process.start --request-id nightly-build \
+  --params '{"argv": ["make", "all"], "cwd": "/home/me/project"}'
+amplifier-reach --device laptop call process.wait --params '{"job": "nightly-build", "timeout": 60}'
+```
+
+```python
+computer = AmplifierReach(device="laptop")
+computer.start_job(["make", "all"], cwd="/home/me/project", request_id="nightly-build")
+for piece in computer.follow_job("nightly-build"):
+    print(piece["stdout"], end="")
+print(piece["status"], piece.get("returncode"))
+```
+
+The job runs on the device, outside the helper. It keeps running when the caller
+disconnects and when the helper stops or is updated. Connect again, from any
+full-computer caller, and continue from the last offsets you received:
+`process.wait` and `process.output` return `stdout_offset` and `stderr_offset` for
+the next call. `process.list` finds jobs whose ID you no longer have.
+
+| Status | Meaning |
+| --- | --- |
+| `starting`, `running` | The program has not ended. |
+| `completed`, `failed` | It ended; `returncode` is its exit status. `failed` without a `returncode` means it could not be started. |
+| `cancelled` | `process.cancel` or an Interrupt ended it. |
+| `interrupted` | The device restarted before it finished. Output saved before the restart is kept. |
+| `unknown` | Its runner ended without recording a result. The program may still be running; the message names its process ID. |
+
+`interrupted` and `unknown` are never reported as a completion. Inspect what the
+program did before starting it again under a new request ID.
+
+`process.cancel` ends the program and the processes in its group. A device
+Interrupt cancels every running job; an Interrupt of scope `task:ID` cancels the
+jobs started with that `task`. The Interrupt returns at once and lists those jobs;
+each reports `cancelled` moments later. An `unknown` job cannot be cancelled,
+because nothing is left that could end its program.
+
+A program that moved itself to another session or group is not followed. On
+Windows, cancellation is a forced end of the process tree. Ending the helper by
+itself leaves its jobs running; ending the helper's whole process tree on Windows
+(`taskkill /T`) ends its jobs too, and they then report `unknown`.
+
+Output is read as UTF-8 text, with other bytes replaced. Each state also names the
+two output files (`stdout_path`, `stderr_path`); read one with `files.read` for
+its exact bytes. Output is written straight to those files and is not capped, so
+cancel a job that writes without end. A job's record is flushed to disk when it
+changes, and its output every five seconds and when the program ends, so a power
+loss costs at most the last seconds of a running job's output. Ended jobs and their output are kept for
+seven days, or until `process.remove`.
+
 ## Existing Edge profiles and browser investigation
 
 Run `amplifier-reach setup extension` on the target. It stages the bundled

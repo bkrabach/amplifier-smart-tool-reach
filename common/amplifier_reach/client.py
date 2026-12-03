@@ -213,6 +213,37 @@ class AmplifierReach:
     async def abatch(self, steps, **kwargs):
         return await asyncio.to_thread(self.batch, steps, **kwargs)
 
+    def start_job(self, argv, *, cwd=None, task=None, request_id=None):
+        """Start a program as a background job that outlives this call, caller and helper.
+
+        The receipt's result names the job. Repeating request_id returns that
+        job's current state; the program is never started a second time.
+        """
+        params = {"argv": list(argv)}
+        if cwd is not None:
+            params["cwd"] = cwd
+        if task is not None:
+            params["task"] = task
+        return self.call("process.start", params, request_id=request_id)
+
+    def follow_job(self, job, *, stdout_offset=0, stderr_offset=0, wait=30):
+        """Yield a job's state with each new piece of output until it has ended.
+
+        After a lost connection, call again with the offsets of the last item
+        received. The job kept running on the device and nothing runs again.
+        """
+        while True:
+            state = self.call(
+                "process.wait",
+                {"job": job, "timeout": wait, "stdout_offset": stdout_offset, "stderr_offset": stderr_offset},
+                timeout=wait + 30,
+            )
+            stdout_offset, stderr_offset = state["stdout_offset"], state["stderr_offset"]
+            yield state
+            if (state["status"] not in {"starting", "running"}
+                    and stdout_offset >= state["stdout_bytes"] and stderr_offset >= state["stderr_bytes"]):
+                return
+
     def resume(self, scope="device"):
         state = self.call("control.status", {"scope": scope})
         return self.call("control.resume", {"scope": scope, "generation": state["generation"]})

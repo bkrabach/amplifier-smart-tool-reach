@@ -31,6 +31,12 @@ or hidden paid calls. CLI, MCP, UI, scripts and internal agents use that same pa
   stop dependent actions after failure and preserve each executed/skipped result.
   They obey [coexistence](coexistence-and-recovery.md), with no implied transaction
   or rollback. Uncertain effects require readback before replay.
+- A program runs within one call or as a background job. A job is named by its
+  request identity: a repeated submission returns the existing job and never runs
+  it twice. Its incremental output, exit status and completion stay on the device,
+  readable after the caller disconnects or the helper restarts. A job whose outcome
+  cannot be established reports interrupted (the device restarted) or unknown,
+  never a guessed completion.
 - Return dispatch, delivered input and observed effect distinctly, with artifacts,
   partial results and a useful remedy. Successful dispatch/model completion alone
   never proves the requested application outcome.
@@ -38,4 +44,5 @@ or hidden paid calls. CLI, MCP, UI, scripts and internal agents use that same pa
 **Check:** no-model workflows through library/CLI/MCP; duplicate URLs and stale
 frames; unsaved forms and discarded tabs without reload; downloads correlated by
 ID; network capture before/after load; crop/DPI/zoom targeting; partial batches and
-lost mutation responses; real native keyboard zoom to 200%.
+lost mutation responses; real native keyboard zoom to 200%; a background job
+followed across a caller disconnect and a helper restart without a second run.

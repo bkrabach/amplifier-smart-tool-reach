@@ -42,6 +42,63 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def sync_directory(directory):
+    """Make a folder's new entries survive a power loss. Windows offers no such flush for a folder."""
+    if os.name != "nt":
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def write_durable(path, text):
+    """Replace a private state file so a power loss leaves its old or its new content, never an empty file."""
+    path = Path(path)
+    temporary = path.with_name(path.name + ".tmp")
+    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+    sync_directory(path.parent)
+
+
+def try_lock(stream):
+    """Take an exclusive lock on an open file without waiting; False when another process holds it.
+
+    The lock belongs to the process and ends with it, so it also shows whether its holder is alive.
+    """
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            if stream.seek(0, 2) == 0:
+                stream.write(b"\0")
+                stream.flush()
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def unlock(stream):
+    if os.name == "nt":
+        import msvcrt
+
+        stream.seek(0)
+        msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(stream, fcntl.LOCK_UN)
+
+
 class Store:
     def __init__(self, path=None):
         self.path = Path(path or state_directory())
