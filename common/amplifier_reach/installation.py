@@ -163,6 +163,16 @@ def this_command_text():
     return subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
 
 
+def _as_listed(path):
+    """The file under the name its folder lists: on Windows shutil.which spells the extension as PATHEXT does."""
+    folder, name = os.path.split(os.path.abspath(path))
+    try:
+        listed = next(entry for entry in os.listdir(folder) if os.path.normcase(entry) == os.path.normcase(name))
+    except (OSError, StopIteration):
+        listed = name
+    return os.path.join(folder, listed)
+
+
 def _commands_on_path():
     """Every program on PATH named amplifier-reach, or reach as this tool was once called."""
     found, seen = [], set()
@@ -173,7 +183,7 @@ def _commands_on_path():
             if not path or os.path.normcase(os.path.abspath(path)) in seen:
                 continue
             seen.add(os.path.normcase(os.path.abspath(path)))
-            row = {"name": name, "path": os.path.abspath(path), "first_on_path": first, "version": None}
+            row = {"name": name, "path": _as_listed(path), "first_on_path": first, "version": None}
             first = False
             try:
                 # Asking a program of this name for its version runs it; nothing else is asked of it.
