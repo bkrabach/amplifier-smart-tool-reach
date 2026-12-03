@@ -151,6 +151,21 @@ def test_interrupt_cancels_jobs_in_its_scope_only(engine):
     assert ended(engine, fresh)["stdout"].strip() == "fresh"
 
 
+def test_interrupt_arriving_while_a_job_starts_cancels_it(engine, monkeypatch):
+    start = jobs.start
+
+    def start_then_interrupt(root, job_id, params):
+        state = start(root, job_id, params)
+        engine.store.stop("device")
+        return state
+
+    monkeypatch.setattr(jobs, "start", start_then_interrupt)
+    with pytest.raises(AmplifierReachError) as stopped:
+        engine.call("process.start", {"argv": [PYTHON, "-c", "import time;time.sleep(60)"]}, request_id="late")
+    assert stopped.value.code == "human_requested" and stopped.value.details["effect"] == "unknown"
+    assert ended(engine, "late")["status"] == "cancelled"
+
+
 def test_a_lost_runner_is_reported_as_unknown_or_interrupted_never_as_done(engine, tmp_path):
     job = engine.call("process.start", {"argv": [PYTHON, "-c", "import time;time.sleep(60)"]})["result"]
     folder = jobs._folder(engine.store.path, job["job"])
@@ -166,7 +181,7 @@ def test_a_lost_runner_is_reported_as_unknown_or_interrupted_never_as_done(engin
         time.sleep(0.05)
     assert state["status"] == "unknown" and str(job["pid"]) in state["message"]
     assert "returncode" not in state
-    assert engine.call("process.cancel", {"job": job["job"]})["cancellation"] == "not_needed"
+    assert engine.call("process.cancel", {"job": job["job"]})["cancellation"] == "unavailable"
     # The same record read after a restart of the device: the program cannot have survived.
     record = json.loads((folder / "job.json").read_text())
     (folder / "job.json").write_text(json.dumps({**record, "boot": "an-earlier-boot"}))

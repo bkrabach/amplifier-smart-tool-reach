@@ -146,7 +146,7 @@ METHODS = {
         },
     ),
     "process.cancel": (
-        "End a job's program and the processes in its group, then report the job's state under state. cancellation is not_needed when the job had already ended",
+        "End a job's program and the processes in its group, then report the job's state under state. cancellation is requested, not_needed (the job had already ended) or unavailable (its status is unknown: no runner is left to end the program)",
         {"job": "job ID from process.start", "timeout": "seconds to wait for the program to end, 0 to 120; default 10"},
     ),
     "process.list": ("List the jobs kept on this device with their current state, oldest first", {}),

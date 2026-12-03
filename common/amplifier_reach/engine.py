@@ -738,6 +738,9 @@ class Engine:
                 try:
                     self._check_control(scopes, snapshot)
                 except AmplifierReachError as error:
+                    if method == "process.start":
+                        # An Interrupt that arrived while the job was starting covers it as well.
+                        await self._invoke(jobs.cancel, self.store.path, request_id)
                     error.details.update(effect="unknown", request_id=request_id, partial_result=result)
                     raise
                 self.store.finish_operation(request_id, receipt)
@@ -912,7 +915,8 @@ class Engine:
             await asyncio.sleep(0.1)
         if method == "process.cancel":
             # The job's own status sits one level down: a cancellation that worked is not a failed call.
-            return {"job": state["job"], "cancellation": "requested" if requested else "not_needed", "state": state}
+            outcome = "requested" if requested else "unavailable" if state["status"] == "unknown" else "not_needed"
+            return {"job": state["job"], "cancellation": outcome, "state": state}
         return await self._invoke(jobs.output, root, job, **reading)
 
     async def _batch(self, params, request_id, mode, snapshot):
