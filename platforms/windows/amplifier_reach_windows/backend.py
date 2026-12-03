@@ -34,6 +34,7 @@ class ActivityInterrupted(WindowsBackendError):
 ULONG_PTR = C.c_size_t
 LRESULT = C.c_ssize_t
 INPUT_TAG = 0x52454143
+HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
 
 
 class MOUSEINPUT(C.Structure):
@@ -261,6 +262,7 @@ class WindowsBackend:
         sig(self.u, "ClientToScreen", W.BOOL, [W.HWND, C.POINTER(W.POINT)])
         sig(self.u, "SetForegroundWindow", W.BOOL, [W.HWND])
         sig(self.u, "SetWindowPos", W.BOOL, [W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT])
+        sig(self.u, "GetWindowLongPtrW", C.c_ssize_t, [W.HWND, C.c_int])
         sig(
             self.u,
             "SendMessageTimeoutW",
@@ -718,10 +720,11 @@ class WindowsBackend:
         self._check(hwnd)
 
     def _foreground_holder(self):
-        """Say which app kept the foreground and the two ways out of it."""
+        """Say which app kept the foreground and what can change that."""
         remedy = (
-            "Windows lets another app come forward only through its own visible title bar: "
-            "uncover the selected window, or have a person answer a system prompt that is in front."
+            "The window could not be brought forward through a click on its own title bar. "
+            "If a system prompt is in front, a person has to answer it: such a prompt can dim its "
+            "whole display or stop all sent input. Otherwise move the window clear of an always-on-top window."
         )
         holder = self.u.GetForegroundWindow()
         if not holder:
@@ -742,6 +745,34 @@ class WindowsBackend:
         self.u.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x13)
         time.sleep(0.1)
         self._caption_diagnostic = {"target": hwnd, "before": self.u.GetForegroundWindow(), "candidates": []}
+        if self._caption_click(hwnd):
+            return
+        cover = next(
+            (c["root"] for c in self._caption_diagnostic["candidates"] if c.get("root") not in (None, 0, hwnd)),
+            None,
+        )
+        # Nothing rises above an always-on-top window or a system prompt's dim layer.
+        if not cover or any(self.u.GetWindowLongPtrW(window, -20) & 0x8 for window in (hwnd, cover)):
+            return
+        # Windows keeps a background app's window beneath the one in use. Always-on-top
+        # needs no foreground right, so the selected window is held there for this one click.
+        self._caption_diagnostic["raised"] = True
+        self.u.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, 0x13)
+        try:
+            time.sleep(0.1)
+            if self._caption_click(hwnd):
+                for _ in range(10):
+                    if self._owns_foreground(hwnd):
+                        break
+                    time.sleep(0.05)
+        finally:
+            self.u.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, 0x13)
+            if not self._owns_foreground(hwnd):
+                # Sent input was refused or a person took over: back beneath the window that covered it.
+                self.u.SetWindowPos(hwnd, cover, 0, 0, 0, 0, 0x13)
+
+    def _caption_click(self, hwnd):
+        """Click the first caption point that hit testing places on this exact window."""
         geometry = self._geometry(hwnd)
         for dx in (geometry["width"] // 2, 80, geometry["width"] - 160):
             for dy in (12, 20, 28):
@@ -771,9 +802,9 @@ class WindowsBackend:
                     self._caption_diagnostic["clicked"] = {"x": x, "y": y}
                     self._check()
                     if not self.u.MonitorFromPoint(W.POINT(x, y), 0):
-                        return
+                        return False
                     if self.u.GetAncestor(self.u.WindowFromPoint(W.POINT(x, y)), 2) != hwnd:
-                        return
+                        return False
                     left, top = self.u.GetSystemMetrics(76), self.u.GetSystemMetrics(77)
                     width, height = self.u.GetSystemMetrics(78), self.u.GetSystemMetrics(79)
                     mx = round((x - left) * 65535 / max(1, width - 1))
@@ -783,7 +814,8 @@ class WindowsBackend:
                     self._held_buttons.add("left")
                     self._button("left")
                     self.release_inputs()
-                return
+                return True
+        return False
 
     def _send(self, event):
         if self.u.SendInput(1, C.byref(event), C.sizeof(INPUT)) != 1:
