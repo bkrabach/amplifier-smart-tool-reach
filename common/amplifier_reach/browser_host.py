@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.state import write_durable
 
 HOST_NAME = "com.amplifier.reach.browser"
 ASSETS = Path(__file__).with_name("extension")
@@ -171,8 +172,7 @@ def configure(state_dir, endpoint, executable, *, register=True, user_data_dir=N
         if candidate.exists():
             shutil.rmtree(candidate)
     config = {"endpoint": endpoint.rstrip("/") + "/browser-extension/exchange", "state_dir": str(state_dir)}
-    (folder / "host.json").write_text(json.dumps(config))
-    (folder / "host.json").chmod(0o600)
+    write_durable(folder / "host.json", json.dumps(config))
     launcher = host_launcher(folder, executable, state_dir)
     manifest = {
         "name": HOST_NAME,
@@ -188,12 +188,10 @@ def configure(state_dir, endpoint, executable, *, register=True, user_data_dir=N
     if register:
         pointer = registration_pointer()
         pointer.parent.mkdir(parents=True, exist_ok=True)
-        pointer.write_text(json.dumps({"state_dir": str(state_dir), "extension_id": extension_id()}))
-        pointer.chmod(0o600)
+        write_durable(pointer, json.dumps({"state_dir": str(state_dir), "extension_id": extension_id()}))
         for destination in locations:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_text(json.dumps(manifest, indent=2))
-            destination.chmod(0o600)
+            write_durable(destination, json.dumps(manifest, indent=2))
         if sys.platform == "win32":
             import winreg
 

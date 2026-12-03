@@ -19,6 +19,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from amplifier_reach.state import write_durable
+
 
 class ExtensionError(RuntimeError):
     def __init__(self, code, message, *, outcome="not_started"):
@@ -51,9 +53,15 @@ class ExtensionBroker:
             try:
                 with token_path.open("x") as f:
                     f.write(self._token)
+                    f.flush()
+                    os.fsync(f.fileno())
                 token_path.chmod(0o600)
             except FileExistsError:
                 self._token = token_path.read_text().strip()
+        if not self._token:
+            # Emptied by a power loss. An empty token must never authorize anything, so make a new one.
+            self._token = secrets.token_urlsafe(32)
+            write_durable(token_path, self._token)
 
     def configure_url(self, url):
         from urllib.parse import urlsplit
@@ -64,12 +72,10 @@ class ExtensionBroker:
             "endpoint": url.rstrip("/") + "/browser-extension/exchange",
             "state_dir": str(self.path.parent),
         }
-        dest = self.path / "host.json"
-        dest.write_text(json.dumps(config))
-        dest.chmod(0o600)
+        write_durable(self.path / "host.json", json.dumps(config))
 
     def authorize(self, token):
-        return isinstance(token, str) and hmac.compare_digest(token, self._token)
+        return isinstance(token, str) and bool(token) and hmac.compare_digest(token, self._token)
 
     def profiles(self):
         from .browser_host import discover_profiles

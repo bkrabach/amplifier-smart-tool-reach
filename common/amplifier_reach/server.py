@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from amplifier_reach.engine import Engine
 from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.state import write_durable
 from amplifier_reach.transport import certificate
 
 MAX_BODY = 96 * 1024 * 1024
@@ -308,6 +309,20 @@ def bind_server(handler, host, port, *, tls=False, state_dir=None):
     return server
 
 
+def local_connection(engine, url, fingerprint):
+    """This device's own link, made again when its file is missing, unreadable or no longer valid."""
+    path = engine.store.path / "local-connection.json"
+    try:
+        local = json.loads(path.read_text())
+    except (OSError, ValueError):
+        local = None  # A power loss can leave this file empty. That must not keep the helper from starting.
+    if not isinstance(local, dict) or not local.get("token") or not engine.store.authenticate(local["token"]):
+        local = engine.store.pair(engine.store.new_pairing_code(), "This device")
+    local.update(url=url, fingerprint=fingerprint)
+    write_durable(path, json.dumps(local))
+    return local
+
+
 def serve(host="127.0.0.1", port=7331, state_dir=None, tls=False, open_browser=False, remote=False):
     engine = Engine(state_dir)
     server = make_server(engine, host, port, tls=tls)
@@ -321,13 +336,7 @@ def serve(host="127.0.0.1", port=7331, state_dir=None, tls=False, open_browser=F
         secondary = make_server(engine, "0.0.0.0", port + 1, tls=True)
         threading.Thread(target=secondary.serve_forever, daemon=True).start()
     scheme = "https" if tls else "http"
-    local_path = engine.store.path / "local-connection.json"
-    local = json.loads(local_path.read_text()) if local_path.exists() else {}
-    if not local.get("token") or not engine.store.authenticate(local["token"]):
-        local = engine.store.pair(engine.store.new_pairing_code(), "This device")
-    local.update(url=f"{scheme}://127.0.0.1:{server.server_port}", fingerprint=server.fingerprint)
-    local_path.write_text(json.dumps(local))
-    local_path.chmod(0o600)
+    local = local_connection(engine, f"{scheme}://127.0.0.1:{server.server_port}", server.fingerprint)
     from amplifier_reach.indicator import start_native_indicator
 
     indicator_process = start_native_indicator(engine.store.path)

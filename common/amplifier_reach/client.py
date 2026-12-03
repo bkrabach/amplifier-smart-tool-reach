@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 from amplifier_reach.errors import AmplifierReachError
-from amplifier_reach.state import state_directory
+from amplifier_reach.state import state_directory, write_durable
 from amplifier_reach.transport import request
 
 CALLER_METHODS = {
@@ -24,10 +24,18 @@ class AmplifierReach:
         device = device if device is not None else os.getenv("AMPLIFIER_REACH_DEVICE", os.getenv("REACH_DEVICE", "default"))
         self.state_dir = Path(state_dir or state_directory())
         config_path = self.state_dir / "connections.json"
-        config = json.loads(config_path.read_text()).get(device, {}) if not url and config_path.exists() else {}
+        config = {}
+        if not url and config_path.exists():
+            try:
+                config = json.loads(config_path.read_text()).get(device, {})
+            except (OSError, ValueError, AttributeError):
+                raise AmplifierReachError("invalid_connections", "The saved connection inventory could not be read. Preserve it and repair its configuration.") from None
         local = self.state_dir / "local-connection.json"
         if not config and not url and device == "default" and local.exists():
-            config = json.loads(local.read_text())
+            try:
+                config = json.loads(local.read_text())
+            except ValueError:
+                config = {}  # Emptied by a power loss; the helper writes it again when it starts.
         self.url = url or config.get("url", "http://127.0.0.1:7331")
         self.token = token or config.get("token")
         self.fingerprint = fingerprint or config.get("fingerprint")
@@ -78,10 +86,7 @@ class AmplifierReach:
             "link_id": response["link_id"],
             "access_mode": response.get("access_mode", "full-computer"),
         }
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(config, indent=2))
-        temporary.chmod(0o600)
-        temporary.replace(path)
+        write_durable(path, json.dumps(config, indent=2))
         return cls(state_dir=root, device=device)
 
     def call(self, method, params=None, *, request_id=None, timeout=None):
