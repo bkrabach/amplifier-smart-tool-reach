@@ -35,7 +35,11 @@ real operation from the actual calling host without repeated setup rituals.
   scoped to the originating link. Durable credentials never enter handoff URLs.
 - List/revoke links without exposing secrets. Revocation affects existing callers
   but cannot undo completed effects. Report reachability, identity, missing grant,
-  unavailable session and unsupported capability with a useful remedy.
+  unavailable session and unsupported capability with a useful remedy. One
+  diagnostic report names the program in use, other programs of its name on PATH,
+  versions, state folder, connection and desktop readiness; every repair it
+  suggests preserves pairings and settings. A helper that starts says that it
+  runs and how to open its dashboard.
 - Stdio and authenticated HTTP MCP use the same operations and connection scope.
   Initialization/reconnect is not permission escalation or a replay of old input.
   A supported managed host requires a successful tool call through that host.

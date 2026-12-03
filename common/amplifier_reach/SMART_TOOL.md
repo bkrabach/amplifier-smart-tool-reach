@@ -122,6 +122,10 @@ the caller disconnects or the helper restarts; its output and exit status stay o
 the device for seven days. A job cut short by a device restart reports
 `interrupted`, and one whose outcome cannot be established reports `unknown`.
 
+`amplifier-reach diagnose` reports in one place the program in use, other
+programs of its name on PATH with their versions, the state folder, the connection
+and native readiness, with a repair for each finding that keeps pairings.
+
 A restart request is not a restart. Keep `boot_id` from `system.info`, request the
 restart, then run `amplifier-reach wait --since BOOT_ID`: it waits within a time
 limit and reports separately whether the helper answers, whether the device
