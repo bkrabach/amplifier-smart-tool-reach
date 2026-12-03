@@ -34,8 +34,9 @@ def console_windows():
 
 def new_console_windows(command, flags, marker):
     before = console_windows()
-    process = subprocess.Popen(command, creationflags=flags, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # No standard handles, as at sign-in. Given any, conhost --headless takes them for a
+    # terminal connection and ends without running the program.
+    process = subprocess.Popen(command, creationflags=flags)
     try:
         appeared = set()
         deadline = time.monotonic() + 4
