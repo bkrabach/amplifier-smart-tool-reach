@@ -144,7 +144,9 @@ async def test_revoked_dashboard_clears_view_and_can_pair_again(tmp_path):
     async with dashboard(tmp_path) as (page, engine, native, link):
         await view(page)
         engine.store.revoke(link["link_id"])
-        await page.locator("#refresh").click()
+        # The page's own timers can notice the ended link and hide Refresh before a pointer
+        # click lands; the request itself is what this test needs.
+        await page.locator("#refresh").dispatch_event("click")
         await expect(page.locator("#pairForm")).to_be_visible()
         await expect(page.locator("#screen")).to_be_hidden()
         assert await page.evaluate("sessionStorage.getItem('reachToken')") is None
