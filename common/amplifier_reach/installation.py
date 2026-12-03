@@ -11,7 +11,7 @@ from pathlib import Path
 from amplifier_reach.client import AmplifierReach
 from amplifier_reach.dashboard import _local_url
 from amplifier_reach.errors import AmplifierReachError
-from amplifier_reach.state import state_directory
+from amplifier_reach.state import state_directory, try_lock, unlock
 
 
 def _launcher(executable=None):
@@ -84,36 +84,15 @@ def startup_lock(root, timeout):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     descriptor = os.open(root / "startup.lock", os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(descriptor, "r+b") as stream:
-        if os.name == "nt":
-            import msvcrt
-            if stream.seek(0, 2) == 0:
-                stream.write(b"\0")
-                stream.flush()
-            def acquire():
-                stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            def release():
-                stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            def acquire():
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            def release():
-                fcntl.flock(stream, fcntl.LOCK_UN)
         deadline = time.monotonic() + timeout
-        while True:
-            try:
-                acquire()
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise AmplifierReachError("startup_busy", "Another setup operation is starting this helper. Inspect its readiness before retrying.") from None
-                time.sleep(0.05)
+        while not try_lock(stream):
+            if time.monotonic() >= deadline:
+                raise AmplifierReachError("startup_busy", "Another setup operation is starting this helper. Inspect its readiness before retrying.")
+            time.sleep(0.05)
         try:
             yield
         finally:
-            release()
+            unlock(stream)
 
 
 def ensure_running(state_dir=None, *, executable=None, remote=False, timeout=30, port=7331):

@@ -208,9 +208,24 @@ def main():
             assert observed["screenshot"]["base64"]
             call("browser.close", {"target": page})
             call("control.stop")
+            # A background job needs the packaged program to start itself again as the job's runner.
+            job = call("process.start", {"argv": [str(binary), "--version"]})["result"]
+            finished = call("process.wait", {"job": job["job"], "timeout": 60})
+            assert finished["status"] == "completed" and finished["returncode"] == 0, finished
+            assert finished["stdout"].strip() == info["version"], finished
+            if os.name != "nt":
+                # stop() below ends the helper's whole process tree on Windows, runner
+                # included, so only the other platforms carry a job across the restart.
+                spanning = call("process.start", {"argv": ["/bin/sh", "-c", "sleep 4; echo survived"]})["result"]
+                assert spanning["status"] == "running", spanning
             stop()
             connection = start()
             assert call("system.info")["device_id"] == info["device_id"]
+            kept = call("process.output", {"job": job["job"]})
+            assert kept["status"] == "completed" and kept["stdout"].strip() == info["version"], kept
+            if os.name != "nt":
+                survived = call("process.wait", {"job": spanning["job"], "timeout": 60})
+                assert survived["status"] == "completed" and survived["stdout"].strip() == "survived", survived
             interrupted = call("control.status")
             assert interrupted["stopped"] is False
             assert interrupted["generation"] > 0
@@ -227,6 +242,8 @@ def main():
                     "bundled_browser_launch",
                     "observed_form_effect",
                     "screenshot",
+                    "background_job_result_kept_after_restart",
+                    "background_job_outlives_helper" if os.name != "nt" else "background_job_outlives_helper_not_run",
                     "device_identity_after_restart",
                     "interruption_epoch_after_restart",
                     "fresh_work_without_resume",

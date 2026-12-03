@@ -106,12 +106,53 @@ METHODS = {
     "files.write": ("Write a task file on the target", {"path": "path", "base64": "file content"}),
     "files.list": ("List a target directory", {"path": "directory"}),
     "process.run": (
-        "Run an ordinary executable on the target",
+        "Run an ordinary executable on the target and wait for it. At the timeout the program is ended and the error carries the last 64 KiB of stdout and stderr; use process.start for work that outlasts one call",
         {
             "argv": "array of program and arguments; no shell expansion",
             "cwd": "optional directory",
             "timeout": "seconds, default 60",
         },
+    ),
+    "process.start": (
+        "Start a program as a background job that outlives this call, this caller and the helper. The request ID is the job ID: repeating it with the same arguments returns that job's current state and never runs the program again. Output goes straight to files kept with the job",
+        {
+            "argv": "array of program and arguments; no shell expansion",
+            "cwd": "optional directory",
+            "task": "optional caller task ID; an Interrupt of scope task:ID cancels this job",
+        },
+    ),
+    "process.status": (
+        "Read a job's state from its retained record: starting, running, completed, failed, cancelled, interrupted (the device restarted before it finished) or unknown (its runner ended without a result; the program may still be running). Includes exit status, process ID, and the size and path of each output file",
+        {"job": "job ID from process.start"},
+    ),
+    "process.output": (
+        "Read the next piece of a job's stdout and stderr as text, with the job's state. Pass each returned offset to the next call",
+        {
+            "job": "job ID from process.start",
+            "stdout_offset": "byte offset from the previous call, default 0",
+            "stderr_offset": "byte offset from the previous call, default 0",
+            "max_bytes": "bytes of each stream per call, 4 to 1048576; default 65536",
+            "tail": "boolean; read the last max_bytes of each stream instead of from the offsets",
+        },
+    ),
+    "process.wait": (
+        "Wait until a job ends or the timeout passes, then return its state and next output like process.output. A job still running at the timeout is not an error; call again with the returned offsets",
+        {
+            "job": "job ID from process.start",
+            "timeout": "seconds, 0 to 120; default 30",
+            "stdout_offset": "byte offset from the previous call, default 0",
+            "stderr_offset": "byte offset from the previous call, default 0",
+            "max_bytes": "bytes of each stream per call; default 65536",
+        },
+    ),
+    "process.cancel": (
+        "End a job's program and the processes in its group, then report the job's state under state. cancellation is not_needed when the job had already ended",
+        {"job": "job ID from process.start", "timeout": "seconds to wait for the program to end, 0 to 120; default 10"},
+    ),
+    "process.list": ("List the jobs kept on this device with their current state, oldest first", {}),
+    "process.remove": (
+        "Delete an ended job's record and output. Ended jobs are otherwise kept for seven days",
+        {"job": "job ID from process.start"},
     ),
     "links.list": ("List linked callers without secrets", {}),
     "links.revoke": ("Revoke a caller including existing connections", {"link_id": "ID from links.list"}),
@@ -164,8 +205,8 @@ CAPABILITIES = {
     "open": "Open this device's running Amplifier Reach dashboard in Microsoft Edge when installed, using its existing local connection. No arguments. Honors --state-dir and BROWSER; does not start another helper or pair again. Example: amplifier-reach open. Returns {status: opened}; unavailable helpers or browser launch failures exit nonzero.",
     "serve": "Start the persistent device helper. --host defaults to 127.0.0.1; --port to 7331. --tls is required for a remote listening address. --open opens the local dashboard. --remote adds a TLS listener on port+1 while keeping the default loopback dashboard; use it without --tls or a different --host. Example: amplifier-reach serve --open --remote. Prints connection and temporary pairing details, then runs until interrupted.",
     "pair": "Link this caller to a helper. --access-mode selects browser-only or full-computer, within the code issuer's scope. Positional URL; --code required; --fingerprint is the device SHA256 fingerprint for self-signed TLS; --name labels this caller (default Amplifier Reach caller); omitted --access-mode inherits the code scope. --device selects the saved connection using the global default. Example: amplifier-reach --device laptop pair https://device:7332 --code 12345678 --fingerprint SHA256. Saves credentials in private per-user state, returns device identity without the token.",
-    "call": "Call any ordinary method. Positional METHOD; --params is a JSON object (default {}); --request-id optionally reuses a known request ID. Example: amplifier-reach call desktop.targets. Results are JSON; mutation responses contain request_id, device_id and result. Errors, not_started and partial/uncertain receipts exit nonzero while preserving JSON on stdout; inspect the receipt and observed effect before retrying. Read amplifier-reach methods for method arguments and system.capabilities for the target's supported actions.",
-    "interrupt": "Interrupt active and queued work in --scope (default device). Example: amplifier-reach interrupt --scope TARGET_ID. Releases held input and reports any uncertain effects. Returns the cancellation generation and affected scope; stopped is false. No persistent stopped lock: a fresh attempt may proceed after idle and observation without human Resume.",
+    "call": "Call any ordinary method. Positional METHOD; --params is a JSON object (default {}); --request-id optionally reuses a known request ID. Example: amplifier-reach call desktop.targets. Results are JSON; mutation responses contain request_id, device_id and result. Errors, not_started and partial/uncertain receipts exit nonzero while preserving JSON on stdout; inspect the receipt and observed effect before retrying. Read amplifier-reach methods for method arguments and system.capabilities for the target's supported actions. For a program that may outlast one call, start a background job and follow it: amplifier-reach call process.start --request-id build-1 --params '{\"argv\":[\"make\",\"all\"]}', then amplifier-reach call process.wait --params '{\"job\":\"build-1\"}'. The job keeps running if this caller disconnects or the helper restarts; repeating the request ID returns it and never runs it again.",
+    "interrupt": "Interrupt active and queued work in --scope (default device), including background jobs: a device Interrupt cancels every running job, scope task:ID those started with that task. Example: amplifier-reach interrupt --scope TARGET_ID. Releases held input, lists cancelled jobs under jobs and reports any uncertain effects. Returns the cancellation generation and affected scope; stopped is false. No persistent stopped lock: a fresh attempt may proceed after idle and observation without human Resume.",
     "stop": "Compatibility spelling for interrupt. Cancels current work; no persistent stopped lock or Resume requirement. --scope defaults to device. Example: amplifier-reach stop; returns the same cancellation receipt as interrupt.",
     "resume": "Compatibility command for older callers. Fresh work already proceeds after idle and observation; this command grants no additional authority and cannot revive cancelled input. --scope defaults to device. Example: amplifier-reach resume; returns current generation and stopped: false.",
     "perform": 'Use Amplifier Agent on the caller to perform an instruction on one selected target. Positional INSTRUCTION; --target required JSON target returned by Amplifier Reach; --context optional JSON data (default null); --config optional JSON provider/model configuration (default null). Example (replace the target with its returned object): amplifier-reach perform \'Read this page title\' --target \'{"kind":"browser","id":"PAGE_ID"}\' --config \'{"provider":"openai","model":"YOUR_MODEL"}\'. CLI selects roles.planning; Python callers can select role, task_id and optional limits, and visual=False to omit images or visual=True to require them. Images are attached by default. No default total time/action/decision cap. Returns task outcome, calls and available usage; incomplete outcomes exit nonzero. Provider/model setup is required.',

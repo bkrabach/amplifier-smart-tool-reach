@@ -38,7 +38,7 @@ TOOLS = [
     },
     {
         "name": "amplifier_reach_interrupt",
-        "description": "Cancel current work in the selected scope and release held input. Reports human_requested; future work is not locked out.",
+        "description": "Cancel current work and background jobs in the selected scope and release held input. Reports human_requested; future work is not locked out.",
         "inputSchema": {"type": "object", "properties": {"scope": {"type": "string"}}},
     },
 

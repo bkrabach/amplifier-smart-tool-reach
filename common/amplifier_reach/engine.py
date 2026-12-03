@@ -6,14 +6,14 @@ import inspect
 import json
 import math
 import platform
-import subprocess
+import tempfile
 import threading
 import time
 import uuid
 from contextvars import ContextVar
 from pathlib import Path
 
-from amplifier_reach import __version__
+from amplifier_reach import __version__, jobs
 from amplifier_reach.errors import AmplifierReachError, incomplete_result
 from amplifier_reach.state import Store
 from amplifier_reach.state import access_mode as validate_access_mode
@@ -411,7 +411,8 @@ class Engine:
                 "access_mode": access_mode,
                 "version": __version__,
                 "protocol": {"name": "amplifier-reach", "version": 1,
-                             "features": ["scoped-links", "work-interruption", "browser-profiles", "ui-handoff", "desktop-foreground"]},
+                             "features": ["scoped-links", "work-interruption", "browser-profiles", "ui-handoff", "desktop-foreground",
+                                          "background-jobs"]},
                 "device_id": self.store.get("device_id"),
                 "platform": platform.system(),
                 "architecture": platform.machine(),
@@ -432,7 +433,7 @@ class Engine:
             return self.store.get("connection", {})
         if method == "control.status":
             scope = params.get("scope", "device")
-            return {
+            status = {
                 **self.store.status(scope),
                 "activity": [
                     dict(value)
@@ -440,6 +441,14 @@ class Engine:
                     if scope == "device" or scope in value["scopes"]
                 ],
             }
+            if access_mode == "full-computer":
+                status["jobs"] = [
+                    {key: job[key] for key in ("job", "status", "task", "pid", "started")}
+                    for job in await self._invoke(jobs.retained, self.store.path)
+                    if job["status"] not in jobs.ENDED
+                    and (scope == "device" or (job["task"] is not None and scope == "task:" + job["task"]))
+                ]
+            return status
         if method == "control.begin":
             route = params.get("route")
             if route not in {"desktop", "browser"}:
@@ -512,6 +521,9 @@ class Engine:
                 self._cancel.set()
             if self.backend is not None and (scope == "device" or scope in self._native_scopes):
                 await self._release_inputs()
+            cancelled = await self._invoke(jobs.cancel_scope, self.store.path, scope)
+            if cancelled:
+                result["jobs"] = cancelled
             return result
         if method == "control.resume":
             result = self.store.resume(params.get("scope", "device"), params.get("generation"))
@@ -526,6 +538,9 @@ class Engine:
             return {"yielding": scope, "activity": self._activity[scope]}
         if method == "operations.get":
             return self.store.operation(params["request_id"], access_mode)
+        if method in {"process.status", "process.output", "process.wait", "process.cancel",
+                      "process.list", "process.remove"}:
+            return await self._job(method, params)
         if method == "links.list":
             return self.store.links()
         if method == "links.revoke":
@@ -611,6 +626,11 @@ class Engine:
                 await self._wait_ready(
                     target, scopes, native, action, arguments, 0, snapshot, params.get("viewer_activity")
                 )
+            if method == "process.start":
+                # A repeated submission reads the job it already started; it never runs twice.
+                known = await self._invoke(jobs.existing, self.store.path, request_id, params)
+                if known is not None:
+                    return {"request_id": request_id, "device_id": self.store.get("device_id"), "result": known}
             replay = self.store.begin_operation(request_id, method, params, access_mode)
             if replay is not None:
                 return replay
@@ -703,6 +723,8 @@ class Engine:
                     result = {"path": str(path), "bytes": len(data)}
                 elif method == "process.run":
                     result = await self._run_process(params, snapshot, request_id)
+                elif method == "process.start":
+                    result = await self._invoke(jobs.start, self.store.path, request_id, params)
                 else:
                     raise AmplifierReachError(
                         "unknown_method",
@@ -800,61 +822,98 @@ class Engine:
                 "invalid_request", "Process timeout must be positive and finite.", details={"effect": "none"}
             )
         self._check_control([], snapshot)
-        process = await asyncio.create_subprocess_exec(
-            *argv, cwd=params.get("cwd"), stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        )
-        self._running[request_id].update(state="working", pid=process.pid)
-        self._indicate("update", "working")
-        output = asyncio.create_task(process.communicate())
-        start = time.monotonic()
-        try:
-            while not output.done():
-                self._check_control([], snapshot)
-                if time.monotonic() - start >= timeout:
-                    raise AmplifierReachError(
-                        "process_timeout",
-                        "The process exceeded its I/O timeout. Inspect partial effects before retrying.",
-                        details={"effect": "unknown", "pid": process.pid},
-                    )
-                await asyncio.wait({output}, timeout=0.05)
-            stdout, stderr = output.result()
-            result = {
-                "status": "completed" if process.returncode == 0 else "failed",
-                "returncode": process.returncode,
-                "stdout": stdout.decode(errors="replace"),
-                "stderr": stderr.decode(errors="replace"),
-            }
-            if process.returncode:
-                result["error"] = {
-                    "code": "process_failed",
-                    "message": (
-                        f"The program exited with status {process.returncode}. Inspect stdout, stderr "
-                        "and any partial effects before correcting the command or starting dependent work."
-                    ),
+        # Output goes to files, not pipes: a call ends when its program ends, even
+        # if something the program started still holds its output open.
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+
+            def text(stream, limit=None):
+                size = stream.seek(0, 2)
+                stream.seek(0 if limit is None else max(0, size - limit))
+                return stream.read().decode(errors="replace")
+
+            process = await asyncio.create_subprocess_exec(*argv, cwd=params.get("cwd"), stdout=out, stderr=err)
+            self._running[request_id].update(state="working", pid=process.pid)
+            self._indicate("update", "working")
+            ended = asyncio.create_task(process.wait())
+            start = time.monotonic()
+            try:
+                while not ended.done():
+                    self._check_control([], snapshot)
+                    if time.monotonic() - start >= timeout:
+                        raise AmplifierReachError(
+                            "process_timeout",
+                            "The process exceeded its timeout and was ended. Inspect its partial output and "
+                            "effects before retrying; use process.start for work that outlasts one call.",
+                            details={
+                                "effect": "unknown",
+                                "pid": process.pid,
+                                "stdout": text(out, 65536),
+                                "stderr": text(err, 65536),
+                            },
+                        )
+                    await asyncio.wait({ended}, timeout=0.05)
+                result = {
+                    "status": "completed" if process.returncode == 0 else "failed",
+                    "returncode": process.returncode,
+                    "stdout": text(out),
+                    "stderr": text(err),
                 }
-            return result
-        finally:
-            if not output.done():
-                if process.returncode is None:
-                    try:
-                        process.terminate()
-                    except ProcessLookupError:
-                        pass
-                try:
-                    await asyncio.wait_for(asyncio.shield(output), timeout=1)
-                except asyncio.TimeoutError:
-                    if process.returncode is None:
+                if process.returncode:
+                    result["error"] = {
+                        "code": "process_failed",
+                        "message": (
+                            f"The program exited with status {process.returncode}. Inspect stdout, stderr "
+                            "and any partial effects before correcting the command or starting dependent work."
+                        ),
+                    }
+                return result
+            finally:
+                if not ended.done():
+                    for end in (process.terminate, process.kill):
                         try:
-                            process.kill()
+                            end()
                         except ProcessLookupError:
                             pass
-                    try:
-                        await asyncio.wait_for(asyncio.shield(output), timeout=1)
-                    except asyncio.TimeoutError:
-                        # A detached descendant may retain inherited pipes.
-                        # Do not wait forever or kill unrelated descendants.
-                        output.cancel()
-                        await asyncio.gather(output, return_exceptions=True)
+                        try:
+                            await asyncio.wait_for(asyncio.shield(ended), timeout=1)
+                            break
+                        except asyncio.TimeoutError:
+                            pass
+                    else:
+                        ended.cancel()
+                        await asyncio.gather(ended, return_exceptions=True)
+
+    async def _job(self, method, params):
+        """Read or end a background job. Answers come from its folder, so they survive this helper."""
+        root, job = self.store.path, params.get("job")
+        if method == "process.list":
+            return await self._invoke(jobs.retained, root)
+        if method == "process.remove":
+            return await self._invoke(jobs.remove, root, job)
+        if method == "process.status":
+            return await self._invoke(jobs.status, root, job)
+        reading = {
+            key: params[key] for key in ("stdout_offset", "stderr_offset", "max_bytes", "tail") if key in params
+        }
+        if method == "process.output":
+            return await self._invoke(jobs.output, root, job, **reading)
+        seconds = float(params.get("timeout", 30 if method == "process.wait" else 10))
+        if not 0 <= seconds <= 120:  # Also refuses NaN.
+            raise AmplifierReachError(
+                "invalid_request",
+                "Wait between 0 and 120 seconds per call; call again to keep waiting.",
+                details={"effect": "none"},
+            )
+        requested = method == "process.cancel" and await self._invoke(jobs.cancel, root, job)
+        deadline = time.monotonic() + seconds
+        while (state := await self._invoke(jobs.status, root, job))["status"] not in jobs.ENDED:
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.1)
+        if method == "process.cancel":
+            # The job's own status sits one level down: a cancellation that worked is not a failed call.
+            return {"job": state["job"], "cancellation": "requested" if requested else "not_needed", "state": state}
+        return await self._invoke(jobs.output, root, job, **reading)
 
     async def _batch(self, params, request_id, mode, snapshot):
         steps = params.get("steps")

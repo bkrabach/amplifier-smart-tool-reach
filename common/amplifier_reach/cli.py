@@ -37,6 +37,10 @@ def main(argv=None):
     if argv and argv[0].startswith("chrome-extension://"):
         from amplifier_reach.browser_host import main as browser_host_main
         return browser_host_main()
+    if argv[0] == "run-job":
+        # Internal: the helper starts this once for each background job (process.start).
+        from amplifier_reach.jobs import run_job
+        return run_job(argv[1:])
     parser = _help(argparse.ArgumentParser(
         prog="amplifier-reach", description="Use local and remote browsers and computers.", add_help=False
     ))
