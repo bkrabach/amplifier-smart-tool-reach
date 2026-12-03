@@ -265,6 +265,7 @@ The host uses public setup functions rather than importing native backends or
 reading private connection files:
 
 ```sh
+amplifier-reach diagnose
 amplifier-reach installation inspect
 amplifier-reach installation ensure
 amplifier-reach connections
@@ -272,7 +273,10 @@ amplifier-reach --local readiness
 amplifier-reach --local manage --section profiles
 ```
 
-`installation inspect` authenticates the selected local installation without
+`diagnose` is the first thing to run when something looks wrong: it reports the
+program in use, other programs of its name on PATH with their versions, the state
+folder, the connection and native readiness, each finding with a repair that keeps
+pairings. `installation inspect` authenticates the selected local installation without
 creating state. `ensure` serializes setup callers, reuses a healthy helper and
 starts the installed helper quietly only if needed. It never replaces a revoked
 identity, kills a borrowed process, updates an app, opens a browser, requests OS

@@ -55,6 +55,7 @@ def main(argv=None):
         return _help(sub.add_parser(name, add_help=False, **kwargs), name)
     for name in ["manifest", "methods", "open", "connections", "readiness"]:
         command_parser(name, help=CAPABILITIES[name].split(".")[0])
+    command_parser("diagnose", help=CAPABILITIES["diagnose"].split(".")[0])
     wait = command_parser("wait")
     wait.add_argument("--timeout", type=float, default=60)
     wait.add_argument("--since")
@@ -159,6 +160,17 @@ def main(argv=None):
                     args.output_file.unlink(missing_ok=True)
                     raise
                 result = {"status": "linked", **{key: connection[key] for key in ("device_id", "link_id", "access_mode")}}
+        elif args.command == "diagnose":
+            from amplifier_reach.installation import diagnose, local_client
+
+            client = selection_error = None
+            try:
+                client = (local_client(args.state_dir) if args.local else
+                          AmplifierReach.from_connection_file(args.connection_file, state_dir=args.state_dir) if args.connection_file else
+                          AmplifierReach(state_dir=args.state_dir, device=args.device))
+            except AmplifierReachError as error:
+                selection_error = None if error.code == "not_running" else error
+            result = diagnose(client, state_dir=args.state_dir, selection_error=selection_error)
         elif args.command == "setup":
             from amplifier_reach.setup import setup
 
@@ -218,6 +230,9 @@ def main(argv=None):
             failure = result.get("error") or {"code": "needs_setup", "message": "The requested setup is not ready; inspect its issues before continuing."}
         if args.command == "wait" and not result["ready"]:
             failure = {"code": result["status"], "message": result["message"]}
+        if args.command == "diagnose" and not result["ready"]:
+            failure = {"code": "attention", "message": "; ".join(
+                row["message"] for row in result["findings"] if row["severity"] == "problem")}
         if args.command in {"perform", "decide"} and result.get("status") not in {"completed", "answered"}:
             failure = failure or result.get("error") or {
                 "code": result.get("status", "incomplete"),

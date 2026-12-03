@@ -2,16 +2,20 @@
 
 import json
 import os
+import re
+import shlex
+import shutil
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from amplifier_reach import __version__
 from amplifier_reach.client import AmplifierReach
 from amplifier_reach.dashboard import _local_url
 from amplifier_reach.errors import AmplifierReachError
-from amplifier_reach.state import state_directory, try_lock, unlock
+from amplifier_reach.state import default_state_directories, state_directory, try_lock, unlock
 
 
 def _launcher(executable=None):
@@ -107,7 +111,7 @@ def ensure_running(state_dir=None, *, executable=None, remote=False, timeout=30,
     with startup_lock(root, timeout):
         observed = inspect_installation(root, executable=executable)
         if observed["ready"]:
-            return {**observed, "reused": True, "started": False}
+            return {**observed, "reused": True, "started": False, "message": running_notice()}
         if observed["status"] != "not_running":
             return {**observed, "reused": False, "started": False}
         launcher = observed["installation"]["launcher"]
@@ -133,13 +137,127 @@ def ensure_running(state_dir=None, *, executable=None, remote=False, timeout=30,
         while time.monotonic() < deadline:
             observed = inspect_installation(root, executable=executable, timeout=min(1, timeout))
             if observed["ready"]:
-                return {**observed, "reused": False, "started": True}
+                return {**observed, "reused": False, "started": True, "message": running_notice()}
             if observed["status"] == "unavailable" or (process.poll() is not None and (launcher["kind"] != "mac-app" or process.returncode != 0)):
                 break
             time.sleep(0.1)
         return {**observed, "status": "startup_unconfirmed", "ready": False, "started": True,
                 "error": {"code": "startup_unconfirmed", "message": "Startup did not confirm readiness. Inspect this installation before retrying; its process and state were preserved.",
                           "diagnostic_path": str(log_path), "effect": "unknown"}}
+
+
+def running_notice():
+    return ("Amplifier Reach is running on this device. If no dashboard appeared, open it with: "
+            f"{this_command_text()} open")
+
+
+def this_command():
+    """The command line that runs this program again, whatever the name it was started under."""
+    if getattr(sys, "frozen", False):
+        return [str(Path(sys.executable).absolute())]
+    return [str(Path(sys.executable).absolute()), "-m", "amplifier_reach"]
+
+
+def this_command_text():
+    command = this_command()
+    return subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
+
+
+def _commands_on_path():
+    """Every program on PATH named amplifier-reach, or reach as this tool was once called."""
+    found, seen = [], set()
+    for name in ("amplifier-reach", "reach"):
+        first = True
+        for folder in os.environ.get("PATH", "").split(os.pathsep):
+            path = shutil.which(name, path=folder) if folder else None
+            if not path or os.path.normcase(os.path.abspath(path)) in seen:
+                continue
+            seen.add(os.path.normcase(os.path.abspath(path)))
+            row = {"name": name, "path": os.path.abspath(path), "first_on_path": first, "version": None}
+            first = False
+            try:
+                # Asking a program of this name for its version runs it; nothing else is asked of it.
+                answer = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                                        text=True, timeout=10)
+                match = re.fullmatch(r"\d+\.\d+\.\d+\S*", answer.stdout.strip())
+                row["version"] = match.group(0) if match and answer.returncode == 0 else None
+            except (OSError, subprocess.SubprocessError):
+                pass
+            found.append(row)
+    return found
+
+
+def _number(version):
+    return tuple(int(part) for part in re.findall(r"\d+", version or "")[:3])
+
+
+def diagnose(client=None, *, state_dir=None, executable=None, selection_error=None):
+    """One report: which program this is, what else answers to its name, and what it reaches.
+
+    Nothing is changed, started or sent to a desktop. Each finding names a
+    repair that leaves pairings and settings where they are.
+    """
+    root = Path(state_dir or state_directory()).expanduser().resolve()
+    here, typed = this_command(), this_command_text()
+    commands = _commands_on_path()
+    findings = []
+
+    def finding(code, problem, message, repair):
+        findings.append({"code": code, "severity": "problem" if problem else "note", "message": message, "repair": repair})
+
+    for row in commands:
+        row["this_program"] = bool(getattr(sys, "frozen", False)) and os.path.samefile(row["path"], here[0])
+        if row["version"] is None:
+            if row["name"] == "amplifier-reach":
+                finding("command_unreadable", False, f"{row['path']} did not report a version.",
+                        f"Run it by hand to see why, or remove it if it is a leftover. This program is `{typed}`.")
+        elif _number(row["version"]) != _number(__version__):
+            older = _number(row["version"]) < _number(__version__)
+            finding("stale_command" if older else "newer_command", older and row["first_on_path"],
+                    f"`{row['name']}` on PATH is version {row['version']} at {row['path']}; this program is {__version__}. "
+                    + ("Typing that name runs the other program." if row["first_on_path"] else "It is not the first of its name on PATH."),
+                    f"Remove {row['path']} or point it at `{typed}`. Pairings and settings are kept in {root} "
+                    "and are not touched by removing a command.")
+    current, legacy = default_state_directories()
+    if (current / "reach.sqlite3").exists() and (legacy / "reach.sqlite3").exists():
+        finding("two_state_folders", False,
+                f"Two state folders hold a device identity: {current} and {legacy}. Only {state_directory()} is used by default.",
+                "Keep both until you are sure which callers are paired with which. Select one explicitly with --state-dir.")
+    installation = inspect_installation(root, executable=executable)
+    report = {"caller": {"version": __version__, "command": here, "state_dir": str(root)},
+              "commands": commands, "installation": installation}
+    if client is None and selection_error is None:
+        try:
+            client = local_client(root, timeout=5)
+        except AmplifierReachError:
+            client = None
+    if selection_error is not None:
+        report.update(helper={"reachable": False}, boot=None, desktop={"ready": None}, route=None)
+        finding(selection_error.code, True, str(selection_error),
+                "Repair the selected connection as that message says; other saved connections are unaffected.")
+    elif client is None or not client.token:
+        report.update(helper={"reachable": False, "linked": False}, boot=None, desktop={"ready": None}, route=None)
+        finding("not_linked", True, "This caller has no link to a helper in this state folder.",
+                f"On the device itself run `{typed} installation ensure`; for another device pair with `{typed} pair`.")
+    else:
+        observed = client.wait(timeout=0)
+        report.update({key: observed[key] for key in ("helper", "boot", "desktop", "route")})
+        if observed["status"] != "ready":
+            repair = (f"On that device run `{typed} installation ensure`, or open Amplifier Reach there. Nothing was started or changed."
+                      if observed["status"] == "unreachable" else "Pair this caller with the device again; other links are unaffected.")
+            finding(observed["status"], True, observed["message"], repair)
+        else:
+            helper_version = observed["helper"]["version"]
+            if _number(helper_version) != _number(__version__):
+                finding("version_mismatch", False,
+                        f"The helper is version {helper_version}; this caller is {__version__}.",
+                        "Both keep working together. Update the older one to use what the newer one added; an update keeps pairings.")
+            for issue in observed["desktop"].get("issues", []):
+                finding(issue["code"], False, issue["message"],
+                        "Native desktop control needs this; browser work does not. See `setup --help` on the device.")
+    problems = [row for row in findings if row["severity"] == "problem"]
+    return {"status": "attention" if problems else "ok", "ready": not problems, **report, "findings": findings,
+            "target_verified": False}
 
 
 # Short public spelling used by native setup adapters.
