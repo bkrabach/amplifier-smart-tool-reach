@@ -122,7 +122,7 @@ def setup_dialog_snapshot():
     }
 
 
-def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict):
+def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict, wait: float = 10):
     """Cancel the observed Amplifier Reach setup prompt on an isolated hosted ARM runner.
 
     The package acceptance uses loopback TLS and needs no inbound firewall rule.
@@ -165,7 +165,7 @@ def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict):
 
     # The prompt does not always get the foreground: another shell window can keep it, and the
     # prompt then stays open and stops all sent input. It can also appear a moment late.
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + wait
     while True:
         hwnd, found = prompts()
         if found or time.monotonic() >= deadline:
