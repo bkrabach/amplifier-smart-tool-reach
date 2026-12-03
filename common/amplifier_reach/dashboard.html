@@ -962,6 +962,9 @@
             geometry = o.geometry ||
               s.geometry || { width: s.width, height: s.height };
             img.classList.remove("hidden");
+          } else if (o.screenshot_error) {
+            // The view refreshes by itself; meanwhile say that the picture shown is not current.
+            status(o.screenshot_error.message, true);
           }
         } catch (e) {
           if (

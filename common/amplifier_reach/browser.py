@@ -713,13 +713,16 @@ class BrowserManager:
             result["accessibility"] = None
             result["accessibility_reason"] = "This page did not provide an accessibility snapshot."
         if screenshot:
+            from playwright.async_api import TimeoutError as PictureLate
+
             try:
                 result["screenshot"] = await self._screenshot(record)
-            except Exception as exc:
+            except (PictureLate, TimeoutError):
                 # The text and elements already read are worth having when the picture is late.
+                # Any other failure, such as a page that closed meanwhile, is the observation's own.
                 result["screenshot_error"] = {
                     "code": "screenshot_failed",
-                    "message": f"The page's picture was not taken: {type(exc).__name__}. "
+                    "message": "The page's picture was not taken in time. "
                     "The rest of this observation is complete; observe again for the picture.",
                 }
         record.last_observed_activity = observed_activity
