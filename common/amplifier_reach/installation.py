@@ -168,6 +168,20 @@ def _sign_in_command(root, remote, executable):
     return command + (["--remote"] if remote else [])
 
 
+def _run_arguments(text):
+    """A Windows command line as the arguments its program receives, so two ways of writing it compare equal."""
+    import ctypes
+
+    split = ctypes.windll.shell32.CommandLineToArgvW
+    split.restype, count = ctypes.POINTER(ctypes.c_wchar_p), ctypes.c_int()
+    parts = split(text, ctypes.byref(count))
+    try:
+        # Windows file names do not distinguish case.
+        return [os.path.normcase(parts[index]) for index in range(count.value)]
+    finally:
+        ctypes.windll.kernel32.LocalFree(parts)
+
+
 def _desktop_session():
     """Whether this user has a desktop session on this device, also when asked from a shell outside it."""
     if any(os.environ.get(name) for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP")):
@@ -306,6 +320,9 @@ def autostart(state_dir=None, *, enable=None, remote=False, executable=None):
         # An entry written by another installation, or for another state folder, is there but is not this one.
         # Whether it also opens the remote listener is the entry's own option: either form is this installation's.
         forms = {flag: texts(flag).get(entry["mechanism"]) for flag in (False, True)}
+        if sys.platform == "win32":
+            # Another tool or a person may have written the same command with other quotation marks.
+            present, forms = _run_arguments(present), {flag: text and _run_arguments(text) for flag, text in forms.items()}
         result["current"] = present in forms.values()
         if result["current"]:
             result["remote"] = present == forms[True]

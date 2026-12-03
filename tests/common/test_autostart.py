@@ -209,6 +209,31 @@ def test_mac_launch_agent_opens_the_installed_app_quietly(home):
     assert autostart(state, enable=False, executable=app)["enabled"] is False and not agent.exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="The Run value is one line of text that others can rewrite")
+def test_windows_reads_the_same_command_written_with_other_quotes_as_its_own(home):
+    import winreg
+
+    state = home / "state"
+    text = recorded(autostart(state, enable=True, remote=True, executable=PROGRAM))
+
+    def rewrite(value):
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, installation.RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, installation.RUN_VALUE, 0, winreg.REG_SZ, value)
+
+    # Every argument in quotation marks, and the drive letter in the other case: the same command.
+    words = installation._sign_in_command(state.resolve(), True, PROGRAM)
+    rewrite("conhost.exe --headless " + " ".join(f'"{word.swapcase() if word == words[0] else word}"' for word in words))
+    assert recorded({}) != text
+    same = autostart(state, executable=PROGRAM)
+    assert same["current"] is True and same["remote"] is True
+    # One more argument, or another state folder, is another command.
+    rewrite(text + " --port 9000")
+    assert autostart(state, executable=PROGRAM)["current"] is False
+    rewrite(text.replace(str(state.resolve()), str((home / "other").resolve())))
+    assert autostart(state, executable=PROGRAM)["current"] is False
+    assert autostart(state, enable=False, executable=PROGRAM)["enabled"] is False
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="The Run value has a documented length limit")
 def test_windows_refuses_a_sign_in_command_longer_than_the_run_value_allows(home):
     with pytest.raises(AmplifierReachError) as long:
