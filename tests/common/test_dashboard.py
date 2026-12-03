@@ -73,19 +73,20 @@ async def test_dashboard_maps_retina_coordinates_and_allows_fresh_input_after_in
             await page.locator("#text").fill("Amplifier Reach")
             await page.locator("#type").click()
             # Wait for both real HTTP actions to finish, rather than asserting dispatch.
-            for _ in range(100):
+            for _ in range(500):
                 if len(native.actions) >= 2:
                     break
                 await page.wait_for_timeout(20)
             assert native.actions[0] == ("click", {"x": 20, "y": 10})
-            assert native.actions[1] == ("type", {"text": "Amplifier Reach"})
+            # A slow machine can take seconds here; if the action never arrives, say what the page reported.
+            assert native.actions[1:2] == [("type", {"text": "Amplifier Reach"})], await page.locator("#status").text_content()
             await page.locator("#stop").click()
             await page.get_by_role("status").filter(has_text="Current work interrupted").wait_for()
             assert not engine.store.status()["stopped"]
             assert await page.locator("#resume").count() == 0
             await page.locator("#screen").focus()
             await page.keyboard.press("Enter")
-            for _ in range(100):
+            for _ in range(500):
                 if len(native.actions) >= 3:
                     break
                 await page.wait_for_timeout(20)
