@@ -36,16 +36,24 @@ export async function pageOperation(command, args = {}) {
           // The browser carries pointer positions and wheel deltas as 32-bit
           // floats in device pixels, so a requested 100.3 arrives as
           // 100.30000305. Numbers match within a hundredth of a CSS pixel.
-          const same = (wanted, actual) =>
+          const same = (wanted, actual, within) =>
             typeof wanted === "number" && typeof actual === "number"
-              ? Math.abs(actual - wanted) <= 0.01
+              ? Math.abs(actual - wanted) <= within
               : actual === wanted;
+          // A wheel reports its position in whole pixels, and under page zoom
+          // one pixel short of the requested one: it matches within a pixel.
+          const within = (key) =>
+            e.type === "wheel" && (key === "clientX" || key === "clientY")
+              ? 1
+              : 0.01;
           const index = state.expected.findIndex(
             (item) =>
               item.type === e.type &&
               Object.entries(item).every(
                 ([key, value]) =>
-                  key === "expires" || key === "type" || same(value, e[key]),
+                  key === "expires" ||
+                  key === "type" ||
+                  same(value, e[key], within(key)),
               ),
           );
           if (index >= 0) {

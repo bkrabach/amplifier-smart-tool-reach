@@ -196,3 +196,130 @@ test("pointer input to a hidden page is refused before the debugger attaches", a
   await execute(request("click", { x: 80, y: 70 }));
   assert.ok(calls.includes("Input.dispatchMouseEvent"));
 });
+// A browser whose page can be changed while a scroll waits for its wheel.
+function scrolling(afterWheel, script) {
+  const world = {
+    tab: { id: 1, windowId: 2, status: "complete" },
+    document: "original",
+    sequence: 3,
+    pending: 0,
+  };
+  globalThis.chrome = {
+    tabs: {
+      get: async () => {
+        if (world.closed) throw new Error("No tab with id: 1.");
+        return world.tab;
+      },
+      query: async () => [world.tab],
+    },
+    webNavigation: {
+      getFrame: async () => ({ documentId: world.document, frameId: 0 }),
+    },
+    debugger: {
+      attach: async () => {},
+      sendCommand: async (_tab, _method, args) => {
+        if (args?.type === "mouseWheel")
+          setTimeout(() => afterWheel(world), 30);
+        return {};
+      },
+    },
+    scripting: {
+      executeScript: async ({ target, args: [command, a] }) => {
+        if (target.documentIds[0] !== world.document)
+          throw new Error("No document with id " + target.documentIds[0]);
+        const own = script?.(world, command);
+        if (own !== undefined) return own;
+        if (command === "activity")
+          return [
+            {
+              result: {
+                idle_seconds: 100,
+                last_activity: 1,
+                activity_sequence: world.sequence,
+                visible: true,
+              },
+            },
+          ];
+        if (command === "expect_input") {
+          world.pending = a.clear ? 0 : world.pending + (a.events || []).length;
+          return [{ result: { pending: world.pending } }];
+        }
+        return [
+          {
+            result: {
+              geometry: { viewport_width: 1000, viewport_height: 800 },
+              bounds: { x: 0, y: 0, width: 10, height: 10 },
+            },
+          },
+        ];
+      },
+    },
+  };
+  setConnection("test");
+  return world;
+}
+const wheel = { origin: { x: 150, y: 200 }, delta_y: 120 };
+test("a scroll whose page leaves while it waits for its wheel is delivered", async () => {
+  for (const leave of [
+    (world) => (world.document = "next"),
+    (world) => (world.closed = true),
+  ]) {
+    scrolling(leave);
+    assert.deepEqual(await execute(request("scroll", wheel)), {
+      delivery: "cdp",
+    });
+  }
+  // A target named without its document resolves to the page that is there now.
+  scrolling((world) => {
+    world.document = "next";
+    world.sequence = 0;
+    world.pending = 0;
+  });
+  assert.deepEqual(
+    await execute(
+      request(
+        "scroll",
+        { ...wheel, selector: "body" },
+        { tab_id: 1, window_id: 2 },
+      ),
+    ),
+    { delivery: "cdp" },
+  );
+});
+test("a scroll still fails for anything other than its page leaving", async () => {
+  const seen = (world) => world.pending--;
+  for (const [code, afterWheel, script] of [
+    // The tab was dragged into another window: the page has not left.
+    ["stale_window", (world) => (world.tab = { ...world.tab, windowId: 9 })],
+    ["would_wake", (world) => (world.tab = { ...world.tab, discarded: true })],
+    // A person used the page while the scroll waited.
+    ["activity_interrupted", (world) => world.sequence++],
+    [
+      "page_error",
+      (world) => (seen(world), (world.broken = true)),
+      (world, command) =>
+        world.broken && command === "activity"
+          ? [{ result: { __error: { code: "page_error", message: "boom" } } }]
+          : undefined,
+    ],
+  ]) {
+    scrolling(afterWheel, script);
+    await assert.rejects(
+      execute(request("scroll", wheel)),
+      (e) => e.code === code,
+      code,
+    );
+  }
+  // A mistake in the extension itself is not mistaken for a page that left.
+  scrolling(
+    (world) => (seen(world), (world.broken = true)),
+    (world, command) => {
+      if (world.broken && command === "activity")
+        throw new TypeError("not a function");
+    },
+  );
+  await assert.rejects(
+    execute(request("scroll", wheel)),
+    (e) => e instanceof TypeError,
+  );
+});

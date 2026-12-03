@@ -199,16 +199,22 @@ _ACTIVITY_SCRIPT = """(() => {
   Object.defineProperty(globalThis, '__reachActivity', {value:state, configurable:false});
   for (const name of ['pointerdown','keydown','wheel','input']) {
     addEventListener(name, event => {
-      if (event.isTrusted && !state.agent) state.last = Date.now();
+      if (!event.isTrusted) return;
+      // A wheel this tool sent can reach a busy page after its action has ended. The next wheel
+      // within a few seconds of sending one is that wheel, and no later one.
+      if (name === 'wheel' && state.ownWheel > Date.now()) { state.ownWheel = 0; return; }
+      if (!state.agent) state.last = Date.now();
     }, {capture:true, passive:true});
   }
 })()"""
 
-# Resolves when this document sees its next wheel, or after half a second when the wheel went to
-# another document or nowhere.
+# Announces one wheel of this tool's own to a document, and resolves when the document sees its next
+# wheel, or after half a second when the wheel went to another document or nowhere.
 _WHEEL_SEEN = """() => {
   const state = globalThis.__reachActivity;
-  if (state) state.wheel = new Promise(done => {
+  if (!state) return;
+  state.ownWheel = Date.now() + 5000;
+  state.wheel = new Promise(done => {
     const timer = setTimeout(done, 500, false);
     addEventListener('wheel', () => { clearTimeout(timer); done(true); }, {capture:true, once:true, passive:true});
   });
@@ -969,9 +975,18 @@ class BrowserManager:
                 await page.mouse.move(float(p["origin"]["x"]), float(p["origin"]["y"]))
                 # The browser confirms a wheel before the page has seen it. Wait until the page has,
                 # or the wheel arrives after this action and counts as a person's input.
-                await page.evaluate(_WHEEL_SEEN)
+                for each in page.frames:
+                    try:
+                        await each.evaluate(_WHEEL_SEEN)  # The wheel goes to whichever document is under the point.
+                    except Exception:
+                        continue  # A navigating frame is independently invalidated.
                 await page.mouse.wheel(float(p.get("delta_x", 0)), float(p.get("delta_y", 500)))
-                await page.evaluate("() => globalThis.__reachActivity?.wheel")
+                try:
+                    # The wheel is delivered. A page can replace its timers, and a wheel can make it
+                    # navigate, so the wait is limited here too and its failure is not the action's.
+                    await asyncio.wait_for(page.evaluate("() => globalThis.__reachActivity?.wheel"), 1)
+                except Exception:
+                    pass
                 return {"delivery": "browser_protocol", "origin": p["origin"]}
             x, y = float(p.get("delta_x", p.get("x", 0))), float(p.get("delta_y", p.get("y", 500)))
             if p.get("selector") or p.get("ref"):
