@@ -201,8 +201,11 @@ the device identity, pairings and settings stay as they are. Windows uses the
 user's Run key, macOS a per-user launch agent, Linux the desktop session's
 autostart folder or, without a desktop, a systemd user unit. The status says
 whether the entry starts this program on this state folder (`current`) and
-whether it also opens the remote listener (`remote`). Signing in is still the
-person's step: until someone signs in, `wait` reports `unreachable`.
+whether it also opens the remote listener (`remote`). On Linux a program or state
+folder path with a line break is refused with `unsupported_path`, and so is one
+with a backslash, dollar sign or backtick in a desktop session, because desktop
+sessions do not read those alike. Signing in is still the person's step: until
+someone signs in, `wait` reports `unreachable`.
 
 ## Existing Edge profiles and browser investigation
 

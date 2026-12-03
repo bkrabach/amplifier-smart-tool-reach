@@ -182,11 +182,15 @@ def _sign_in_entries(command):
                                "LimitLoadToSessionType": "Aqua"}).decode()
         return [{"mechanism": "macos-launch-agent", "location": str(path), "text": text}]
     config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    quoted = " ".join('"' + re.sub(r'(["`$\\])', r"\\\1", part) + '"' for part in command)
+    # A desktop entry is read twice: as a string, where a backslash is written twice, and then as a
+    # command line of quoted words, where a quotation mark takes a backslash and a percent sign is doubled.
+    quoted = " ".join('"' + part.replace('"', '\\\\"').replace("%", "%%") + '"' for part in command)
     desktop = {"mechanism": "linux-desktop-autostart", "location": str(config / "autostart/amplifier-reach.desktop"),
                "text": ("[Desktop Entry]\nType=Application\nName=Amplifier Reach\n"
                         f"Comment=Start the Amplifier Reach helper at sign-in\nExec={quoted}\nNoDisplay=true\n")}
-    quoted = " ".join('"' + part.replace("%", "%%").replace("\\", "\\\\").replace('"', '\\"') + '"' for part in command)
+    # In a unit a dollar sign starts a variable and a percent sign a specifier; each is written twice.
+    quoted = " ".join('"' + part.replace("%", "%%").replace("$", "$$").replace("\\", "\\\\").replace('"', '\\"') + '"'
+                      for part in command)
     service = {"mechanism": "linux-systemd-user", "location": str(config / "systemd/user/amplifier-reach.service"),
                "text": ("[Unit]\nDescription=Amplifier Reach helper\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\n"
                         f"ExecStart={quoted}\n# The helper and its background jobs stay when this unit stops.\n"
@@ -205,7 +209,8 @@ def autostart(state_dir=None, *, enable=None, remote=False, executable=None):
     are. Nothing is started now and no other installation is touched.
     """
     root = Path(state_dir or state_directory()).expanduser().resolve()
-    entries = _sign_in_entries(_sign_in_command(root, remote, executable))
+    command = _sign_in_command(root, remote, executable)
+    entries = _sign_in_entries(command)
     if sys.platform == "win32":
         import winreg
 
@@ -246,6 +251,12 @@ def autostart(state_dir=None, *, enable=None, remote=False, executable=None):
             for path in (Path(entry["location"]), wanted(entry)):
                 path.unlink(missing_ok=True)
 
+    if enable and entries[0]["mechanism"].startswith("linux"):
+        # No Linux sign-in list carries a line break, and desktop sessions do not read \ $ and ` alike.
+        refused = "\n\r" + ("\\$`" if entries[0]["mechanism"] == "linux-desktop-autostart" else "")
+        if any(mark in part for part in command for mark in refused):
+            raise AmplifierReachError("unsupported_path", "This sign-in entry cannot carry a path with a line break or, in a desktop "
+                                      "session, a backslash, dollar sign or backtick. Use a program and state folder without them.")
     if enable is not None:
         for entry in entries[0 if enable is False else 1:]:
             remove(entry)

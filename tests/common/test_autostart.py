@@ -1,6 +1,7 @@
 """Starting the helper at sign-in is off until asked for, and keeps the installation's state."""
 
 import json
+import re
 import subprocess
 import sys
 import uuid
@@ -86,6 +87,43 @@ def test_linux_uses_the_desktop_session_when_there_is_one_and_systemd_otherwise(
     assert not unit.exists() and not wanted.is_symlink()
     monkeypatch.delenv("DISPLAY")
     assert autostart(state, enable=False, executable=PROGRAM)["enabled"] is False and not entry.exists()
+
+
+def quoted_words(line):
+    """The double-quoted words of a command line, each backslash pair read as its second character."""
+    return [re.sub(r"\\(.)", r"\1", word) for word in re.findall(r'"((?:[^"\\]|\\.)*)"', line)]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux sign-in entries")
+def test_linux_entries_deliver_awkward_paths_as_written(home, monkeypatch, tmp_path):
+    # The systemd unit: a dollar sign and a percent sign are each written twice, and none stands alone.
+    awkward = home / 'state $dir ${HOME} 100% %h "q" `tick` $$ back\\slash'
+    unit = autostart(awkward, enable=True, executable=PROGRAM)
+    line = next(row for row in recorded(unit).splitlines() if row.startswith("ExecStart="))
+    assert "$" not in line.replace("$$", "") and "%" not in line.replace("%%", "")
+    assert ([word.replace("$$", "$").replace("%%", "%") for word in quoted_words(line)]
+            == installation._sign_in_command(awkward.resolve(), False, PROGRAM))
+    # The desktop entry, read as the Desktop Entry Specification says: first the string escapes,
+    # of which only these exist, then the quoted words, then the doubled percent sign.
+    monkeypatch.setenv("DISPLAY", ":0")
+    awkward = home / 'state 100% %h "q" it\'s'
+    entry = autostart(awkward, enable=True, executable=PROGRAM)
+    line = next(row for row in recorded(entry).splitlines() if row.startswith("Exec="))
+    string = re.sub(r"\\(.)", lambda found: {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}[found.group(1)], line)
+    assert [word.replace("%%", "%") for word in quoted_words(string)] == installation._sign_in_command(awkward.resolve(), False, PROGRAM)
+    generator = Path("/usr/lib/systemd/user-generators/systemd-xdg-autostart-generator")
+    if generator.exists():
+        # The reader that systemd-managed desktop sessions use must accept the entry and make a unit of it.
+        (tmp_path / "units").mkdir()
+        made = subprocess.run([str(generator), *[str(tmp_path / "units")] * 3], capture_output=True, text=True, timeout=30,
+                              env={"XDG_CONFIG_HOME": str(home / "config"), "XDG_CONFIG_DIRS": str(home / "none"), "HOME": str(home)})
+        assert "Failed to parse" not in made.stderr and list((tmp_path / "units").glob("app-amplifier*autostart.service")), made.stderr
+    # Desktop sessions do not read a backslash, dollar sign or backtick alike; refusing changes nothing.
+    for mark in ("\\", "$", "`"):
+        with pytest.raises(AmplifierReachError) as refused:
+            autostart(home / f"state {mark}", enable=True, executable=PROGRAM)
+        assert refused.value.code == "unsupported_path"
+    assert autostart(awkward, executable=PROGRAM)["current"] is True
 
 
 def test_a_sign_in_entry_for_another_program_is_a_finding(home, monkeypatch):
