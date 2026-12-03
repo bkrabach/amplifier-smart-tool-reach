@@ -382,21 +382,30 @@ async function trusted(request, command) {
     // page has matched it (half a second at most, for a wheel that went to
     // another document), or it arrives after this request and counts as a
     // person's input.
-    let gone = false;
+    // A wheel can make the page navigate. It was delivered, and then no
+    // document is left to ask: only an interruption or an ended request
+    // still counts against it.
+    const ours = (e) =>
+      [
+        "human_requested",
+        "stale_connection",
+        "expired",
+        "activity_interrupted",
+      ].includes(e.code);
     for (let tries = 0; seenLater && tries < 50; tries++) {
       try {
         if ((await expect([])).pending < pending) break;
       } catch (e) {
-        if (["human_requested", "stale_connection", "expired"].includes(e.code))
-          throw e;
-        // The wheel made the page navigate: it was delivered, and no document
-        // is left to ask.
-        gone = true;
-        break;
+        if (ours(e)) throw e;
+        return;
       }
       await new Promise((done) => setTimeout(done, 10));
     }
-    if (!gone) await activityCheck();
+    try {
+      await activityCheck();
+    } catch (e) {
+      if (!seenLater || ours(e)) throw e;
+    }
   };
   const held = [];
   let button = null,
