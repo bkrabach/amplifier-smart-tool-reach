@@ -69,8 +69,8 @@ def main():
                 pass
             try:
                 os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            except (ProcessLookupError, PermissionError):
+                pass  # macOS refuses a group that holds only processes that have already ended.
             process.wait(timeout=15)
 
     with tempfile.TemporaryDirectory(prefix="reach-installed-smoke-") as directory:
@@ -172,7 +172,8 @@ def main():
             caller = subprocess.run(
                 [str(binary), "--state-dir", str(state), "--local", "mcp"],
                 input="".join(json.dumps(message) + "\n" for message in messages),
-                text=True, capture_output=True, check=True, timeout=30,
+                # The packaged program starts slowly on the slowest CI machines; thirty seconds were not always enough.
+                text=True, capture_output=True, check=True, timeout=90,
             )
             replies = {reply["id"]: reply for reply in map(json.loads, caller.stdout.splitlines())}
             assert replies["init"]["result"]["protocolVersion"] == "2025-11-25"
