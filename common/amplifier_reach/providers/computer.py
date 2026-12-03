@@ -446,6 +446,8 @@ async def execute_provider_actions(
                         pause = min(0.2, params["seconds"] - elapsed)
                         await asyncio.sleep(pause)
                         elapsed += pause
+                    # A provider's wait ends in a picture of the result, and is not done without it.
+                    _pictured(_body(value).get("observation") or {})
                     value = {"status": "returned", "observation": value}
                 else:
                     value = await executor(
