@@ -132,6 +132,7 @@ def test_dialog_without_the_foreground_is_found_by_its_class_and_closed(setup, n
     native.state.update(foreground=999, listed=[])
     result = setup.dismiss_reach_firewall_prompt(tmp_path, {"applicable": True, "windows": []}, wait=0)
     assert result["matched"] and result["disappeared"] and result["had_foreground"] is False
+    assert result["foreground"]["app"] == "SearchHost.exe"
     assert native.calls == [("capture", 123), ("message", 123, 0x10, 0, 0)]
 
 

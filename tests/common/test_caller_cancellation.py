@@ -54,9 +54,11 @@ async def test_separate_caller_interrupt_reaches_model_wait_and_fresh_attempt_ru
         client.perform = perform
         arguments = {"instruction": "synthetic", "target": {"id": "owned"}, "task_id": "attempt"}
         waiting = asyncio.create_task(operations.execute("perform", arguments))
-        await asyncio.wait_for(began.wait(), 2)
+        # Three status requests to the helper come before the start and again before the
+        # interruption is seen; a slow runner has needed more than two seconds for them.
+        await asyncio.wait_for(began.wait(), 10)
         await asyncio.to_thread(other.interrupt, "task:attempt")
-        result = await asyncio.wait_for(waiting, 3)
+        result = await asyncio.wait_for(waiting, 10)
         assert result["calls"][0]["request_id"] == "already-delivered" and result["usage"]["tokens"] == 7
         async def fresh(**kwargs):
             assert not kwargs["cancel_event"].is_set()

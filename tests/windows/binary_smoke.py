@@ -278,7 +278,34 @@ def main():
             )
             time.sleep(max(0, min(60, args.remote_hold_seconds)))
         report["firewall_setup"] = dismiss_reach_firewall_prompt(root / "firewall-setup-1", setup_before)
-        set_value("binary installed")
+        refused = []
+
+        def first_value():
+            try:
+                return set_value("binary installed")
+            except AmplifierReachError as error:
+                if "did not allow the selected window to become foreground" not in str(error):
+                    raise
+                if not refused and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+                    # Only a disposable runner's screen is pictured; it shows what was in front.
+                    try:
+                        from PIL import ImageGrab
+
+                        ImageGrab.grab().save(root / "foreground-refused.png")
+                    except Exception as failure:  # the picture is evidence only and never the outcome
+                        report["foreground_picture_error"] = repr(failure)[:200]
+                refused.append(str(error))
+                report["foreground_refused_at_first"] = {"times": len(refused), "first": refused[0]}
+                # Each request may click the title bar; two clicks close together would maximize it.
+                time.sleep(1)
+                return None
+
+        try:
+            # A refused foreground delivers nothing, so asking again is safe. On a new desktop a
+            # shell window of its own has kept the foreground through the first request.
+            wait_for(first_value, "the fixture window to take the foreground", timeout=30)
+        except AssertionError as error:
+            raise AssertionError(f"{error}; refused {len(refused)} times, first: {refused[:1]}") from None
         wait_for(lambda: text() == "binary installed", "binary value mutation")
         passed("binary native mutation changes actual application")
         call("control.activity", {"scope": target["id"]})
