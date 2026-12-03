@@ -338,8 +338,9 @@ def test_interrupted_drag_releases_its_button(desktop, monkeypatch):
 
 async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_path):
     import asyncio
+    import warnings
 
-    from amplifier_reach.browser import BrowserManager
+    from amplifier_reach.browser import BrowserError, BrowserManager
 
     backend, _, root = desktop
     browser = BrowserManager(tmp_path)
@@ -374,7 +375,16 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
         # DOM focus while a new browser is still acquiring OS focus is not a
         # guarantee that its content (rather than browser chrome) owns typing.
         await asyncio.to_thread(backend.action, native, "focus", {})
-        await browser.action(page, "click", {"selector": "#key-proof"})
+        # On a slow machine the click has timed out right after the window came forward. Try it
+        # again, and leave what the page reported in the test output either way.
+        for attempt in range(3):
+            try:
+                await browser.action(page, "click", {"selector": "#key-proof"})
+                break
+            except BrowserError as error:
+                seen = await browser.action(page, "eval", {"expression": "({visibility:document.visibilityState,focused:document.hasFocus(),active:document.activeElement.id})"})
+                assert attempt < 2, {"click": str(error), "page": seen["result"]}
+                warnings.warn(f"The native zoom test repeated its click: {error} Page: {seen['result']}", stacklevel=1)
 
         async def readback(expected, action):
             until = time.monotonic() + 3
