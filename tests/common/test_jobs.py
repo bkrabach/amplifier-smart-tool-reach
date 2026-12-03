@@ -70,8 +70,10 @@ def test_job_output_arrives_in_pieces_and_its_result_is_kept(engine, tmp_path):
     assert state["status"] == "completed" and state["returncode"] == 0
     assert "".join(pieces).split() == ["out", "0", "out", "1", "out", "2", "out", "3"]
     assert len([piece for piece in pieces if piece]) > 1, "output only arrived at the end"
-    kept = engine.call("process.output", {"job": job, "tail": True, "max_bytes": 6})
-    assert kept["stdout"].strip() == "out 3" and kept["stderr"].strip() == "err 3"
+    # Lines end differently on Windows, so the tail is compared by its words.
+    kept = engine.call("process.output", {"job": job, "tail": True, "max_bytes": 8})
+    assert kept["stdout"].split()[-2:] == ["out", "3"] and kept["stderr"].split()[-2:] == ["err", "3"]
+    assert len(kept["stdout"]) <= 8 and kept["stdout_offset"] == kept["stdout_bytes"]
     assert open(kept["stderr_path"]).read().split() == ["err", "0", "err", "1", "err", "2", "err", "3"]
     assert engine.call("control.status")["jobs"] == []
     assert engine.call("operations.get", {"request_id": job})["result"]["result"]["job"] == job
