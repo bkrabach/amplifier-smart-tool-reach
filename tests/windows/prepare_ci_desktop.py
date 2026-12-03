@@ -155,7 +155,7 @@ def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict, wait: float 
         while dialog := find(None, dialog, "Shell_SystemDialog", None):
             if backend.u.IsWindowVisible(dialog):
                 candidates[dialog] = backend._window(dialog)
-        return foreground, [
+        return foreground, candidates.get(foreground), [
             window
             for window in candidates.values()
             if window["title"] == "Windows Security"
@@ -167,12 +167,12 @@ def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict, wait: float 
     # prompt then stays open and stops all sent input. It can also appear a moment late.
     deadline = time.monotonic() + wait
     while True:
-        hwnd, found = prompts()
+        hwnd, holder, found = prompts()
         if found or time.monotonic() >= deadline:
             break
         time.sleep(0.25)
     if not found:
-        return {"applicable": True, "matched": False, "foreground": backend._window(hwnd) if hwnd else None}
+        return {"applicable": True, "matched": False, "foreground": holder}
     if len(found) > 1:
         raise RuntimeError("More than one firewall setup dialog is open; leaving them untouched")
     target = found[0]
@@ -214,6 +214,7 @@ def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict, wait: float 
         "applicable": True,
         "matched": True,
         "had_foreground": had_foreground,
+        "foreground": None if had_foreground else holder,
         "target": target,
         "operation": "WM_CLOSE",
         "disappeared": True,

@@ -212,10 +212,20 @@ def main():
             call("browser.close", {"target": opened})
         fixture_exe = compile_helper(Path(__file__).with_name("fixture.cs"), root / "fixture.exe", gui=True)
         fixture = subprocess.Popen([str(fixture_exe), str(root / "fixture-state.json")])
-        target = wait_for(
-            lambda: next((t for t in call("desktop.targets") if t["pid"] == fixture.pid), None),
-            "binary native fixture target",
-        )
+        listed = {}
+
+        def fixture_window():
+            if fixture.poll() is not None:
+                raise AssertionError(f"The fixture program ended with exit code {fixture.returncode} before its window")
+            windows = call("desktop.targets")
+            listed["windows"] = len(windows)
+            return next((t for t in windows if t["pid"] == fixture.pid), None)
+
+        try:
+            # A new program's first window has taken more than twenty seconds on a slow runner.
+            target = wait_for(fixture_window, "binary native fixture target", timeout=90)
+        except AssertionError as error:
+            raise AssertionError(f"{error}; the helper last listed {listed.get('windows')} windows") from None
         # A window that has just appeared may not answer accessibility requests yet. Observe until
         # it does, and keep what the first observations said.
         early = []
@@ -278,7 +288,34 @@ def main():
             )
             time.sleep(max(0, min(60, args.remote_hold_seconds)))
         report["firewall_setup"] = dismiss_reach_firewall_prompt(root / "firewall-setup-1", setup_before)
-        set_value("binary installed")
+        refused = []
+
+        def first_value():
+            try:
+                return set_value("binary installed")
+            except AmplifierReachError as error:
+                if "did not allow the selected window to become foreground" not in str(error):
+                    raise
+                if not refused and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+                    # Only a disposable runner's screen is pictured; it shows what was in front.
+                    try:
+                        from PIL import ImageGrab
+
+                        ImageGrab.grab().save(root / "foreground-refused.png")
+                    except Exception as failure:  # the picture is evidence only and never the outcome
+                        report["foreground_picture_error"] = repr(failure)[:200]
+                refused.append(str(error))
+                report["foreground_refused_at_first"] = {"times": len(refused), "first": refused[0]}
+                # Each request may click the title bar; two clicks close together would maximize it.
+                time.sleep(1)
+                return None
+
+        try:
+            # A refused foreground delivers nothing, so asking again is safe. On a new desktop a
+            # shell window of its own has kept the foreground through the first request.
+            wait_for(first_value, "the fixture window to take the foreground", timeout=30)
+        except AssertionError as error:
+            raise AssertionError(f"{error}; refused {len(refused)} times, first: {refused[:1]}") from None
         wait_for(lambda: text() == "binary installed", "binary value mutation")
         passed("binary native mutation changes actual application")
         call("control.activity", {"scope": target["id"]})
