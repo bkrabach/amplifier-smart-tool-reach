@@ -426,6 +426,28 @@ async def test_real_extension_protocol_pointer_matches_its_own_events_at_fractio
     await page.wait_for_function("scrollY > 0")
 
 
+async def test_real_extension_own_wheel_is_not_taken_for_a_person(extension_browser):
+    context, call = extension_browser
+    await context.route(
+        "https://wheel.test/**",
+        lambda route: route.fulfill(
+            body='<title>Wheel fixture</title><body style="height:3000px"><p>Tall page</p>', content_type="text/html"
+        ),
+    )
+    page = await context.new_page()
+    await page.goto("https://wheel.test/one")
+    target = next(t for t in await call("tabs") if t["url"] == page.url)
+    # The browser confirms a wheel before the page has seen it, and reports its position in whole pixels.
+    for origin in ({"x": 150, "y": 200}, {"x": 100.3, "y": 120.7}):
+        before = (await call("snapshot", target))["observed_activity"]
+        await call("scroll", target, {"origin": origin, "delta_y": 120})
+        # The next input follows at once and is not refused as overlapped by a person.
+        await call("hover", target, {"x": 400, "y": 300})
+        await page.wait_for_timeout(300)
+        assert (await call("snapshot", target))["observed_activity"] == before
+    assert await page.evaluate("scrollY") == 240
+
+
 async def test_real_extension_drag_longer_than_two_seconds_still_owns_its_release(extension_browser):
     context, call = extension_browser
     # Each move keeps the page busy, so the release arrives well after the press.

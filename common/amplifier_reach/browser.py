@@ -204,6 +204,16 @@ _ACTIVITY_SCRIPT = """(() => {
   }
 })()"""
 
+# Resolves when this document sees its next wheel, or after half a second when the wheel went to
+# another document or nowhere.
+_WHEEL_SEEN = """() => {
+  const state = globalThis.__reachActivity;
+  if (state) state.wheel = new Promise(done => {
+    const timer = setTimeout(done, 500, false);
+    addEventListener('wheel', () => { clearTimeout(timer); done(true); }, {capture:true, once:true, passive:true});
+  });
+}"""
+
 
 @dataclass
 class _Browser:
@@ -957,7 +967,11 @@ class BrowserManager:
         if action == "scroll":
             if p.get("origin"):
                 await page.mouse.move(float(p["origin"]["x"]), float(p["origin"]["y"]))
+                # The browser confirms a wheel before the page has seen it. Wait until the page has,
+                # or the wheel arrives after this action and counts as a person's input.
+                await page.evaluate(_WHEEL_SEEN)
                 await page.mouse.wheel(float(p.get("delta_x", 0)), float(p.get("delta_y", 500)))
+                await page.evaluate("() => globalThis.__reachActivity?.wheel")
                 return {"delivery": "browser_protocol", "origin": p["origin"]}
             x, y = float(p.get("delta_x", p.get("x", 0))), float(p.get("delta_y", p.get("y", 500)))
             if p.get("selector") or p.get("ref"):

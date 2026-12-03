@@ -159,6 +159,17 @@ async def test_trusted_external_input_yields_only_affected_page(browser):
 
 
 @pytest.mark.asyncio
+async def test_own_wheel_scroll_is_not_taken_for_a_person(browser):
+    target = await page(browser, "<div style=\"height:3000px\"><button onclick=\"document.title='saved'\">Save</button></div>")
+    await browser.action(target, "scroll", {"origin": {"x": 150.5, "y": 200.5}, "delta_y": 120})
+    # The browser confirms a wheel before the page has seen it; it is this tool's own all the same.
+    await asyncio.sleep(0.3)
+    assert await browser._resolve(target).page.evaluate("scrollY") == 120
+    await browser.action(target, "click", {"selector": "button", "wait_seconds": 0})
+    assert (await browser.observe(target, screenshot=False))["title"] == "saved"
+
+
+@pytest.mark.asyncio
 async def test_browser_viewer_coordinates_and_focused_text_work_on_selected_page(browser):
     first = await page(
         browser,
