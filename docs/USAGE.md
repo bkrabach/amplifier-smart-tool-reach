@@ -97,7 +97,7 @@ the next call. `process.list` finds jobs whose ID you no longer have.
 | `starting`, `running` | The program has not ended. |
 | `completed`, `failed` | It ended; `returncode` is its exit status. `failed` without a `returncode` means it could not be started. |
 | `cancelled` | `process.cancel` or an Interrupt ended it. |
-| `interrupted` | The device restarted before it finished. Output up to then is kept. |
+| `interrupted` | The device restarted before it finished. Output saved before the restart is kept. |
 | `unknown` | Its runner ended without recording a result. The program may still be running; the message names its process ID. |
 
 `interrupted` and `unknown` are never reported as a completion. Inspect what the
@@ -117,7 +117,9 @@ itself leaves its jobs running; ending the helper's whole process tree on Window
 Output is read as UTF-8 text, with other bytes replaced. Each state also names the
 two output files (`stdout_path`, `stderr_path`); read one with `files.read` for
 its exact bytes. Output is written straight to those files and is not capped, so
-cancel a job that writes without end. Ended jobs and their output are kept for
+cancel a job that writes without end. A job's record is flushed to disk when it
+changes, and its output every five seconds and when the program ends, so a power
+loss costs at most the last seconds of a running job's output. Ended jobs and their output are kept for
 seven days, or until `process.remove`.
 
 ## Existing Edge profiles and browser investigation

@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from amplifier_reach.errors import AmplifierReachError
-from amplifier_reach.state import digest, try_lock, unlock
+from amplifier_reach.state import digest, sync_directory, try_lock, unlock, write_durable
 
 ENDED = {"completed", "failed", "cancelled", "interrupted", "unknown"}
 RETAIN_SECONDS = 7 * 24 * 3600
@@ -79,25 +79,9 @@ def _read(path):
         return None
 
 
-def _sync(directory):
-    """Make a folder's new entries survive a power loss. Windows offers no such flush for a folder."""
-    if os.name != "nt":
-        descriptor = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-
-
 def _write(path, value):
     # A record has to survive a power loss, not only a clean restart.
-    temporary = path.with_suffix(".tmp")
-    with open(temporary, "w") as stream:
-        stream.write(json.dumps(value))
-        stream.flush()
-        os.fsync(stream.fileno())
-    temporary.replace(path)
-    _sync(path.parent)
+    write_durable(path, json.dumps(value))
 
 
 def _record(folder):
@@ -146,8 +130,8 @@ def status(root, job_id):
         if ended is None and None not in (job["boot"], boot_identity()) and job["boot"] != boot_identity():
             ended = {
                 "status": "interrupted",
-                "message": "The device restarted before this job finished. Its output up to that point is "
-                "kept. Inspect what the program had done before starting it again.",
+                "message": "The device restarted before this job finished. Output saved before the "
+                "restart is kept. Inspect what the program had done before starting it again.",
             }
         elif ended is None and (started or time.time() - job["created"] > 2 * START_SECONDS):
             ended = {
@@ -251,7 +235,7 @@ def start(root, job_id, params):
         {"id": job_id, **work, "digest": digest(work), "created": time.time(), "boot": boot_identity()},
     )
     draft.rename(folder)
-    _sync(folder.parent)
+    sync_directory(folder.parent)
     runner = _spawn(folder)
     deadline = time.monotonic() + START_SECONDS
     while (state := status(root, job_id))["status"] == "starting" and time.monotonic() < deadline:
@@ -362,31 +346,44 @@ def _run(folder, job):
     if (folder / "cancel").exists():
         return cancelled
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    try:
-        with open(folder / "stdout", "ab") as out, open(folder / "stderr", "ab") as err:
+    with open(folder / "stdout", "ab") as out, open(folder / "stderr", "ab") as err:
+
+        def save():
+            # The program writes its output itself. Flushing it here bounds what a power loss can take.
+            for stream in (out, err):
+                try:
+                    os.fsync(stream.fileno())
+                except OSError:
+                    pass
+
+        try:
             child = subprocess.Popen(
                 job["argv"], cwd=job["cwd"], stdin=subprocess.DEVNULL, stdout=out, stderr=err, **group
             )
-    except OSError as error:
-        # A job's state is returned as it is, so it never carries the "error" key of a refused call.
-        return {
-            "status": "failed",
-            "message": f"The program could not be started: {error}. Nothing ran. "
-            "Correct the command or folder and start a new job.",
-        }
-    _write(folder / "started.json", {"pid": child.pid, "runner": os.getpid(), "started": time.time()})
-    asked = None
-    while True:
-        try:
-            code = child.wait(0.2)
-            break
-        except subprocess.TimeoutExpired:
-            if asked is None and (folder / "cancel").exists():
-                asked = time.monotonic()
-                _end(child, force=False)
-            elif asked is not None and time.monotonic() - asked > 5:
-                asked = float("inf")
-                _end(child, force=True)
+        except OSError as error:
+            # A job's state is returned as it is, so it never carries the "error" key of a refused call.
+            return {
+                "status": "failed",
+                "message": f"The program could not be started: {error}. Nothing ran. "
+                "Correct the command or folder and start a new job.",
+            }
+        _write(folder / "started.json", {"pid": child.pid, "runner": os.getpid(), "started": time.time()})
+        asked, saved = None, time.monotonic()
+        while True:
+            try:
+                code = child.wait(0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if asked is None and (folder / "cancel").exists():
+                    asked = time.monotonic()
+                    _end(child, force=False)
+                elif asked is not None and time.monotonic() - asked > 5:
+                    asked = float("inf")
+                    _end(child, force=True)
+                if time.monotonic() - saved > 5:
+                    saved = time.monotonic()
+                    save()
+        save()
     if asked is not None:
         return {**cancelled, "returncode": code}
     if code:

@@ -42,6 +42,28 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def sync_directory(directory):
+    """Make a folder's new entries survive a power loss. Windows offers no such flush for a folder."""
+    if os.name != "nt":
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def write_durable(path, text):
+    """Replace a private state file so a power loss leaves its old or its new content, never an empty file."""
+    path = Path(path)
+    temporary = path.with_name(path.name + ".tmp")
+    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+    sync_directory(path.parent)
+
+
 def try_lock(stream):
     """Take an exclusive lock on an open file without waiting; False when another process holds it.
 
