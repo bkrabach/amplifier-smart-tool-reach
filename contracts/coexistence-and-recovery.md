@@ -13,7 +13,8 @@ not future authority. These rules apply to direct, scripted and model-backed use
   input must not indefinitely pause its own task. Report yielded/no-input separately
   from interrupted/partially delivered input.
 - Interrupt cancels affected active and queued work, including background jobs
-  in its scope. A job otherwise outlives its caller. Late requests from that work
+  in its scope. A job otherwise outlives its caller; the dashboard shows the
+  person each running job's command and stops one on request. Late requests from that work
   cannot revive after idle, reconnect or restart. Preserve only cancellation and
   outcome information needed for correctness; no durable stopped latch or required
   human Resume. A fresh attempt may be initiated autonomously after idle/readback.
