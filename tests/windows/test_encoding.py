@@ -239,6 +239,52 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def test_clipboard_write_returns_the_sequence_a_later_write_can_be_bound_to():
+    instance = object.__new__(backend.WindowsBackend)
+    clipboard = {"sequence": 40, "owner": None, "text": None}
+
+    def close():
+        # Windows adds the other text formats here, after the write has been accepted.
+        clipboard["sequence"] += 3
+        if clipboard.pop("taken_by", None):
+            clipboard.update(sequence=clipboard["sequence"] + 2, owner=999)
+        return True
+
+    def empty():
+        clipboard.update(sequence=clipboard["sequence"] + 1, owner=42)
+        return True
+
+    def set_data(format_id, handle):
+        clipboard["sequence"] += 1
+        return handle
+
+    instance.u = SimpleNamespace(
+        OpenClipboard=lambda hwnd: True,
+        CloseClipboard=close,
+        EmptyClipboard=empty,
+        SetClipboardData=set_data,
+        GetClipboardSequenceNumber=lambda: clipboard["sequence"],
+        GetClipboardOwner=lambda: clipboard["owner"],
+    )
+    instance.k = SimpleNamespace(
+        GlobalAlloc=lambda flags, size: 7, GlobalLock=lambda handle: 1, GlobalUnlock=lambda handle: True
+    )
+    with patch.object(backend.C, "memmove"):
+        first = instance._clipboard(42, "clipboard.write", {"text": "fixture"})
+        assert first["sequence"] == clipboard["sequence"] == 45
+        restored = instance._clipboard(
+            42, "clipboard.write", {"text": "original", "expected_sequence": first["sequence"]}
+        )
+        assert restored["status"] == "delivered"
+
+        # Another app copies as this write closes: its copy is never the one a later write is bound to.
+        clipboard["taken_by"] = "another app"
+        raced = instance._clipboard(42, "clipboard.write", {"text": "fixture"})
+        assert raced["sequence"] != clipboard["sequence"]
+        with pytest.raises(backend.WindowsBackendError, match="newer contents were preserved"):
+            instance._clipboard(42, "clipboard.write", {"text": "original", "expected_sequence": raced["sequence"]})
+
+
 def test_foreground_uses_exact_current_hwnd_and_rejects_change():
     instance = object.__new__(backend.WindowsBackend)
     current = iter([42, 42, 42, 99])

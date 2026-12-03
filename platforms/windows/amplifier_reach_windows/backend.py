@@ -301,6 +301,7 @@ class WindowsBackend:
         sig(self.g, "DeleteDC", W.BOOL, [W.HDC])
         sig(self.g, "GetDIBits", C.c_int, [W.HDC, W.HBITMAP, W.UINT, W.UINT, C.c_void_p, C.c_void_p, W.UINT])
         sig(self.u, "OpenClipboard", W.BOOL, [W.HWND])
+        sig(self.u, "GetClipboardOwner", W.HWND, [])
         sig(self.u, "GetClipboardData", W.HANDLE, [W.UINT])
         sig(self.u, "SetClipboardData", W.HANDLE, [W.UINT, W.HANDLE])
         sig(self.k, "GlobalAlloc", W.HGLOBAL, [W.UINT, C.c_size_t])
@@ -1122,13 +1123,15 @@ class WindowsBackend:
             if not self.u.EmptyClipboard() or not self.u.SetClipboardData(13, handle):
                 self.k.GlobalFree(handle)
                 raise WindowsBackendError("Windows did not accept clipboard text")
-            return {
-                "status": "delivered",
-                "sequence": self.u.GetClipboardSequenceNumber(),
-                "route": "win32.Clipboard",
-            }
+            sequence = self.u.GetClipboardSequenceNumber()
         finally:
             self.u.CloseClipboard()
+        # Windows adds the other text formats as the clipboard closes, which moves the
+        # sequence once more. A later write is bound to that settled number, unless
+        # another app has already taken the clipboard: then its copy must not be bound.
+        if self.u.GetClipboardOwner() == hwnd:
+            sequence = self.u.GetClipboardSequenceNumber()
+        return {"status": "delivered", "sequence": sequence, "route": "win32.Clipboard"}
 
     def close(self):
         self.release_inputs()
