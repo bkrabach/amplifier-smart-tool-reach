@@ -122,7 +122,7 @@ def setup_dialog_snapshot():
     }
 
 
-def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict):
+def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict, wait: float = 10):
     """Cancel the observed Amplifier Reach setup prompt on an isolated hosted ARM runner.
 
     The package acceptance uses loopback TLS and needs no inbound firewall rule.
@@ -140,16 +140,44 @@ def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict):
 
     evidence_dir.mkdir(parents=True, exist_ok=True)
     backend = WindowsBackend(evidence_dir / "observer-state")
-    hwnd = backend.u.GetForegroundWindow()
-    if not hwnd:
-        return {"applicable": True, "matched": False}
-    target = backend._window(hwnd)
-    if not (
-        target["title"] == "Windows Security"
-        and target["class"] == "Shell_SystemDialog"
-        and target["app"].lower() == "pickerhost.exe"
-    ):
-        return {"applicable": True, "matched": False, "foreground": target}
+
+    def prompts():
+        """The firewall setup windows on this desktop, whether or not one of them has the foreground."""
+        candidates = {window["hwnd"]: window for window in backend.targets()}
+        foreground = backend.u.GetForegroundWindow()
+        if foreground:
+            candidates[foreground] = backend._window(foreground)
+        # A system dialog lives above the desktop's own windows, where plain enumeration does not
+        # look. Asking for its window class by name finds it there.
+        find = backend.u.FindWindowExW
+        find.argtypes, find.restype = [W.HWND, W.HWND, W.LPCWSTR, W.LPCWSTR], W.HWND
+        dialog = None
+        while dialog := find(None, dialog, "Shell_SystemDialog", None):
+            if backend.u.IsWindowVisible(dialog):
+                candidates[dialog] = backend._window(dialog)
+        return foreground, [
+            window
+            for window in candidates.values()
+            if window["title"] == "Windows Security"
+            and window["class"] == "Shell_SystemDialog"
+            and window["app"].lower() == "pickerhost.exe"
+        ]
+
+    # The prompt does not always get the foreground: another shell window can keep it, and the
+    # prompt then stays open and stops all sent input. It can also appear a moment late.
+    deadline = time.monotonic() + wait
+    while True:
+        hwnd, found = prompts()
+        if found or time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    if not found:
+        return {"applicable": True, "matched": False, "foreground": backend._window(hwnd) if hwnd else None}
+    if len(found) > 1:
+        raise RuntimeError("More than one firewall setup dialog is open; leaving them untouched")
+    target = found[0]
+    had_foreground = target["hwnd"] == hwnd
+    hwnd = target["hwnd"]
     if not before.get("applicable"):
         raise RuntimeError("Missing pre-launch setup-window snapshot")
     if any(
@@ -185,6 +213,7 @@ def dismiss_reach_firewall_prompt(evidence_dir: Path, before: dict):
     result = {
         "applicable": True,
         "matched": True,
+        "had_foreground": had_foreground,
         "target": target,
         "operation": "WM_CLOSE",
         "disappeared": True,

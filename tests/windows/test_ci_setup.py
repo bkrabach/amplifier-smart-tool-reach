@@ -38,7 +38,14 @@ def native(monkeypatch):
         "class": "Shell_SystemDialog",
         "app": "PickerHost.exe",
     }
-    state = {"visible": True, "executable": "/Windows/System32/PickerHost.exe"}
+    other = {**target, "hwnd": 999, "title": "Search", "class": "Windows.UI.Core.CoreWindow", "app": "SearchHost.exe"}
+    # The dialog has the foreground, is in the plain window list, and is found by its class.
+    state = {"visible": True, "executable": "/Windows/System32/PickerHost.exe", "foreground": 123, "listed": [123], "dialogs": [123]}
+
+    def by_class(parent, after, name, title):
+        assert name == "Shell_SystemDialog"
+        later = state["dialogs"][state["dialogs"].index(after) + 1 if after else 0 :]
+        return later[0] if later else None
 
     class Message:
         def __call__(self, hwnd, message, wparam, lparam):
@@ -53,9 +60,10 @@ def native(monkeypatch):
     class Backend:
         def __init__(self, *args):
             self.u = SimpleNamespace(
-                GetForegroundWindow=lambda: 123,
+                GetForegroundWindow=lambda: state["foreground"],
                 PostMessageW=Message(),
                 IsWindowVisible=lambda hwnd: state["visible"],
+                FindWindowExW=by_class,
             )
             self.k = SimpleNamespace(
                 OpenProcess=lambda *args: 1,
@@ -64,10 +72,10 @@ def native(monkeypatch):
             )
 
         def _window(self, hwnd):
-            return dict(target)
+            return {**target, "hwnd": hwnd} if hwnd in (123, 124) else dict(other)
 
         def targets(self):
-            return [dict(target)]
+            return [self._window(hwnd) for hwnd in state["listed"]]
 
         def _resolve(self, selected):
             assert selected == target
@@ -114,8 +122,37 @@ def test_new_dialog_captured_before_bound_close_and_disappearance(setup, native,
 
 def test_other_foreground_is_untouched(setup, native, tmp_path):
     native.target["title"] = "Other application"
+    result = setup.dismiss_reach_firewall_prompt(tmp_path, {"applicable": True, "windows": []}, wait=0)
+    assert not result["matched"] and result["foreground"]["title"] == "Other application"
+    assert native.calls == []
+
+
+def test_dialog_without_the_foreground_is_found_by_its_class_and_closed(setup, native, tmp_path):
+    # Another shell window kept the foreground, and plain enumeration does not list a system dialog.
+    native.state.update(foreground=999, listed=[])
+    result = setup.dismiss_reach_firewall_prompt(tmp_path, {"applicable": True, "windows": []}, wait=0)
+    assert result["matched"] and result["disappeared"] and result["had_foreground"] is False
+    assert native.calls == [("capture", 123), ("message", 123, 0x10, 0, 0)]
+
+
+def test_dialog_that_appears_a_moment_late_is_waited_for(setup, native, monkeypatch, tmp_path):
+    native.state.update(foreground=999, listed=[], dialogs=[])
+    waits = []
+
+    def appear(_seconds):
+        waits.append(True)
+        if len(waits) == 2:
+            native.state["dialogs"] = [123]
+
+    monkeypatch.setattr(setup.time, "sleep", appear)
     result = setup.dismiss_reach_firewall_prompt(tmp_path, {"applicable": True, "windows": []})
-    assert not result["matched"]
+    assert len(waits) == 2 and result["matched"] and result["had_foreground"] is False
+
+
+def test_two_dialogs_are_left_alone(setup, native, tmp_path):
+    native.state.update(dialogs=[123, 124])
+    with pytest.raises(RuntimeError, match="More than one"):
+        setup.dismiss_reach_firewall_prompt(tmp_path, {"applicable": True, "windows": []})
     assert native.calls == []
 
 
