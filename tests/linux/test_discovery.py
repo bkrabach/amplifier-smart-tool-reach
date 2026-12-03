@@ -87,3 +87,26 @@ def test_keyboard_aliases_preserve_full_x11_keysyms(tmp_path, monkeypatch):
                                           "Meta+ArrowLeft", "Space", "Shift_L"]})
     assert calls == [["xdotool", "key", key] for key in
                      ["ctrl+BackSpace", "BackSpace", "KP_Enter", "super+Left", "space", "Shift_L"]]
+
+
+@pytest.mark.parametrize(
+    ("locale", "expected"),
+    [
+        # A service or agent starts the helper with no locale at all.
+        ({}, {"LC_CTYPE": "C.UTF-8"}),
+        ({"LANG": "C"}, {"LANG": "C", "LC_CTYPE": "C.UTF-8"}),
+        ({"LANG": "en_US.ISO-8859-1"}, {"LANG": "en_US.ISO-8859-1", "LC_CTYPE": "C.UTF-8"}),
+        # LC_ALL outranks the others, so it is the one that has to change.
+        ({"LC_ALL": "POSIX", "LANG": "de_DE.UTF-8"}, {"LC_ALL": "C.UTF-8", "LANG": "de_DE.UTF-8"}),
+        # A person's UTF-8 locale is left exactly as it is.
+        ({"LANG": "de_DE.UTF-8"}, {"LANG": "de_DE.UTF-8"}),
+        ({"LC_CTYPE": "ja_JP.utf8", "LANG": "C"}, {"LC_CTYPE": "ja_JP.utf8", "LANG": "C"}),
+    ],
+)
+def test_native_tools_always_read_typed_text_as_utf8(tmp_path, monkeypatch, locale, expected):
+    for name in ("LC_ALL", "LC_CTYPE", "LANG"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in locale.items():
+        monkeypatch.setenv(name, value)
+    env = LinuxBackend(tmp_path)._env({"display": ":41"})
+    assert {name: env[name] for name in ("LC_ALL", "LC_CTYPE", "LANG") if name in env} == expected

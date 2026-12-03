@@ -41,6 +41,8 @@ def main():
             stdout=log,
             stderr=log,
             start_new_session=True,
+            # A service or an agent often starts the helper without a UTF-8 locale.
+            env={**os.environ, "LC_ALL": "C"},
         )
         until = time.monotonic() + 30
         while time.monotonic() < until:
@@ -175,7 +177,7 @@ def main():
         page = call(
             "browser.open",
             {
-                "url": "data:text/html,<title>Amplifier Reach package zoom</title><h1>Native keyboard zoom</h1><p>200 percent proof</p>",
+                "url": "data:text/html,<title>Amplifier Reach package zoom</title><h1>Native keyboard zoom</h1><p>200 percent proof</p><input id=typed>",
                 "headless": False,
                 "display": desktop["display"],
                 "xauthority": desktop["xauthority"],
@@ -183,6 +185,34 @@ def main():
             },
         )["result"]["target"]
         browser_window = window("Amplifier Reach package zoom")
+
+        def typed():
+            return call(
+                "browser.action",
+                {
+                    "target": page,
+                    "action": "eval",
+                    "params": {
+                        "expression": "({value:document.getElementById('typed').value,active:document.activeElement.id,focused:document.hasFocus()})"
+                    },
+                },
+            )["result"]["result"]
+
+        def until_typed(expected):
+            until = time.monotonic() + 4
+            while typed() != {"value": expected, "active": "typed", "focused": True}:
+                assert time.monotonic() < until, typed()
+                time.sleep(0.05)
+
+        # Text outside the keymap must arrive exactly, also from a helper started in a C locale.
+        # A new browser can still hold the keyboard in its own chrome, so give it to the field first.
+        native(browser_window, "focus", {})
+        call("browser.action", {"target": page, "action": "click", "params": {"selector": "#typed"}})
+        until_typed("")
+        outside = "Nätive ✓ 日本 😀"
+        native(browser_window, "type", {"text": outside})
+        until_typed(outside)
+        report["checks"]["native_typing_outside_keymap_in_c_locale"] = True
         native(browser_window, "keys", {"keys": ["ctrl+0"] + ["ctrl+plus"] * 5})
         time.sleep(0.3)
         zoom = call(
