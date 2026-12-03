@@ -357,9 +357,23 @@ async function trusted(request, command) {
     );
   await attach(request);
   let sent = false;
-  const activityCheck = async () => {
+  // The page having left shows as its document being gone, or as the
+  // browser refusing to reach it. Anything else is a failure of its own.
+  const left = (e) =>
+    ["document_unavailable", "stale_document"].includes(e.code) ||
+    (e.code === undefined &&
+      !(e instanceof TypeError || e instanceof ReferenceError));
+  const activityCheck = async (mayLeave = false) => {
     check(request);
-    const current = await page(request, "activity", {});
+    let current;
+    try {
+      current = await page(request, "activity", {});
+    } catch (e) {
+      if (mayLeave && left(e)) return;
+      throw e;
+    }
+    // A target named without its document resolves to whatever is there now.
+    if (mayLeave && current.document_id !== activity.document_id) return;
     if (current.activity_sequence !== activity.activity_sequence)
       failure(
         "activity_interrupted",
@@ -382,11 +396,18 @@ async function trusted(request, command) {
     // page has matched it (half a second at most, for a wheel that went to
     // another document), or it arrives after this request and counts as a
     // person's input.
+    // A wheel can make the page navigate. It was delivered, and then no
+    // document is left to ask.
     for (let tries = 0; seenLater && tries < 50; tries++) {
-      if ((await expect([])).pending < pending) break;
+      try {
+        if ((await expect([])).pending < pending) break;
+      } catch (e) {
+        if (!left(e)) throw e;
+        return;
+      }
       await new Promise((done) => setTimeout(done, 10));
     }
-    await activityCheck();
+    await activityCheck(seenLater);
   };
   const held = [];
   let button = null,
