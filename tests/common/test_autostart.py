@@ -3,8 +3,10 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -19,6 +21,9 @@ PROGRAM = sys.executable  # Selecting the program by hand keeps the test off any
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """A user whose sign-in list is empty and belongs to this test alone."""
+    if sys.platform == "win32":
+        # Windows allows a sign-in command 260 characters; pytest's own long folder names would use them up.
+        tmp_path = Path(tempfile.mkdtemp(prefix="ar")).resolve()
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"):
@@ -30,6 +35,7 @@ def home(tmp_path, monkeypatch):
     if sys.platform == "win32":
         import winreg
 
+        shutil.rmtree(tmp_path, ignore_errors=True)
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, installation.RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
                 winreg.DeleteValue(key, value)
