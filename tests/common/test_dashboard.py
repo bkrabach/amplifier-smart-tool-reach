@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import sys
 import threading
 
 import pytest
@@ -286,6 +287,135 @@ async def test_mac_permission_card_updates_after_grant_without_check_again(tmp_p
             assert native.capability_reads > initial_reads
             await browser.close()
     finally:
+        server.shutdown()
+        server.server_close()
+        engine.close()
+
+
+async def test_dashboard_lists_background_programs_and_stops_only_the_one_asked(tmp_path):
+    engine = Engine(tmp_path, HighDpiNative(), idle_seconds=0.01)
+    server = make_server(engine, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    token = engine.store.pair(engine.store.new_pairing_code(), "UI test")["token"]
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(**browser_options())
+            page = await browser.new_page()
+            await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await page.locator("#targets option").wait_for(state="attached")
+            assert not await page.locator("#jobs").is_visible()
+            sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
+            for name, extra in (("first job", ["# <b>nightly</b>"]), ("second job", ["x" * 5000])):
+                started = await asyncio.to_thread(
+                    engine.call, "process.start", {"argv": [*sleeper, *extra]}, request_id=name
+                )
+                assert started["result"]["status"] == "running"
+            rows = page.locator("#jobList li")
+            first = rows.filter(has_text="nightly")
+            await first.wait_for(state="visible", timeout=10_000)
+            # The command is shown as text, never as markup.
+            assert "time.sleep(120) # <b>nightly</b>" in await first.locator("code").text_content()
+            assert await page.locator("#jobList b").count() == 0
+            # A very long command is shortened where it is shown and spoken, and its row stays a row.
+            second = rows.filter(has_text="xxxx")
+            await second.wait_for(state="visible")
+            assert len(await second.locator("code").text_content()) == 300
+            assert len(await second.get_by_role("button").get_attribute("aria-label")) < 140
+            assert (await second.bounding_box())["height"] < 200
+            # A row is left alone from one poll to the next: the focused button keeps the focus.
+            stop = first.get_by_role("button", name="Stop")
+            # Its spoken name begins with the program it stops, however long that program's path is.
+            assert (await stop.get_attribute("aria-label")).startswith("Stop " + sys.executable[:60])
+            await stop.focus()
+            await page.wait_for_timeout(3500)
+            assert await stop.evaluate("button => document.activeElement === button")
+            await stop.click()
+            await first.wait_for(state="detached", timeout=15_000)
+            # Only that one was stopped; Interrupt would have ended both.
+            assert (await asyncio.to_thread(engine.call, "process.status", {"job": "first job"}))["status"] == "cancelled"
+            assert (await asyncio.to_thread(engine.call, "process.status", {"job": "second job"}))["status"] == "running"
+            assert await second.is_visible() and await rows.count() == 1
+            await browser.close()
+    finally:
+        for job in engine.call("process.list"):
+            engine.call("process.cancel", {"job": job["job"]})
+        server.shutdown()
+        server.server_close()
+        engine.close()
+
+
+async def test_dashboard_keeps_working_when_a_job_cannot_be_described(tmp_path):
+    engine = Engine(tmp_path, HighDpiNative(), idle_seconds=0.01)
+    server = make_server(engine, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    token = engine.store.pair(engine.store.new_pairing_code(), "UI test")["token"]
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(**browser_options())
+            page = await browser.new_page()
+
+            async def refuse_descriptions(route):
+                if (route.request.post_data_json or {}).get("method") == "process.status":
+                    await route.fulfill(status=500, content_type="application/json",
+                                        body='{"error": {"code": "not_found", "message": "No job with that ID is kept."}}')
+                else:
+                    await route.continue_()
+
+            await page.route("**/call", refuse_descriptions)
+            await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await page.locator("#targets option").wait_for(state="attached")
+            work = {"argv": [sys.executable, "-c", "import time; time.sleep(120)"]}
+            await asyncio.to_thread(engine.call, "process.start", work, request_id="unnamed job")
+            row = page.locator("#jobList li")
+            await row.wait_for(state="visible", timeout=10_000)
+            # The job's own name stands in for the command line, and the rest of the page carries on.
+            assert await row.locator("code").text_content() == "unnamed job"
+            assert await page.locator("#control").text_content() == "Ready"
+            assert "No job with that ID" not in await page.locator("#status").text_content()
+            await row.get_by_role("button", name="Stop").click()
+            await page.locator("#jobs").wait_for(state="hidden", timeout=15_000)
+            await browser.close()
+    finally:
+        for job in engine.call("process.list"):
+            engine.call("process.cancel", {"job": job["job"]})
+        server.shutdown()
+        server.server_close()
+        engine.close()
+
+
+async def test_dashboard_goes_on_polling_after_a_request_that_never_answers(tmp_path):
+    engine = Engine(tmp_path, HighDpiNative(), idle_seconds=0.01)
+    server = make_server(engine, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    token = engine.store.pair(engine.store.new_pairing_code(), "UI test")["token"]
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(**browser_options())
+            page = await browser.new_page()
+            held, polls = [], []
+
+            async def hold_one_status(route):
+                if (route.request.post_data_json or {}).get("method") == "control.status":
+                    polls.append(route)
+                    if len(polls) == 2:  # The first one belongs to loading the page.
+                        held.append(route)  # Never answered.
+                        return
+                await route.continue_()
+
+            await page.route("**/call", hold_one_status)
+            # The page's clock runs fast, so that fifteen seconds of waiting take one.
+            await page.add_init_script("{ const now = Date.now.bind(Date), from = now(); Date.now = () => from + (now() - from) * 15; }")
+            await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await page.locator("#targets option").wait_for(state="attached")
+            work = {"argv": [sys.executable, "-c", "import time; time.sleep(120)"]}
+            await asyncio.to_thread(engine.call, "process.start", work, request_id="late job")
+            # One poll hangs for good; a later one still shows the job.
+            await page.locator("#jobList li").wait_for(state="visible", timeout=20_000)
+            assert len(held) == 1 and len(polls) >= 3
+            await browser.close()
+    finally:
+        for job in engine.call("process.list"):
+            engine.call("process.cancel", {"job": job["job"]})
         server.shutdown()
         server.server_close()
         engine.close()
