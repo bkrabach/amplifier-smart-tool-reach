@@ -1,5 +1,54 @@
 # Qualification
 
+## Release 0.3.1
+
+[Amplifier Reach 0.3.1](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.3.1)
+was published from `39e74b190e7dd501d6b3be80101f8d75d7efe421`.
+Its [qualification receipt](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.3.1/QUALIFICATION.json)
+and [checksums](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.3.1/SHA256SUMS.txt)
+record the final artifacts and what was run on them. It is a fix release and adds
+no interfaces.
+
+- All six native CI builds passed on the
+  [final source](https://github.com/bkrabach/amplifier-smart-tool-reach/actions/runs/47021610320):
+  Linux, Windows and macOS on x64 and ARM64. Both Mac architectures were signed
+  and notarized. The apps extracted from the ZIPs and both DMGs passed signature,
+  Gatekeeper and notarization-ticket checks.
+- The signed Apple silicon app replaced an installed 0.3.0 app on a Mac by the
+  steps in [Update Amplifier Reach](UPDATING.md). State, pairing and the
+  Accessibility grant carried over. Through the existing paired caller it passed
+  information, file and process checks (21), MCP over stdio, HTTP and the
+  helper's own endpoint (20), a separate browser (32), CDP attach, scoped links,
+  handoff, activity yield and interruption (18), an existing Edge profile through
+  the companion (86) and native control of an owned Edge window (23). The
+  companion reconnected by itself after the helper restart; after
+  `setup extension` and a reload its handshake reported the release's build.
+  Clipboard read and write were not exercised on that Mac.
+- The Linux ARM64 package and the wheel each ran with the helper started in a C
+  locale: information, file and process checks (20), a separate browser (32), a
+  private desktop including typing outside the keymap (30) and MCP over stdio.
+  The wheel ran with the locked dependencies, and the wheel rebuilt from the
+  source package is identical. This does not establish wheel execution on every
+  OS or unconstrained dependency resolution.
+- The Windows ZIPs hold exactly the files of the final CI packages.
+
+Reused checks are limited to the source recorded in the receipt:
+
+| Evidence | Original source | Scope and limits |
+| --- | --- | --- |
+| Windows 11 x64 with the installed CI package | `74487b2` | Information, files and processes (21), MCP (20), a separate browser (32), links and CDP (18), an existing Edge profile (85) and native control (26). Since that build only version metadata, Linux and macOS packaging files and tests changed. The release ZIP itself was not installed on a Windows machine. |
+
+Not covered by this release's evidence: the Unified host checks and the image-only
+model task recorded for 0.3.0 were not repeated, and no reuse is claimed for them
+because native backends, browser code and the companion changed. The Intel Mac
+app was signed, notarized and inspected but not run on Intel hardware. Windows on
+ARM and Linux x86_64 were exercised by CI only.
+
+After publication, all 13 assets were downloaded anonymously and matched the
+staged hashes and checksum manifest. The Linux ARM64 and Apple silicon downloads
+are byte-identical to the packages exercised above; no downloaded binary was run
+again.
+
 ## Release 0.3.0
 
 [Amplifier Reach 0.3.0](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.3.0)
