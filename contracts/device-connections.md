@@ -26,6 +26,11 @@ real operation from the actual calling host without repeated setup rituals.
   browser registration or grants. A separately revocable integration link preserves
   other links and pending pairings. Readiness separates connection, setup and an
   observed target; unknown native readiness is not usable native control.
+- A restart request is not a restart. Within a time limit the caller chooses,
+  Reach reports separately whether the helper answers, whether the device's boot
+  identity changed and whether its desktop is ready. When the helper does not
+  answer, Reach reports that it cannot tell a device that is off from one waiting
+  for sign-in or one without its helper; it never fills that gap with a guess.
 - Authenticated configuration handoffs use expiring one-use navigation tickets,
   scoped to the originating link. Durable credentials never enter handoff URLs.
 - List/revoke links without exposing secrets. Revocation affects existing callers
@@ -40,6 +45,7 @@ credential. Per-profile setup and identity follow [Control](control-and-scriptin
 A hosted internet relay remains optional future work.
 
 **Check:** fresh pairing and actual caller operation; reconnect/update; a power
-cut seconds after the helper's first start; wrong
+cut seconds after the helper's first start; a restart that happened and a restart
+request that did not take effect; wrong
 identity and revoked token; browser-only rejection of every native escape; TLS and
 authentication through a loopback tunnel; actionable setup failure and recovery.

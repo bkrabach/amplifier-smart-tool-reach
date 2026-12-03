@@ -122,6 +122,49 @@ changes, and its output every five seconds and when the program ends, so a power
 loss costs at most the last seconds of a running job's output. Ended jobs and their output are kept for
 seven days, or until `process.remove`.
 
+## After a restart or a lost helper
+
+`system.info` reports `boot_id`, a value that changes when the device restarts and
+never while it keeps running, and `helper_started`, the time this helper process
+began. Together they tell a restarted device from a restarted helper.
+
+A restart request is not a restart. Whatever your caller runs to restart a
+device returns once the request is accepted, or loses its connection. Keep the
+boot identity first, then wait for evidence:
+
+```sh
+amplifier-reach --device laptop call system.info        # keep boot_id
+amplifier-reach --device laptop call process.run --params '{"argv": ["shutdown", "/r", "/t", "0"]}'
+amplifier-reach --device laptop wait --since BOOT_ID --timeout 600
+```
+
+```python
+before = computer.call("system.info")
+computer.call("process.run", {"argv": ["shutdown", "/r", "/t", "0"]})
+report = computer.wait(since=before, timeout=600)
+```
+
+`wait` polls the helper for at most `timeout` seconds and keeps four facts apart:
+
+| Field | Meaning |
+| --- | --- |
+| `helper` | `reachable`: the helper answered this caller. `started`: when that helper process began. |
+| `boot` | `changed` is `true` only when the helper answers from a different boot than `since`, `false` when it answers from the same boot, and `null` when that is unknown. |
+| `desktop` | `ready` is `true`, `false`, or `null` when the helper cannot establish it; `issues` says why. |
+| `route` | When nothing answers: `refused` (the route's last hop is up and nothing listens there), `no_answer` or `name_not_found`. |
+
+`status` is `ready`, `unreachable`, `not_restarted`, `restart_unknown`,
+`desktop_not_ready`, or the error code of a helper that refused this caller. The
+CLI exits nonzero unless it is `ready`. Add `--require-native` to wait for a ready
+native desktop as well.
+
+When the helper does not answer, Reach does not guess. From the caller it cannot
+tell a device that is off or still starting from one that waits for sign-in or
+one whose helper is not running. A refused connection shows only that the last
+hop of the route is up; through a tunnel, that hop is the tunnel. The helper
+starts when its user starts it, so after a restart `wait` reports `unreachable`
+until then.
+
 ## Existing Edge profiles and browser investigation
 
 Run `amplifier-reach setup extension` on the target. It stages the bundled

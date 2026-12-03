@@ -1,8 +1,12 @@
 """Public library. Use Amplifier Reach for paired helpers, Engine for embedded local use."""
 
 import asyncio
+import errno
 import json
+import math
 import os
+import socket
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -15,7 +19,29 @@ CALLER_METHODS = {
     "caller.connections": ("List saved device names and identities without credentials", {}),
     "caller.readiness": ("Inspect the selected helper without input or permission prompts", {"require_native": "boolean", "profile_id": "optional connected profile identity"}),
     "caller.handoff": ("Open authenticated device configuration through a one-use URL", {"section": "workspace, profiles, access, connections or settings"}),
+    "caller.wait": (
+        "Wait, within a time limit, for the selected helper to answer, and report separately whether it answered, whether the device restarted and whether its desktop is ready",
+        {
+            "timeout": "seconds, 0 to 3600; default 60",
+            "since": "boot_id from a system.info taken before a restart was requested; the wait then lasts until the helper answers from a different boot",
+            "require_native": "boolean; also wait for a ready native desktop",
+        },
+    ),
 }
+
+
+def _route(error):
+    """What a failed connection shows about the route to the helper, and nothing beyond that."""
+    cause = getattr(error.__cause__, "reason", error.__cause__)
+    if isinstance(cause, ConnectionRefusedError):
+        return {"answered": True, "detail": "refused"}
+    if isinstance(cause, socket.gaierror):
+        return {"answered": False, "detail": "name_not_found"}
+    if isinstance(cause, TimeoutError) or getattr(cause, "errno", None) in {
+        errno.ETIMEDOUT, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN,
+    }:
+        return {"answered": False, "detail": "no_answer"}
+    return {"answered": None, "detail": "failed"}
 
 
 class AmplifierReach:
@@ -92,7 +118,7 @@ class AmplifierReach:
     def call(self, method, params=None, *, request_id=None, timeout=None):
         if method in CALLER_METHODS:
             function = {"caller.connections": self.connections, "caller.readiness": self.readiness,
-                        "caller.handoff": self.handoff}[method]
+                        "caller.handoff": self.handoff, "caller.wait": self.wait}[method]
             return function(**(params or {}))
         if not self.token:
             raise AmplifierReachError(
@@ -163,6 +189,77 @@ class AmplifierReach:
         return {"status": "needs_setup" if issues else "connected", "ready": not issues,
                 "device": info, "capabilities": capabilities, "profiles": profiles, "issues": issues,
                 "target_verified": False}
+
+    def wait(self, *, timeout=60, since=None, require_native=False):
+        """Wait, within a time limit, for this helper to answer; report each fact on its own.
+
+        since is the boot_id of a system.info taken before a restart was
+        requested (or that whole result). The wait then lasts until the helper
+        answers from a different boot. An accepted restart request is not a
+        restart: boot.changed is true only when the helper itself shows it.
+        """
+        if isinstance(since, dict):
+            since = since.get("boot_id")
+        timeout = float(timeout)
+        if not math.isfinite(timeout) or not 0 <= timeout <= 3600:
+            raise AmplifierReachError("invalid_request", "Wait between 0 and 3600 seconds; call again to keep waiting.")
+        if since is not None and (not isinstance(since, str) or not since):
+            raise AmplifierReachError("invalid_request", "Pass the boot_id of an earlier system.info as since.")
+        began = time.monotonic()
+        helper, route, desktop = {"reachable": False}, {"answered": None}, {"ready": None}
+        boot = {"changed": None, "before": since, "now": None}
+        while True:
+            left = timeout - (time.monotonic() - began)
+            try:
+                info = self.call("system.info", timeout=max(1, min(10, left)))
+                helper = {"reachable": True, "authenticated": True, "version": info.get("version"),
+                          "started": info.get("helper_started")}
+                route = {"answered": True, "detail": "helper"}
+                boot["now"] = info.get("boot_id")
+                if since is not None and boot["now"] is not None:
+                    boot["changed"] = boot["now"] != since
+                state = self.readiness(require_native=True)
+                unknown = any(issue["code"] == "native_readiness_unknown" for issue in state["issues"])
+                desktop = {"ready": None if unknown else state["ready"], "issues": state["issues"]}
+            except AmplifierReachError as error:
+                if error.code == "not_linked":
+                    raise
+                if error.code == "connection_failed":
+                    helper, route = {"reachable": False}, _route(error)
+                else:
+                    # Something answered and refused this caller. Waiting longer cannot change that.
+                    helper = {"reachable": True, "authenticated": False, "error": error.as_dict()}
+                    route = {"answered": True, "detail": "helper"}
+                    break
+            if helper["reachable"] and (since is None or boot["changed"]) and (not require_native or desktop["ready"]):
+                break
+            if time.monotonic() - began + 2 > timeout:
+                break
+            time.sleep(2)
+        if not helper["reachable"]:
+            status, message = "unreachable", (
+                "The helper did not answer. Reach cannot tell from here whether the device is off, still "
+                "starting, waiting for sign-in or running without its helper."
+                + (" The route's last hop refused the connection, so something is up and no helper is "
+                   "listening there." if route.get("detail") == "refused" else "")
+            )
+        elif not helper["authenticated"]:
+            status, message = helper["error"]["code"], helper["error"]["message"]
+        elif since is not None and boot["changed"] is None:
+            status, message = "restart_unknown", (
+                "The helper answers but reports no boot identity, so a restart can be neither confirmed nor ruled out.")
+        elif since is not None and not boot["changed"]:
+            status, message = "not_restarted", (
+                "The helper answers from the same boot as before. The device has not restarted; a restart "
+                "request that was accepted did not take effect in this time.")
+        elif require_native and not desktop["ready"]:
+            status, message = "desktop_not_ready", (
+                "The helper answers, but its native desktop is not known to be ready. See desktop.issues.")
+        else:
+            status, message = "ready", "The helper answers."
+        return {"status": status, "ready": status == "ready", "message": message,
+                "waited_seconds": round(time.monotonic() - began, 1),
+                "helper": helper, "boot": boot, "desktop": desktop, "route": route, "target_verified": False}
 
     def handoff(self, section="workspace"):
         # Authenticate identity before handing a navigation URL to another surface.
