@@ -227,7 +227,8 @@ def main():
             return seen if seen["accessibility"]["available"] else None
 
         try:
-            observed = wait_for(accessible, "accessibility of the new window")
+            # One unanswered request takes ten seconds, and a slow machine has needed more than two.
+            observed = wait_for(accessible, "accessibility of the new window", timeout=90)
         except AssertionError as error:
             raise AssertionError(f"{error}; its answers began with {early[:5]}") from None
         if early:
