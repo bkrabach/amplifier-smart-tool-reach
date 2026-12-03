@@ -54,10 +54,13 @@ def test_sign_in_start_is_off_until_enabled_and_off_again_when_disabled(home):
     for part in (PROGRAM, str(state.resolve()), "installation", "ensure", "--remote"):
         assert part in text or part.replace("\\", "\\\\") in text
     assert not state.exists(), "enabling must not create state or start anything"
-    # The same question asked for other options finds the entry and says it is not this one.
-    other = autostart(state, executable=PROGRAM)
-    assert other["enabled"] and other["current"] is False and "Enable again" in other["message"]
-    assert autostart(state, remote=True, executable=PROGRAM)["current"] is True
+    # Asked again without the option, the entry is still this installation's and says what it starts.
+    again = autostart(state, executable=PROGRAM)
+    assert again["current"] is True and again["remote"] is True and again == enabled
+    local = autostart(state, enable=True, executable=PROGRAM)
+    assert local["current"] is True and local["remote"] is False and "--remote" not in recorded(local)
+    elsewhere = autostart(home / "another state", executable=PROGRAM)
+    assert elsewhere["enabled"] and elsewhere["current"] is False and "Enable again" in elsewhere["message"]
     disabled = autostart(state, enable=False, executable=PROGRAM)
     assert disabled["status"] == "disabled" and "current" not in disabled
     if sys.platform != "win32":
@@ -92,7 +95,7 @@ def test_a_sign_in_entry_for_another_program_is_a_finding(home, monkeypatch):
     assert report["autostart"]["enabled"] and report["autostart"]["current"] is False
     stale = [row for row in report["findings"] if row["code"] == "stale_autostart"]
     assert stale and stale[0]["severity"] == "problem" and "autostart --enable" in stale[0]["repair"]
-    autostart(home / "state", enable=True, executable=PROGRAM)
+    autostart(home / "state", enable=True, remote=True, executable=PROGRAM)
     assert "stale_autostart" not in {row["code"] for row in diagnose(state_dir=home / "state", executable=PROGRAM)["findings"]}
 
 

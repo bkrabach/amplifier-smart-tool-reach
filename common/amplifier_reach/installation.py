@@ -257,10 +257,15 @@ def autostart(state_dir=None, *, enable=None, remote=False, executable=None):
               "mechanism": entry["mechanism"], "location": entry["location"], "state_dir": str(root)}
     if present:
         # An entry written by another installation, or for another state folder, is there but is not this one.
-        result["current"] = present == entry["text"]
+        # Whether it also opens the remote listener is the entry's own option: either form is this installation's.
+        forms = {flag: next(row["text"] for row in _sign_in_entries(_sign_in_command(root, flag, executable))
+                            if row["mechanism"] == entry["mechanism"]) for flag in (False, True)}
+        result["current"] = present in forms.values()
+        if result["current"]:
+            result["remote"] = present == forms[True]
         result["message"] = ("The next sign-in of this user starts the helper quietly with its existing identity and pairings."
                              if result["current"] else
-                             "Sign-in starts a helper, but not with this program, state folder and options. Enable again to point it here.")
+                             "Sign-in starts a helper, but not with this program and state folder. Enable again to point it here.")
     return result
 
 

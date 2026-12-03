@@ -199,8 +199,10 @@ The entry belongs to the signed-in user and needs no administrator rights. It
 runs the same quiet start as `installation ensure` on the same state folder, so
 the device identity, pairings and settings stay as they are. Windows uses the
 user's Run key, macOS a per-user launch agent, Linux the desktop session's
-autostart folder or, without a desktop, a systemd user unit. Signing in is still
-the person's step: until someone signs in, `wait` reports `unreachable`.
+autostart folder or, without a desktop, a systemd user unit. The status says
+whether the entry starts this program on this state folder (`current`) and
+whether it also opens the remote listener (`remote`). Signing in is still the
+person's step: until someone signs in, `wait` reports `unreachable`.
 
 ## Existing Edge profiles and browser investigation
 
