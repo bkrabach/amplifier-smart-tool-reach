@@ -4,6 +4,7 @@ import ctypes
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -56,6 +57,16 @@ def test_headless_start_runs_the_program_and_shows_no_console_window(tmp_path):
     plain = new_console_windows([*program, str(tmp_path / "plain")], subprocess.CREATE_NEW_CONSOLE, tmp_path / "plain")
     if not plain:
         pytest.skip("This session displays no console windows, so a hidden one cannot be told apart.")
-    headless = new_console_windows(["conhost.exe", "--headless", *program, str(tmp_path / "headless")],
-                                   subprocess.DETACHED_PROCESS, tmp_path / "headless")
+    # A user folder with a space in its name is common. Reach the program and its argument
+    # through such paths, written as the sign-in entry writes its command line.
+    import _winapi
+
+    folder = tmp_path / "program folder"
+    _winapi.CreateJunction(str(Path(sys._base_executable).parent), str(folder))
+    try:
+        marker = tmp_path / "headless marker"
+        entry = "conhost.exe --headless " + subprocess.list2cmdline([str(folder / "python.exe"), "-c", MARK, str(marker)])
+        headless = new_console_windows(entry, subprocess.DETACHED_PROCESS, marker)
+    finally:
+        folder.rmdir()
     assert headless == set()
