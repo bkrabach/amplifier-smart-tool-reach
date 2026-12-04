@@ -361,22 +361,34 @@ def main():
             "desktop.action",
             {"target": target, "action": "ui.focus", "params": {"selector": {"automation_id": "ReachValue"}}},
         )
-        old_work = call("desktop.observe", {"target": target})["work"]
         interrupted_text = "Amplifier Reach interrupted " + "x" * 4000
+        ended_early = []  # how a typing request ended when it ended before any text arrived
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            active = pool.submit(
-                call,
-                "desktop.action",
-                {
-                    "target": target,
-                    "action": "type",
-                    "params": {"text": interrupted_text},
-                    "work": old_work,
-                },
-            )
-            wait_for(
-                lambda: text().startswith("Amplifier Reach interrupted "), "input began before interruption"
-            )
+            for _ in range(3):
+                old_work = call("desktop.observe", {"target": target})["work"]
+                active = pool.submit(
+                    call,
+                    "desktop.action",
+                    {
+                        "target": target,
+                        "action": "type",
+                        "params": {"text": interrupted_text},
+                        "work": old_work,
+                    },
+                )
+                began = wait_for(
+                    lambda: text().startswith("Amplifier Reach interrupted ") or (active.done() and "ended"),
+                    "input began before interruption",
+                )
+                if began is True:
+                    break
+                # The request ended with nothing typed. An error raises here with its own message; a
+                # window that changed asks for a fresh observation, and the request is made again.
+                ended_early.append(active.result()["result"].get("code") or "no code")
+                report["interrupted_input_ended_early"] = ended_early
+                assert ended_early[-1] == "reobserve_required", f"Typing ended before it began: {ended_early}"
+            else:
+                raise AssertionError(f"Typing never began: {ended_early}")
             interrupted = call("control.stop", {"scope": target["id"]})
             assert interrupted["reason"] == "human_requested"
             try:
@@ -456,18 +468,20 @@ def main():
             "separate Edge zoom window",
         )
 
+        asked_again = []  # shortcuts chosen again after the window changed
+
         def key(keys):
-            result = call(
-                "desktop.action", {"target": zoom_target, "action": "key", "params": {"keys": keys}}
-            )
-            if result["result"].get("code") == "reobserve_required":
+            for _ in range(5):
+                result = call(
+                    "desktop.action", {"target": zoom_target, "action": "key", "params": {"keys": keys}}
+                )
+                if result["result"].get("code") != "reobserve_required":
+                    return result
                 # A fresh observation invalidates the queued gesture; explicitly
                 # choose this fixture shortcut again after inspecting the target.
                 assert result["result"]["observation"]["target"]["id"] == zoom_target["id"]
-                return call(
-                    "desktop.action", {"target": zoom_target, "action": "key", "params": {"keys": keys}}
-                )
-            return result
+                asked_again.append(keys)
+            raise AssertionError(f"{keys} was never sent; the window kept changing: {asked_again}")
 
         def zoom_title():
             return next(t["title"] for t in call("desktop.targets") if t["id"] == zoom_target["id"])
@@ -477,18 +491,28 @@ def main():
         before = zoom_title()
         dpr = float(before.split("dpr=")[1].split()[0])
         samples = [before]
-        for _ in range(5):
-            key("Ctrl+Shift+equal")
-            time.sleep(0.3)
-            samples.append(zoom_title())
-        after = wait_for(
-            lambda: (
-                zoom_title()
-                if abs(float(zoom_title().split("dpr=")[1].split()[0]) / dpr - 2) < 0.01
-                else None
-            ),
-            "real binary 200% zoom",
-        )
+        try:
+            for _ in range(5):
+                shown = samples[-1]
+                key("Ctrl+Shift+equal")
+                # One step at a time: the next shortcut waits until this one shows in the page's title.
+                samples.append(
+                    wait_for(
+                        lambda: (lambda title: title if title != shown else None)(zoom_title()),
+                        "one more zoom step in the page",
+                    )
+                )
+            after = wait_for(
+                lambda: (
+                    zoom_title()
+                    if abs(float(zoom_title().split("dpr=")[1].split()[0]) / dpr - 2) < 0.01
+                    else None
+                ),
+                "real binary 200% zoom",
+            )
+        except AssertionError:
+            report["zoom_evidence"] = {"samples": samples, "asked_again": asked_again}
+            raise
         zoom = call("desktop.observe", {"target": zoom_target})
         png = base64.b64decode(zoom["screenshot"]["base64"])
         (root / "binary-edge-200.png").write_bytes(png)
@@ -497,6 +521,7 @@ def main():
             before=before,
             after=after,
             samples=samples,
+            asked_again=asked_again,
         )
         key("Ctrl+0")
         report["passed"] = True
