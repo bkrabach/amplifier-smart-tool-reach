@@ -83,6 +83,11 @@ choosing a new action.
 `Engine()` embeds the same library locally; call `Engine.close()` when finished.
 `Amplifier Reach` connects to a persistent helper. Closing a dashboard view leaves the target
 running. `browser.close` closes the selected tab, including a borrowed tab.
+A separate browser that `browser.open` started ends when its last page closes,
+and its profile folder is removed with it. A browser that still has a page when
+the helper stops ends with the helper. Its profile folder is removed by
+`Engine.close()` and by a helper stopped with Ctrl-C; a helper that is terminated
+leaves the folder under `browsers/` in its state folder.
 
 ## Programs and background jobs
 

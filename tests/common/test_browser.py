@@ -122,6 +122,69 @@ async def test_new_tab_and_close_preserve_selected_page(browser):
     assert [tab["id"] for tab in tabs] == [target["id"]], tabs
 
 
+def browser_folders(state):
+    folder = state / "browsers"
+    return {entry.name for entry in folder.iterdir()} if folder.is_dir() else set()
+
+
+@pytest.mark.asyncio
+async def test_closing_the_last_page_ends_that_browser_and_removes_its_profile(browser, tmp_path):
+    first = (await browser.open())["target"]
+    second = (await browser.open())["target"]
+    extra = (await browser.action(first, "new_tab", {}))["result"]
+    assert browser_folders(tmp_path) == {first["browser_id"], second["browser_id"]}
+    ended = []
+    browser._browsers[first["browser_id"]].context.on("close", lambda *_: ended.append("first"))
+    browser._browsers[second["browser_id"]].context.on("close", lambda *_: ended.append("second"))
+
+    # A browser with a page left keeps running, with its profile.
+    await browser.close(extra)
+    assert (await browser.action(first, "eval", {"expression": "1 + 1"}))["result"] == 2
+    assert browser_folders(tmp_path) == {first["browser_id"], second["browser_id"]} and not ended
+
+    # Its last page takes the browser and the profile folder with it; the other browser is untouched.
+    assert (await browser.close(first))["closed"] == first["id"]
+    assert ended == ["first"]
+    assert browser_folders(tmp_path) == {second["browser_id"]}
+    assert [target["browser_id"] for target in browser.targets()] == [second["browser_id"]]
+    with pytest.raises(BrowserError) as refused:
+        await browser.action(first, "tabs", {})
+    assert refused.value.code == "target_unavailable"
+    assert (await browser.action(second, "eval", {"expression": "1 + 1"}))["result"] == 2
+
+    # The page action that closes a tab does the same.
+    await browser.action(second, "close_tab", {})
+    assert ended == ["first", "second"]
+    assert browser_folders(tmp_path) == set() and browser.targets() == []
+
+
+@pytest.mark.asyncio
+async def test_a_browser_whose_window_was_closed_outside_reach_is_ended_too(browser, tmp_path):
+    target = (await browser.open())["target"]
+    kept = (await browser.open())["target"]
+    # A person closing the window, or a page closing itself, reaches Reach only as the page's close event.
+    await browser._pages[target["id"]].page.close()
+    for _ in range(100):
+        if browser_folders(tmp_path) == {kept["browser_id"]}:
+            break
+        await asyncio.sleep(0.1)
+    assert browser_folders(tmp_path) == {kept["browser_id"]}
+    assert [entry["id"] for entry in browser.targets()] == [kept["id"]]
+    assert (await browser.action(kept, "eval", {"expression": "1 + 1"}))["result"] == 2
+
+
+@pytest.mark.asyncio
+async def test_stopping_removes_the_profiles_of_browsers_that_still_had_pages(tmp_path):
+    manager = BrowserManager(tmp_path)
+    try:
+        await manager.open()
+        await manager.open()
+        assert len(browser_folders(tmp_path)) == 2
+    finally:
+        await manager.close()
+    assert browser_folders(tmp_path) == set()
+
+
 @pytest.mark.asyncio
 async def test_browser_state_roundtrip_and_console(browser):
     target = await browser.open()

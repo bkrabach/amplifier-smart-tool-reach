@@ -176,6 +176,15 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _remove_folder(path: Path) -> None:
+    """Remove an ended browser's folder. Its processes can hold files for a moment after it ends."""
+    for _ in range(10):
+        shutil.rmtree(path, ignore_errors=True)
+        if not path.exists():
+            return
+        time.sleep(0.2)
+
+
 @dataclass
 class _Page:
     page: Any
@@ -191,6 +200,7 @@ class _Page:
     last_activity: float = 0.0
     last_observed_activity: float = 0.0
     observed_epoch: int = -1
+    browser: Any = None  # kept so that a closed page can still be described after its browser ended
 
 
 _ACTIVITY_SCRIPT = """(() => {
@@ -283,6 +293,7 @@ class BrowserManager:
         self._browsers: dict[str, _Browser] = {}
         self._pages: dict[str, _Page] = {}
         self._start_lock = asyncio.Lock()
+        self._ending: dict[str, asyncio.Future] = {}
         self._cancel_event = None
         self._stop_checker = None
         self._activity_sensor = None
@@ -363,7 +374,9 @@ class BrowserManager:
         for record in self._pages.values():
             if record.page is page:
                 return record
-        record = _Page(page=page, browser_id=browser_id, owned=owned)
+        record = _Page(page=page, browser_id=browser_id, owned=owned, browser=self._browsers.get(browser_id))
+        if record.browser is None:
+            return record  # its browser has ended; nothing can select this page
         self._pages[record.page_id] = record
         page.set_default_timeout(10_000)
 
@@ -378,13 +391,58 @@ class BrowserManager:
             record.console.append({"type": message.type, "text": message.text[:8192]})
             del record.console[:-100]
 
+        def closed(_page):
+            # Also reached when the page closes itself or a person closes its window.
+            self._begin_end_if_empty(browser_id)
+
         page.on("framenavigated", navigated)
         page.on("download", download)
         page.on("console", console)
+        if owned:
+            page.on("close", closed)
         return record
 
+    def _begin_end_if_empty(self, browser_id: str) -> asyncio.Future | None:
+        """Start ending a browser this helper started once its last page has closed.
+
+        Nothing can select a browser without a page, so it would otherwise run, and
+        keep its profile folder, until the helper stops. Returns the ending in
+        progress, or None while the browser has a page or is not this helper's.
+        """
+        ending = self._ending.get(browser_id)
+        if ending is not None:
+            return ending
+        browser = self._browsers.get(browser_id)
+        if browser is None or not browser.owned:
+            return None
+        try:
+            if any(not page.is_closed() for page in browser.context.pages):
+                return None
+        except Exception:
+            pass  # the browser is already gone
+        del self._browsers[browser_id]
+        ending = self._ending[browser_id] = asyncio.ensure_future(self._end(browser))
+        ending.add_done_callback(lambda _task: self._ending.pop(browser_id, None))
+        return ending
+
+    async def _end_if_empty(self, browser_id: str) -> None:
+        """Return once a browser left without a page has ended; a request that is cancelled does not stop that."""
+        ending = self._begin_end_if_empty(browser_id)
+        if ending is not None:
+            await asyncio.shield(ending)
+
+    async def _end(self, browser: _Browser) -> None:
+        """Close one owned browser, forget its pages and remove its profile folder."""
+        for page_id in [key for key, record in self._pages.items() if record.browser_id == browser.browser_id]:
+            del self._pages[page_id]
+        try:
+            await browser.context.close()
+        except Exception:
+            pass  # it ended by itself, for example because a person quit it
+        await asyncio.to_thread(_remove_folder, self.state_dir / "browsers" / browser.browser_id)
+
     def _target(self, record: _Page) -> dict:
-        browser = self._browsers[record.browser_id]
+        browser = self._browsers.get(record.browser_id) or record.browser
         return {
             "kind": "browser",
             "id": record.page_id,
@@ -1038,6 +1096,7 @@ class BrowserManager:
             return self._target(new_record)
         if action == "close_tab":
             await page.close()
+            await self._end_if_empty(record.browser_id)
             return {"closed": record.page_id}
         if action == "frames":
             result = []
@@ -1227,11 +1286,15 @@ class BrowserManager:
             record = self._resolve(target)
             async with record.lock:
                 await record.page.close()
+            await self._end_if_empty(record.browser_id)
             return {"status": "completed", "closed": record.page_id}
         self.extension.cancel_all()
-        for browser in self._browsers.values():
+        for browser_id, browser in list(self._browsers.items()):
             if browser.owned:
-                await browser.context.close()
+                del self._browsers[browser_id]
+                await self._end(browser)
+        if self._ending:
+            await asyncio.gather(*list(self._ending.values()), return_exceptions=True)
         if self._playwright is not None:
             await self._playwright.stop()
         self._playwright = None
