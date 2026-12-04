@@ -22,6 +22,10 @@ Direct control needs no model or AI account.
 - Choose browser-only or full computer access for each connection. Human activity
   yields conflicting input. Interrupt cancels current work; new attempts need no
   human Resume.
+- Run long programs as background jobs that outlive a call, a caller and the
+  helper. After a restart, `wait` reports within a time limit whether the device
+  really restarted and is ready. `diagnose` reports an installation in one place.
+  Starting the helper at sign-in is opt-in.
 
 ## Install
 
