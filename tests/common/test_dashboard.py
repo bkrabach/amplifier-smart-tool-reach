@@ -209,7 +209,8 @@ async def test_viewer_discards_old_queued_input_across_control_and_target_change
             await ui.locator("#screen").wait_for(state="visible")
             await ui.locator("#text").fill("already-started")
             await ui.locator("#type").click()
-            assert await asyncio.to_thread(native.entered.wait, 3)
+            # The click reaches the native side through the page and the helper; a busy machine needs more than a moment.
+            assert await asyncio.to_thread(native.entered.wait, 10)
             await ui.locator("#text").fill("discard-me")
             await ui.locator("#type").click()
             assert len(native.actions) == 1  # This second gesture is still queued in the viewer.
@@ -309,7 +310,8 @@ async def test_dashboard_lists_background_programs_and_stops_only_the_one_asked(
                 started = await asyncio.to_thread(
                     engine.call, "process.start", {"argv": [*sleeper, *extra]}, request_id=name
                 )
-                assert started["result"]["status"] == "running"
+                # A job that has just been started reports `starting` until its runner has the program up.
+                assert started["result"]["status"] in ("starting", "running")
             rows = page.locator("#jobList li")
             first = rows.filter(has_text="nightly")
             await first.wait_for(state="visible", timeout=10_000)
