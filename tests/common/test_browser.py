@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import os
 import threading
 import time
 import warnings
@@ -7,6 +8,7 @@ import warnings
 import pytest
 import pytest_asyncio
 from amplifier_reach.browser import BrowserError, BrowserManager
+from amplifier_reach.state import try_lock, unlock
 
 
 @pytest_asyncio.fixture
@@ -183,6 +185,33 @@ async def test_stopping_removes_the_profiles_of_browsers_that_still_had_pages(tm
     finally:
         await manager.close()
     assert browser_folders(tmp_path) == set()
+
+
+@pytest.mark.asyncio
+async def test_folders_of_browsers_whose_process_ended_are_removed_at_the_next_start(browser, tmp_path):
+    root = tmp_path / "browsers"
+
+    def left_behind(name, marker=True, age=3600):
+        (root / name / "profile").mkdir(parents=True)
+        if marker:
+            (root / name / "owner.lock").write_bytes(b"\0")
+            os.utime(root / name / "owner.lock", (time.time() - age,) * 2)
+        return root / name
+
+    left_behind("abandoned")  # its owner is gone: nothing holds the lock
+    left_behind("older-version", marker=False)  # no lock file: cannot tell, so it stays
+    left_behind("just-made", age=0)  # its owner may not hold the lock yet
+    running = left_behind("running-elsewhere")
+    with open(running / "owner.lock", "r+b") as owner:
+        assert try_lock(owner)
+        try:
+            target = (await browser.open())["target"]
+            assert browser_folders(tmp_path) == {"older-version", "just-made", "running-elsewhere", target["browser_id"]}
+            # While this browser runs, its own folder shows as held to anyone else who looks.
+            with open(root / target["browser_id"] / "owner.lock", "r+b") as other:
+                assert not try_lock(other)
+        finally:
+            unlock(owner)
 
 
 @pytest.mark.asyncio
