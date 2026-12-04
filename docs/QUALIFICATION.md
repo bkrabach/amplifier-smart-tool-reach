@@ -1,5 +1,72 @@
 # Qualification
 
+## Release 0.4.0
+
+[Amplifier Reach 0.4.0](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.4.0)
+was published from `76bfe2164ca5663dcd6cda782fda230504ad8306`.
+Its [qualification receipt](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.4.0/QUALIFICATION.json)
+and [checksums](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.4.0/SHA256SUMS.txt)
+record the final artifacts and what was run on them. It adds background jobs,
+the boot identity with `wait`, `diagnose` and the opt-in start at sign-in. Below,
+"the additions" means the checks of those interfaces.
+
+- All six native CI builds passed on the
+  [final source](https://github.com/bkrabach/amplifier-smart-tool-reach/actions/runs/47284547807):
+  Linux, Windows and macOS on x64 and ARM64. Both Mac architectures were signed
+  and notarized. The apps extracted from the ZIPs and both DMGs passed signature,
+  Gatekeeper and notarization-ticket checks.
+- The signed Apple silicon app replaced an installed 0.3.1 app on a Mac by the
+  steps in [Update Amplifier Reach](UPDATING.md). State, pairing, the macOS
+  grants and the sign-in entry carried over. Through the existing paired caller
+  it passed information, file and process checks (21), the additions (21), MCP
+  over stdio, HTTP and the helper's own endpoint (20), a separate browser (32),
+  CDP attach, scoped links, handoff, activity yield and interruption (18), an
+  existing Edge profile through the companion (85) and native control of an
+  owned Edge window, including clipboard write and read (25). After
+  `setup extension` and a reload, the companion's handshake reported the
+  release's build. Before the update, the app extracted from the same ZIP ran
+  as a second, local-only helper on a scratch state folder and recovered a
+  running job after that helper was killed (8).
+- The Linux ARM64 package and the wheel each ran with the helper started in a C
+  locale: information, file and process checks (20), the additions (21), a
+  separate browser (32), a private desktop including typing outside the keymap
+  (30) and MCP over stdio. The package also recovered a running job after its
+  helper was killed, without running it twice (8). The wheel ran with the locked
+  dependencies, and the wheel rebuilt from the source package is identical. This
+  does not establish wheel execution on every OS or unconstrained dependency
+  resolution.
+- The Linux ARM64 package was installed in a new disposable virtual machine
+  (Ubuntu 24.04, Xfce, automatic sign-in), and start at sign-in was enabled
+  there. After a real restart, `wait --since` with the old boot identity
+  reported the machine ready with the boot changed. The desktop session had
+  started the helper with the same device identity and link, and a job that was
+  running at the restart reported `interrupted`. Automatic sign-in stands in for
+  a person signing in.
+- The Windows ZIPs hold exactly the files of the final CI packages.
+
+Not covered by this release's evidence:
+
+- No Windows machine ran the 0.4.0 packages outside CI. CI installs the package
+  on Windows x64 and Windows 11 ARM and runs the package check and the native
+  check there. The native backends are unchanged since 0.3.1 apart from version
+  metadata.
+- Start at sign-in was observed with a real session start on Linux only. On
+  Windows and macOS the entry is written on real machines, and on the Mac the
+  installed build reports it as current after the update, but no real sign-in
+  has been observed.
+- A job across a device restart was exercised on Linux only. A power cut was
+  exercised on `main` before the release, not on the release package.
+- The 0.4.0 companion was loaded in one Edge profile on one Mac.
+- The Intel Mac app was signed, notarized and inspected but not run on Intel
+  hardware. Linux x86_64 was exercised by CI only.
+- The Unified host checks and the image-only model task recorded for 0.3.0 were
+  not repeated, and no reuse is claimed for them.
+
+After publication, all 13 assets were downloaded anonymously and matched the
+staged hashes and checksum manifest. The Linux ARM64 and Apple silicon downloads
+are byte-identical to the packages exercised above; no downloaded binary was run
+again.
+
 ## Release 0.3.1
 
 [Amplifier Reach 0.3.1](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.3.1)
