@@ -63,7 +63,8 @@ METHODS = {
         },
     ),
     "browser.close": (
-        "Close the selected page, including a tab attached through CDP; this is not a detach operation",
+        "Close the selected page, including a tab attached through CDP; this is not a detach operation. "
+        "A browser that browser.open started ends, and its profile is removed, when its last page closes",
         {"target": "page target"},
     ),
     "environment.create": (
