@@ -176,13 +176,49 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _remove_folder(path: Path) -> None:
+def _remove_folder(path: Path, tries: int = 10) -> None:
     """Remove an ended browser's folder. Its processes can hold files for a moment after it ends."""
-    for _ in range(10):
+    for attempt in range(tries):
         shutil.rmtree(path, ignore_errors=True)
-        if not path.exists():
+        if not path.exists() or attempt == tries - 1:
             return
         time.sleep(0.2)
+
+
+def _hold(folder: Path):
+    """Mark a browser's folder as in use by this process for as long as the returned file stays open."""
+    from .state import try_lock
+
+    stream = open(folder / "owner.lock", "a+b")
+    try_lock(stream)
+    return stream
+
+
+def _remove_abandoned_folders(root: Path, in_use: set[str]) -> None:
+    """Remove the folders of separate browsers whose process ended without closing them.
+
+    Their owner held a lock on owner.lock, and that lock ends with the process. A
+    folder without the file comes from an older version and is left alone. So is
+    one made within the last minute, whose owner may not hold its lock yet.
+    """
+    from .state import try_lock, unlock
+
+    try:
+        folders = [entry for entry in root.iterdir() if entry.name not in in_use]
+    except OSError:
+        return
+    for folder in folders:
+        marker = folder / "owner.lock"
+        try:
+            if time.time() - marker.stat().st_mtime < 60:
+                continue
+            with open(marker, "r+b") as stream:
+                if not try_lock(stream):
+                    continue
+                unlock(stream)
+        except OSError:
+            continue
+        _remove_folder(folder, tries=1)
 
 
 @dataclass
@@ -240,6 +276,7 @@ class _Browser:
     headless: bool | None
     display: str | None = None
     selection: dict | None = None
+    held: Any = None  # the open owner.lock of a browser this helper started
 
 
 EXTENSION_READ = frozenset(
@@ -368,6 +405,7 @@ class BrowserManager:
                         "browser_dependency_missing", "Install Amplifier Reach with its browser dependencies."
                     ) from exc
                 self._playwright = await async_playwright().start()
+                await asyncio.to_thread(_remove_abandoned_folders, self.state_dir / "browsers", set(self._browsers))
         return self._playwright
 
     def _register(self, page, browser_id: str, owned: bool) -> _Page:
@@ -439,6 +477,8 @@ class BrowserManager:
             await browser.context.close()
         except Exception:
             pass  # it ended by itself, for example because a person quit it
+        if browser.held is not None:
+            browser.held.close()
         await asyncio.to_thread(_remove_folder, self.state_dir / "browsers" / browser.browser_id)
 
     def _target(self, record: _Page) -> dict:
@@ -493,6 +533,7 @@ class BrowserManager:
         browser_id = _id("browser")
         profile = self.state_dir / "browsers" / browser_id / "profile"
         profile.mkdir(parents=True, exist_ok=True)
+        held = _hold(profile.parent)
         options = {
             "headless": headless,
             "accept_downloads": True,
@@ -520,6 +561,7 @@ class BrowserManager:
             # Playwright closes failed launches before rejecting. Remove only
             # this newly allocated profile, never another browser's state.
             cleanup_error = None
+            held.close()
             try:
                 shutil.rmtree(profile.parent)
             except OSError as error:
@@ -533,7 +575,7 @@ class BrowserManager:
                 "browser with channel or executable_path. No alternative browser was launched. " + detail,
             ) from exc
         self._browsers[browser_id] = _Browser(
-            context, context.browser, browser_id, True, headless, display, selection
+            context, context.browser, browser_id, True, headless, display, selection, held
         )
         await context.add_init_script(_ACTIVITY_SCRIPT)
         context.on("page", lambda p: self._register(p, browser_id, True))

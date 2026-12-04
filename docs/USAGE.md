@@ -86,8 +86,10 @@ running. `browser.close` closes the selected tab, including a borrowed tab.
 A separate browser that `browser.open` started ends when its last page closes,
 and its profile folder is removed with it. A browser that still has a page when
 the helper stops ends with the helper. Its profile folder is removed by
-`Engine.close()` and by a helper stopped with Ctrl-C; a helper that is terminated
-leaves the folder under `browsers/` in its state folder.
+`Engine.close()` and by a helper stopped with Ctrl-C. A helper that is terminated
+leaves the folder under `browsers/` in its state folder; the next helper or
+`Engine` that starts a browser on that state folder removes it. Folders that
+earlier versions left there stay, and can be deleted while no helper is running.
 
 ## Programs and background jobs
 
