@@ -1,5 +1,112 @@
 # Qualification
 
+## Release 0.4.1
+
+[Amplifier Reach 0.4.1](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.4.1)
+was published from `01cde972ce40842af593c7232c87cb4e969e3f2b`.
+Its [qualification receipt](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.4.1/QUALIFICATION.json)
+and [checksums](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.4.1/SHA256SUMS.txt)
+record the final artifacts and what was run on them. It fixes how separate
+browsers are cleaned up and adds no interfaces. Below, "the cleanup check" owns
+a helper, opens and closes separate browsers through the CLI and counts their
+processes and profile folders. It then terminates the helper with a browser
+open and reads what the next helper's first browser start removes.
+
+- All six native CI builds passed on the
+  [final source](https://github.com/bkrabach/amplifier-smart-tool-reach/actions/runs/47391251884):
+  Linux, Windows and macOS on x64 and ARM64. Both Mac architectures were signed
+  and notarized. The apps extracted from the ZIPs and both DMGs passed signature,
+  Gatekeeper and notarization-ticket checks.
+- The signed Apple silicon app replaced an installed 0.4.0 app on a Mac by the
+  steps in [Update Amplifier Reach](UPDATING.md). State, pairing, the macOS
+  grants and the sign-in entry carried over. Through the existing paired caller
+  it passed information, file and process checks (21), background jobs, the boot
+  identity, `wait` and `diagnose` (21), MCP over stdio, HTTP and the helper's
+  own endpoint (20), a separate browser (32), CDP attach, scoped links, handoff,
+  activity yield and interruption (18), an existing Edge profile through the
+  companion (85) and native control of an owned Edge window, including clipboard
+  write and read (25). After `setup extension` and a reload, the companion's
+  handshake reported the release's build.
+- On that Mac the cleanup check passed with the installed app's own runner as a
+  second, local-only helper on a scratch state folder (9). After the suites that
+  open no window, the installed helper had left no browser process and no
+  profile folder. A visible browser that still had a page after the native
+  check ended when that page was closed, and its profile folder was removed.
+- The Linux ARM64 package and the wheel each ran with the helper started in a C
+  locale: information, file and process checks (20), background jobs, the boot
+  identity, `wait` and `diagnose` (21), a separate browser (32), a private
+  desktop including typing outside the keymap (30) and MCP over stdio. The
+  package also passed the cleanup check (9) and recovered a running job after
+  its helper was killed, without running it twice (8). The wheel ran with the
+  locked dependencies, and the wheel rebuilt from the source package is
+  identical. This does not establish wheel execution on every OS or
+  unconstrained dependency resolution.
+- The Linux ARM64 package was installed in a new disposable virtual machine
+  (Ubuntu 24.04, Xfce, automatic sign-in), and start at sign-in was enabled
+  there. After a real restart, `wait --since` with the old boot identity
+  reported the machine ready with the boot changed. The desktop session had
+  started the helper with the same device identity and link, and a job that was
+  running at the restart reported `interrupted`. Automatic sign-in stands in for
+  a person signing in.
+- The Windows ZIPs hold exactly the files of the final CI packages.
+
+Not covered by this release's evidence:
+
+- No Windows machine ran the 0.4.1 packages outside CI before publication. CI
+  installs the package on Windows x64 and Windows 11 ARM and runs the package
+  check and the native check there. The native backends are unchanged since
+  0.3.1 apart from version metadata.
+- The cleanup check runs on Linux and macOS only. On Windows the fixes are
+  covered by the browser tests in CI.
+- Profile folders that 0.4.0 and earlier left behind are not removed; they
+  carry no owner lock, so nothing can tell that they are unused.
+- Start at sign-in was observed with a real session start on Linux only. On
+  Windows and macOS the entry is written on real machines, and on the Mac the
+  installed build reports it as current after the update, but no real sign-in
+  has been observed.
+- A job across a device restart was exercised on Linux only. A power cut was
+  exercised on `main` before 0.4.0, not on a release package.
+- The 0.4.1 companion was loaded in one Edge profile on one Mac before
+  publication. Its code is the 0.4.0 companion's; only its version differs.
+- The Intel Mac app was signed, notarized and inspected but not run on Intel
+  hardware. Linux x86_64 was exercised by CI only.
+- The Unified host checks and the image-only model task recorded for 0.3.0 were
+  not repeated, and no reuse is claimed for them.
+
+After publication, all 13 assets were downloaded anonymously and matched the
+staged hashes and checksum manifest. The Linux ARM64 and Apple silicon downloads
+are byte-identical to the packages exercised above; no downloaded binary was run
+again on those two platforms.
+
+After publication, the Windows x64 package replaced the installed build on two
+Windows 11 x64 machines, one running 0.3.1 and one a 0.3.0 build. It was swapped
+into the folder the helper already ran from, so the program path and its
+firewall rules stayed the same. State, pairing and links carried over, and on
+the machine that has a sign-in entry the installed build reports it as current.
+Through their existing paired callers both machines passed information, file
+and process checks (21), background jobs, the boot identity, `wait` and
+`diagnose` (21), MCP over stdio, HTTP and the helper's own endpoint (20), a
+separate browser (32) and CDP attach, scoped links, handoff, activity yield and
+interruption (18). After `setup extension`, each machine's companion was
+reloaded through Reach and its handshake reported 0.4.1. Native control, the
+existing Edge profile suite and the cleanup check were not run on Windows.
+
+Three things were seen on those machines:
+
+- With four suites running in parallel against one machine, new requests to its
+  helper stalled several times, for up to about a minute, and once an Interrupt
+  arrived only after the process it should have cancelled had ended. The same
+  suites passed there when run one at a time and in two later parallel runs,
+  and in parallel on the other machine. The cause is in the helper, not in the
+  suites, and is not new in 0.4.1. It is being handled under the [security policy](../SECURITY.md); the
+  details will be published with the fix.
+- In the first parallel run `process.remove` refused one job right after it was
+  cancelled. The same check passed on the next run; the refusal's text was not
+  recorded.
+- The companion files inside the Windows packages have CRLF line endings. A
+  Windows helper therefore reports a companion build stamp that differs from
+  the stamp of the released companion ZIP, although the code is the same.
+
 ## Release 0.4.0
 
 [Amplifier Reach 0.4.0](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.4.0)
