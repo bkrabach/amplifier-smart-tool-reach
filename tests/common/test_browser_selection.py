@@ -187,8 +187,9 @@ def test_dashboard_browser_override_keeps_output_out_of_caller_stream(tmp_path, 
         lambda: (_ for _ in ()).throw(AssertionError("Explicit browser wins")),
     )
     assert browser_module.open_dashboard_browser("http://localhost/#synthetic-token")
-    deadline = time.monotonic() + 3
-    while not received.exists() and time.monotonic() < deadline:
+    # The launcher creates the file before it writes the address into it.
+    deadline = time.monotonic() + 10
+    while not (received.exists() and received.read_text()) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert received.read_text() == "http://localhost/#synthetic-token"
     output = capfd.readouterr()
