@@ -19,6 +19,8 @@ from amplifier_reach.transport import certificate
 MAX_BODY = 96 * 1024 * 1024
 BODY_READ_SECONDS = 30.0
 REJECT_DRAIN_SECONDS = 0.5
+# Per read, for a remote connection to complete TLS and send its request line and headers.
+CONNECTION_START_SECONDS = 10.0
 
 
 def request_body_length(handler):
@@ -159,6 +161,14 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass  # A TLS identity probe can disconnect before sending HTTP.
 
+        def parse_request(self):
+            try:
+                return super().parse_request()
+            finally:
+                # The head has been read. The body has its own deadline, and a reply may
+                # take as long as the work it reports.
+                self.connection.settimeout(None)
+
         def log_message(self, *args):
             pass  # Never log pairing material, tokens or task content.
 
@@ -285,12 +295,27 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
 
 
 class ReachHTTPServer(ThreadingHTTPServer):
+    tls_context = None
+
     def server_bind(self):
         # HTTPServer otherwise reverse-resolves this address for display metadata.
         # Binding and authenticated device identity do not need a DNS lookup.
         TCPServer.server_bind(self)
         self.server_name = self.server_address[0]
         self.server_port = self.server_address[1]
+
+    def process_request_thread(self, request, client_address):
+        # TLS is completed here, in the connection's own thread, so the accept loop only
+        # accepts. The time limit stays in force until the handler has read the request's
+        # head (Handler.parse_request).
+        if self.tls_context is not None:
+            try:
+                request.settimeout(CONNECTION_START_SECONDS)
+                request = self.tls_context.wrap_socket(request, server_side=True)
+            except OSError:  # a failed or abandoned handshake, or one that ran out of time
+                self.shutdown_request(request)
+                return
+        super().process_request_thread(request, client_address)
 
 
 def bind_server(handler, host, port, *, tls=False, state_dir=None):
@@ -304,7 +329,7 @@ def bind_server(handler, host, port, *, tls=False, state_dir=None):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert, key)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.tls_context = context
         server.fingerprint = fingerprint
     return server
 

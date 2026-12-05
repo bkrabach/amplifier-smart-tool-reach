@@ -1,6 +1,11 @@
+import json
+import socket
+import ssl
 import threading
+import time
 
 import pytest
+from amplifier_reach import server as server_module
 from amplifier_reach.engine import Engine
 from amplifier_reach.errors import AmplifierReachError
 from amplifier_reach.server import make_server
@@ -82,6 +87,72 @@ def test_tls_pair_call_revoke_existing_connection(tmp_path):
             request(url, "/call", {"method": "system.info"}, token=token, fingerprint=server.fingerprint)
         with pytest.raises(AmplifierReachError, match="does not match"):
             request(url, "/health", fingerprint="0" * 64)
+    finally:
+        server.shutdown()
+        server.server_close()
+        engine.close()
+
+
+def _tls_server(tmp_path):
+    engine = Engine(tmp_path)
+    server = make_server(engine, port=0, tls=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return engine, server
+
+
+def test_remote_connections_complete_tls_independently_within_the_time_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_module, "CONNECTION_START_SECONDS", 1.0)
+    engine, server = _tls_server(tmp_path)
+    waiting = socket.create_connection(("127.0.0.1", server.server_port), timeout=10)  # has not started TLS
+    try:
+        started = time.monotonic()
+        health = request(f"https://127.0.0.1:{server.server_port}", "/health", fingerprint=server.fingerprint, timeout=10)
+        assert health["device_id"] == engine.store.get("device_id")
+        assert time.monotonic() - started < 5
+        # The helper closes the first connection by itself when its time is up.
+        assert waiting.recv(1) == b""
+        assert time.monotonic() - started < 8
+    finally:
+        waiting.close()
+        server.shutdown()
+        server.server_close()
+        engine.close()
+
+
+def test_remote_connection_has_the_time_limit_until_its_request_head_is_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_module, "CONNECTION_START_SECONDS", 1.0)
+    engine, server = _tls_server(tmp_path)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+
+    def connect():
+        return context.wrap_socket(socket.create_connection(("127.0.0.1", server.server_port), timeout=10))
+
+    try:
+        # Without a request, the helper closes the connection when the time is up.
+        with connect() as idle:
+            started = time.monotonic()
+            try:
+                closed = idle.recv(1) == b""
+            except (ssl.SSLError, ConnectionError):  # a close without notice may be reported as an error
+                closed = True
+            assert closed and time.monotonic() - started < 8
+        # Once the head has arrived the limit is over: a body that follows later is still read.
+        body = json.dumps({"code": engine.store.new_pairing_code(), "name": "late"}).encode()
+        with connect() as late:
+            late.sendall(
+                f"POST /pair HTTP/1.1\r\nHost: 127.0.0.1:{server.server_port}\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+            )
+            time.sleep(2.0)
+            late.sendall(body)
+            reply = b""
+            while chunk := late.recv(65536):
+                reply += chunk
+        head, _, answer = reply.partition(b"\r\n\r\n")
+        assert head.split(b"\r\n", 1)[0].split()[1] == b"200"
+        assert engine.store.authenticate(json.loads(answer)["token"])
     finally:
         server.shutdown()
         server.server_close()
