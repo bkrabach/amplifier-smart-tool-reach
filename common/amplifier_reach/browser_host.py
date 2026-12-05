@@ -23,9 +23,10 @@ ASSET_FILES = ("manifest.json", "background.js", "page.js", "options.html", "opt
 
 
 def asset_stamp(folder=ASSETS):
-    return hashlib.sha256(
-        "".join((Path(folder) / name).read_text() for name in ASSET_FILES).encode()
-    ).hexdigest()
+    # The companion reports the SHA-256 of these files' UTF-8 text in its handshake.
+    # Hash their bytes, so this value equals it whatever the platform's default
+    # encoding and line-ending handling are.
+    return hashlib.sha256(b"".join((Path(folder) / name).read_bytes() for name in ASSET_FILES)).hexdigest()
 
 
 def extension_id():
