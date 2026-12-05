@@ -20,9 +20,20 @@ class Indicator:
         self._active = 0
         self._target = ""
         self._operation = ""
+        self._remove_abandoned()
         self._write("idle")
 
+    def _remove_abandoned(self):
+        """Remove update files that an earlier helper could not put in place."""
+        try:
+            for leftover in self.path.parent.glob(".activity-*.tmp"):
+                if time.time() - leftover.stat().st_mtime > 60:
+                    leftover.unlink()
+        except OSError:
+            pass
+
     def _write(self, state):
+        temporary = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             temporary = self.path.with_name(f".activity-{uuid.uuid4().hex}.tmp")
@@ -40,8 +51,14 @@ class Indicator:
                 json.dump(data, stream)
             temporary.replace(self.path)
         except OSError:
-            # A display failure must never turn delivered input into a retry.
-            pass
+            # A display failure must never turn delivered input into a retry. Windows
+            # refuses the replacement while a reader has the file open; the update
+            # file must not stay behind.
+            try:
+                if temporary is not None:
+                    temporary.unlink()
+            except OSError:
+                pass
 
     def begin(self, target, operation):
         with self._lock:
