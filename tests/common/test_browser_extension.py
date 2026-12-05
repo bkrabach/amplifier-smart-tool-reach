@@ -6,7 +6,16 @@ from pathlib import Path
 
 import pytest
 from amplifier_reach.browser_extension import ExtensionBroker, ExtensionError
-from amplifier_reach.browser_host import chunks, configure, extension_id, read_frame, write_frame
+from amplifier_reach.browser_host import (
+    ASSET_FILES,
+    ASSETS,
+    asset_stamp,
+    chunks,
+    configure,
+    extension_id,
+    read_frame,
+    write_frame,
+)
 
 
 def hello(broker, connection="one", messages=()):
@@ -296,3 +305,25 @@ async def test_observing_a_profile_asks_for_a_tab_without_reaching_the_browser(t
         await manager.observe(profile)
     assert error.value.code == "tab_required"
     await manager.close()
+
+
+def test_build_stamp_is_the_hash_the_companion_reports_whatever_the_platform(tmp_path):
+    # The companion hashes the UTF-8 text of its files as the browser serves them:
+    # nothing is decoded with a local encoding, and line endings are kept.
+    import hashlib
+
+    text = ""
+    for index, name in enumerate(ASSET_FILES):
+        content = f"// {name} \u2713 \u2026 line {index}\r\nsecond line\n"
+        (tmp_path / name).write_bytes(content.encode("utf-8"))
+        text += content
+    assert asset_stamp(tmp_path) == hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_companion_files_have_the_same_bytes_on_every_platform():
+    # A checkout that rewrites line endings would change the stamp a package reports.
+    for name in ASSET_FILES:
+        data = (ASSETS / name).read_bytes()
+        assert b"\r" not in data, name
+        assert not data.startswith(b"\xef\xbb\xbf"), name
+        data.decode("utf-8")

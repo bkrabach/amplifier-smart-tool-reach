@@ -1,0 +1,4 @@
+# Text files are checked out with LF on every platform. A package built on Windows then
+# carries the same bytes as one built elsewhere, and the companion reports the same
+# build stamp everywhere.
+* text=auto eol=lf
