@@ -6,6 +6,7 @@ import time
 
 import pytest
 from amplifier_reach import server as server_module
+from amplifier_reach import transport
 from amplifier_reach.engine import Engine
 from amplifier_reach.errors import AmplifierReachError
 from amplifier_reach.server import make_server
@@ -157,6 +158,75 @@ def test_remote_connection_has_the_time_limit_until_its_request_head_is_read(tmp
         server.shutdown()
         server.server_close()
         engine.close()
+
+
+def test_request_opens_each_connection_again_when_an_attempt_gets_no_answer(tmp_path, monkeypatch):
+    engine, server = _tls_server(tmp_path)
+    opened = socket.create_connection
+    attempts = []
+
+    def first_attempt_of_each_connection_gets_no_answer(address, timeout, source_address=None):
+        attempts.append(timeout)
+        if len(attempts) % 2:
+            raise TimeoutError("timed out")
+        return opened(address, timeout, source_address)
+
+    monkeypatch.setattr(socket, "create_connection", first_attempt_of_each_connection_gets_no_answer)
+    try:
+        info = request(f"https://127.0.0.1:{server.server_port}", "/health", fingerprint=server.fingerprint, timeout=30)
+        assert info["device_id"]
+        # The certificate check and the request each have their own connection, and each was
+        # opened on its second attempt, within the short limit of an attempt.
+        assert len(attempts) == 4
+        assert all(limit <= max(transport.CONNECT_ATTEMPT_SECONDS) for limit in attempts)
+    finally:
+        monkeypatch.undo()
+        server.shutdown()
+        server.server_close()
+        engine.close()
+
+
+def test_connection_keeps_its_callers_timeout_and_a_refusal_is_reported_at_once(monkeypatch):
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    address = listener.getsockname()
+    try:
+        with transport.connect(address, 42) as connection:
+            assert connection.gettimeout() == 42
+    finally:
+        listener.close()
+    opened = socket.create_connection
+    attempts = []
+
+    def counted(*args):
+        attempts.append(args)
+        return opened(*args)
+
+    monkeypatch.setattr(socket, "create_connection", counted)
+    with pytest.raises(ConnectionRefusedError):
+        transport.connect(address, 42)
+    assert len(attempts) == 1
+
+
+def test_connection_attempts_end_within_the_time_allowed(monkeypatch):
+    clock = [100.0]
+    attempts = []
+
+    def no_answer(address, timeout, source_address=None):
+        attempts.append(timeout)
+        clock[0] += timeout
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(transport.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(socket, "create_connection", no_answer)
+    with pytest.raises(TimeoutError):
+        transport.connect(("192.0.2.1", 7332), 180)
+    assert attempts == list(transport.CONNECT_ATTEMPT_SECONDS)
+    attempts.clear()
+    with pytest.raises(TimeoutError):
+        transport.connect(("192.0.2.1", 7332), 2)
+    assert attempts == [1.5, 0.5]
 
 
 def test_brand_update_reuses_legacy_pairing_store(tmp_path, monkeypatch):

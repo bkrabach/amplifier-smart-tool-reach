@@ -5,7 +5,9 @@ import json
 import socket
 import ssl
 import sys
+import time
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPSConnection
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -13,6 +15,48 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Requ
 
 from amplifier_reach.errors import AmplifierReachError
 from amplifier_reach.state import write_durable
+
+# How long each attempt to open a connection may wait for an answer. The first ones are short,
+# the last is long enough for a slow route, and together they keep the ten seconds a caller
+# has always allowed for reaching a helper.
+CONNECT_ATTEMPT_SECONDS = (1.5, 1.5, 2.0, 5.0)
+
+
+def connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+    """Open a TCP connection, trying again on a new socket when an attempt gets no answer.
+
+    A route can leave one connection unanswered for a minute while the next one gets through
+    at once. Nothing has been sent when an attempt ends, so trying again cannot repeat a
+    request. A refusal is reported at once. The connection returned has ``timeout`` set.
+    """
+    if timeout is socket._GLOBAL_DEFAULT_TIMEOUT:
+        timeout = socket.getdefaulttimeout()
+    budget = sum(CONNECT_ATTEMPT_SECONDS) if timeout is None else min(sum(CONNECT_ATTEMPT_SECONDS), timeout)
+    deadline = time.monotonic() + budget
+    unanswered = TimeoutError("timed out")
+    for planned in CONNECT_ATTEMPT_SECONDS:
+        limit = min(planned, deadline - time.monotonic())
+        if limit <= 0:
+            break
+        try:
+            connection = socket.create_connection(address, limit, source_address)
+        except TimeoutError as error:
+            unanswered = error
+            continue
+        connection.settimeout(timeout)
+        return connection
+    raise unanswered
+
+
+class Connection(HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = connect  # http.client opens its socket through this
+
+
+class Handler(HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(Connection, req, context=self._context)
 
 
 def certificate(state_dir):
@@ -79,7 +123,7 @@ def tls_context(url, fingerprint=None):
     fetch = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     fetch.check_hostname = False
     fetch.verify_mode = ssl.CERT_NONE
-    with socket.create_connection((parsed.hostname, parsed.port or 443), timeout=10) as raw:
+    with connect((parsed.hostname, parsed.port or 443), 10) as raw:
         with fetch.wrap_socket(raw, server_hostname=parsed.hostname) as connection:
             der = connection.getpeercert(binary_form=True)
     actual = hashlib.sha256(der).hexdigest()
@@ -111,7 +155,7 @@ def request(url, path, body=None, token=None, fingerprint=None, timeout=180):
         url.rstrip("/") + path, data=json.dumps(body).encode() if body is not None else None, headers=headers
     )
     try:
-        handlers = [HTTPSHandler(context=tls_context(url, fingerprint)), NoRedirect()]
+        handlers = [Handler(context=tls_context(url, fingerprint)), NoRedirect()]
         if fingerprint or urlsplit(url).hostname in {"localhost", "127.0.0.1", "::1"}:
             handlers.append(ProxyHandler({}))
         with build_opener(*handlers).open(req, timeout=timeout) as response:
