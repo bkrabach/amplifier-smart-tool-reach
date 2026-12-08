@@ -1,5 +1,8 @@
+import gc
 import json
+import os
 import socket
+import sqlite3
 import ssl
 import threading
 import time
@@ -12,6 +15,68 @@ from amplifier_reach.errors import AmplifierReachError
 from amplifier_reach.server import make_server
 from amplifier_reach.state import Store
 from amplifier_reach.transport import request
+
+
+def test_a_state_connection_is_closed_when_its_work_ends(tmp_path):
+    store = Store(tmp_path)
+    with store.connect() as database:
+        database.execute("SELECT 1")
+    with pytest.raises(sqlite3.ProgrammingError):
+        database.execute("SELECT 1")
+    with pytest.raises(ZeroDivisionError):
+        with store.connect() as database:
+            database.execute("INSERT OR REPLACE INTO settings VALUES ('probe', '1')")
+            1 / 0
+    with pytest.raises(sqlite3.ProgrammingError):
+        database.execute("SELECT 1")
+    assert store.get("probe") is None  # rolled back, as before
+
+
+def _descriptors_on(path):
+    target = os.stat(path)
+    count = 0
+    for name in os.listdir("/dev/fd"):
+        try:
+            status = os.fstat(int(name))
+        except (OSError, ValueError):
+            continue
+        count += (status.st_dev, status.st_ino) == (target.st_dev, target.st_ino)
+    return count
+
+
+def test_state_work_leaves_no_connection_open(tmp_path):
+    store = Store(tmp_path)
+    token = store.pair(store.new_pairing_code(), "test")["token"]
+
+    def work():
+        for index in range(25):
+            request = f"{threading.get_ident()}-{index}"
+            assert store.authenticate("not a credential") is None
+            assert store.authenticate(token)
+            store.status("window")
+            store.stop("window")
+            store.set("key", index)
+            store.get("key")
+            store.begin_operation(request, "method", {})
+            store.finish_operation(request, {"ok": True})
+            store.operation(request)
+            store.links()
+
+    gc.disable()  # nothing may depend on a collection to close a connection
+    try:
+        threads = [threading.Thread(target=work) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if os.name == "nt":
+            moved = store.db.with_name("moved.sqlite3")
+            os.replace(store.db, moved)  # Windows refuses this while a connection is open
+            os.replace(moved, store.db)
+        else:
+            assert _descriptors_on(store.db) == 0
+    finally:
+        gc.enable()
 
 
 def test_interrupt_epoch_persists_without_lock_and_resume_is_harmless(tmp_path):

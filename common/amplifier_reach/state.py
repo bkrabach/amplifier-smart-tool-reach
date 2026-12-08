@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from amplifier_reach.errors import AmplifierReachError
@@ -138,10 +139,16 @@ class Store:
         if os.name != "nt":
             self.db.chmod(0o600)
 
+    @contextmanager
     def connect(self):
+        """A connection for one unit of work: committed, or rolled back after an error, and then closed."""
         db = sqlite3.connect(self.db, timeout=15)
         db.row_factory = sqlite3.Row
-        return db
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
 
     def get(self, key, default=None):
         with self.connect() as db:
