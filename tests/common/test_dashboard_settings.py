@@ -134,7 +134,8 @@ async def test_create_browser_opens_returned_target_without_manual_selection(tmp
         target = opened["result"]["target"]
         await expect(page.locator("#work")).to_be_visible()
         await expect(page.locator("#targets")).to_have_value(target["id"])
-        await expect(page.locator("#screen")).to_be_visible()
+        # The first picture of a browser that has just started can take longer than the default five seconds.
+        await expect(page.locator("#screen")).to_be_visible(timeout=20_000)
         assert target["id"] in {item["id"] for item in engine.call("browser.targets")}
         assert not native.actions
 
