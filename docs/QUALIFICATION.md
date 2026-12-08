@@ -1,5 +1,140 @@
 # Qualification
 
+## Release 0.4.2
+
+[Amplifier Reach 0.4.2](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.4.2)
+was published from `9710ec28dd98e4a57129be528ec5bbd2cb51cba2`.
+Its [qualification receipt](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.4.2/QUALIFICATION.json)
+and [checksums](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.4.2/SHA256SUMS.txt)
+record the final artifacts and what was run on them. It fixes a weakness in the
+remote listener and two Windows defects, and adds no interfaces.
+
+The weakness: the helper completed each remote connection's TLS handshake inside
+the loop that accepts connections. One connection to the remote port that never
+started TLS therefore held back every new request to that port until it closed,
+an Interrupt from a remote caller included. Any machine that could reach the
+port could do this without being paired. Work already running continued
+meanwhile. No pairing, credential or access check was bypassed, and the local
+dashboard and a caller on the device itself were not affected. Every release
+before 0.4.2 has this listener code. Each remote connection now completes TLS in
+its own thread, and has ten seconds per read to do so and to send its request
+line and headers; otherwise the helper closes it.
+
+Below, "the listener check" opens connections to a helper's remote port that
+never start TLS. While they are open it times a TLS handshake and a request,
+starts a 30-second process and interrupts it, and reads how long the helper
+keeps the silent connections.
+
+- All six native CI builds passed on the
+  [final source](https://github.com/bkrabach/amplifier-smart-tool-reach/actions/runs/47539137832):
+  Linux, Windows and macOS on x64 and ARM64. Both Mac architectures were signed
+  and notarized. The apps extracted from the ZIPs and both DMGs passed signature,
+  Gatekeeper and notarization-ticket checks.
+- The listener check passed in three places before publication (10 each):
+  against the final Linux ARM64 package, from an outside caller against a helper
+  that a desktop session had started in a disposable virtual machine, and on a
+  Mac running the signed Apple silicon app over its paired route. In each, a
+  request was answered and the Interrupt accepted in under a second, the process
+  ended within a second of the Interrupt, and the helper closed the silent
+  connections after ten seconds. The same check fails against the published
+  0.4.1 Linux ARM64 package: 4 of its 10 steps pass, and the handshake, the
+  request and the Interrupt do not get through.
+- The signed Apple silicon app replaced an installed 0.4.1 app on a Mac by the
+  steps in [Update Amplifier Reach](UPDATING.md). State, pairing, the macOS
+  grants and the sign-in entry carried over. Through the existing paired caller
+  it passed information, file and process checks (21), background jobs, the boot
+  identity, `wait` and `diagnose` (21), MCP over stdio, HTTP and the helper's
+  own endpoint (20), a separate browser (32) and CDP attach, scoped links,
+  handoff, activity yield and interruption (18). The cleanup check described
+  under 0.4.1 passed with the installed app's own runner (9). After
+  `setup extension` and a reload, the companion's handshake reported the
+  release's build.
+- The Linux ARM64 package and the wheel each ran with the helper started in a C
+  locale: information, file and process checks (20), background jobs, the boot
+  identity, `wait` and `diagnose` (21), a separate browser (32), a private
+  desktop including typing outside the keymap (30) and MCP over stdio. The
+  package also passed the cleanup check (9) and recovered a running job after
+  its helper was killed, without running it twice (8). The wheel ran with the
+  locked dependencies, and the wheel rebuilt from the source package is
+  identical. This does not establish wheel execution on every OS or
+  unconstrained dependency resolution.
+- The Linux ARM64 package was installed in a new disposable virtual machine
+  (Ubuntu 24.04, Xfce, automatic sign-in), and start at sign-in was enabled
+  there. After a real restart, `wait --since` with the old boot identity
+  reported the machine ready with the boot changed. The desktop session had
+  started the helper with the same device identity and link, and a job that was
+  running at the restart reported `interrupted`. Automatic sign-in stands in for
+  a person signing in.
+- The Windows ZIPs hold exactly the files of the final CI packages, and the
+  companion files inside them are byte for byte those of the companion ZIP.
+
+Not covered by this release's evidence:
+
+- No Windows machine ran the 0.4.2 packages outside CI before publication. On
+  Windows and on an Intel Mac the listener change was covered by its two unit
+  tests in CI, and the two Windows fixes by their tests in CI. What two Windows
+  machines showed after publication is recorded below.
+- The time limit applies to each read, not to the handshake or the request head
+  as a whole, and the number of simultaneous connections is not limited.
+- On the Mac, native control and the existing Edge profile suite were not
+  repeated for this release. The native backends and the companion's code are
+  unchanged since 0.4.1.
+- Start at sign-in was observed with a real session start on Linux only. On
+  Windows and macOS the entry is written on real machines and the installed
+  build reports it as current, but no real sign-in has been observed.
+- A job across a device restart was exercised on Linux only.
+- The Intel Mac app was signed, notarized and inspected but not run on Intel
+  hardware. Linux x86_64 was exercised by CI only.
+- The Unified host checks and the image-only model task recorded for 0.3.0 were
+  not repeated, and no reuse is claimed for them.
+
+After publication, all 13 assets were downloaded anonymously and matched the
+staged hashes and checksum manifest. The Linux ARM64 and Apple silicon downloads
+are byte-identical to the packages exercised above; no downloaded binary was run
+again on those two platforms.
+
+After publication, the published Windows x64 package replaced the installed
+0.4.1 build on two Windows 11 x64 machines. Each downloaded the package from the
+release and checked it against the checksum manifest, and it was swapped into the
+folder the helper already ran from, so the program path and its firewall rules
+stayed the same. State, pairing and links carried over, and on the machine that
+has a sign-in entry the installed build reports it as current. On both machines:
+
+- The listener check passed over the existing paired route (10 each). A request
+  and the Interrupt got through in under a second while connections that never
+  started TLS were open, and the helper closed those after ten seconds.
+- With four suites running in parallel, information, file and process checks
+  (21), MCP over stdio, HTTP and the helper's own endpoint (20), a separate
+  browser (32) and CDP attach, scoped links, handoff, activity yield and
+  interruption (18) passed, on one machine in three rounds. Background jobs,
+  the boot identity, `wait` and `diagnose` (21) passed afterwards.
+- After `setup extension`, the helper reported the build stamp of the released
+  companion ZIP, and the companion, reloaded through Reach, reported the same
+  stamp in its handshake. On 0.4.1 the two had differed on both machines.
+- The activity update files that earlier helpers had left in the state folder
+  (22 and 10) were still there after the new helper started and were gone after
+  its first activity. The helper removes them when it first reports activity,
+  not at its start as the release notes first said; the notes were corrected.
+  None were left after the suites.
+
+Native control, the existing Edge profile suite and the cleanup check were not
+run on Windows.
+
+The stalls recorded under 0.4.1 were seen again on the same machine with 0.4.2.
+With requests arriving from the remote caller several times a second, single
+connections from that caller still failed after ten seconds or took about 68
+seconds, on 0.4.2 as on 0.4.1. At the same moments, requests made on the machine
+itself straight to the helper's remote listener were all answered within a tenth
+of a second (575 of 575), as were requests made there to the address that remote
+callers use (574 of 574). In another run, pings from the caller were not lost
+while its connections stalled. On that machine remote connections reach the
+helper through a TCP forward in front of it. The stalls therefore arise on that
+route, not in the helper, and the listener change neither caused nor cured
+them. Their cause is not established. The listener weakness is a separate
+finding from the same investigation: the listener check fails against the 0.4.1
+Linux package and passes against 0.4.2 on Linux, macOS and these two Windows
+machines.
+
 ## Release 0.4.1
 
 [Amplifier Reach 0.4.1](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.4.1)
@@ -97,9 +232,12 @@ Three things were seen on those machines:
   helper stalled several times, for up to about a minute, and once an Interrupt
   arrived only after the process it should have cancelled had ended. The same
   suites passed there when run one at a time and in two later parallel runs,
-  and in parallel on the other machine. The cause is in the helper, not in the
-  suites, and is not new in 0.4.1. It is being handled under the [security policy](../SECURITY.md); the
-  details will be published with the fix.
+  and in parallel on the other machine. When this was written the cause was
+  taken to be in the helper. The investigation found the listener weakness
+  described under 0.4.2, which was handled under the
+  [security policy](../SECURITY.md) and can produce such stalls. It is not what
+  produced these: they continued on that machine with 0.4.2 and arise on the
+  route in front of its helper, as recorded under 0.4.2.
 - In the first parallel run `process.remove` refused one job right after it was
   cancelled. The same check passed on the next run; the refusal's text was not
   recorded.
