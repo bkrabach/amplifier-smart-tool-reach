@@ -28,9 +28,9 @@ does not authenticate other local clients: keep the bearer credential private.
 A TLS endpoint remains available when local encryption is wanted.
 
 A caller allows ten seconds for a helper to answer a new connection. Within them
-it makes up to four attempts: one that gets no answer is given up, and the next
-uses a new connection. That cannot repeat a request, because nothing has been sent
-yet. A refused connection is reported at once.
+it makes several attempts: one that gets no answer is given up, and the next uses
+a new connection. That cannot repeat a request, because nothing has been sent yet.
+A refused connection is reported without another attempt.
 
 ## Check an installation
 

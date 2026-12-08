@@ -18,8 +18,9 @@ from amplifier_reach.state import write_durable
 
 # How long each attempt to open a connection may wait for an answer. The first ones are short,
 # the last is long enough for a slow route, and together they keep the ten seconds a caller
-# has always allowed for reaching a helper.
-CONNECT_ATTEMPT_SECONDS = (1.5, 1.5, 2.0, 5.0)
+# has always allowed for reaching a helper. Windows reports a refused connection only after
+# about two seconds, so an attempt from there has to outlast that.
+CONNECT_ATTEMPT_SECONDS = (3.0, 3.0, 4.0) if sys.platform == "win32" else (1.5, 1.5, 2.0, 5.0)
 
 
 def connect(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):

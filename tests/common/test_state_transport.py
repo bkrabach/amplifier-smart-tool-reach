@@ -224,9 +224,10 @@ def test_connection_attempts_end_within_the_time_allowed(monkeypatch):
         transport.connect(("192.0.2.1", 7332), 180)
     assert attempts == list(transport.CONNECT_ATTEMPT_SECONDS)
     attempts.clear()
+    first = transport.CONNECT_ATTEMPT_SECONDS[0]
     with pytest.raises(TimeoutError):
-        transport.connect(("192.0.2.1", 7332), 2)
-    assert attempts == [1.5, 0.5]
+        transport.connect(("192.0.2.1", 7332), first + 0.5)
+    assert attempts == [first, 0.5]
 
 
 def test_brand_update_reuses_legacy_pairing_store(tmp_path, monkeypatch):
