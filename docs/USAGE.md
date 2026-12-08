@@ -27,6 +27,11 @@ Host/Origin checks and no forwarding trust. An SSH tunnel encrypts the wire but
 does not authenticate other local clients: keep the bearer credential private.
 A TLS endpoint remains available when local encryption is wanted.
 
+A caller allows ten seconds for a helper to answer a new connection. Within them
+it makes several attempts: one that gets no answer is given up, and the next uses
+a new connection. That cannot repeat a request, because nothing has been sent yet.
+A refused connection is reported without another attempt.
+
 ## Check an installation
 
 When a command behaves unlike the version you installed, ask one question:
