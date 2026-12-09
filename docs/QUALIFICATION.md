@@ -1,5 +1,136 @@
 # Qualification
 
+## Release 0.4.4
+
+[Amplifier Reach 0.4.4](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.4.4)
+was published from `fd777b1091b7f42e588f4763a59d14797693aab1`.
+Its [qualification receipt](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.4.4/QUALIFICATION.json)
+and [checksums](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.4.4/SHA256SUMS.txt)
+record the final artifacts and what was run on them. It changes how the Mac
+application appears in the menu bar and nothing else. The helper, the caller,
+the interfaces and the companion's code are those of 0.4.3.
+
+The change: the menu bar item showed the name "Amplifier Reach" as text, with a
+dot in front while an agent had work on the Mac. It now shows the project's
+mark, an R cut out of a filled square, as an image that takes the menu bar's
+own colour. While an agent has work on the Mac, a dot sits on the square's top
+right corner. The item keeps its width when the state changes. The name stays
+in the item's tooltip, in the label a screen reader is given and in the menu.
+
+- All six native CI builds passed on the
+  [final source](https://github.com/bkrabach/amplifier-smart-tool-reach/actions/runs/48323486328):
+  Linux, Windows and macOS on x64 and ARM64. Both Mac architectures were signed
+  and notarized. The apps extracted from the ZIPs and both DMGs passed signature,
+  Gatekeeper and notarization-ticket checks.
+- A source test of the launcher ran on all six CI platforms. A drawing test ran
+  on both Mac CI jobs (macOS 15) and, against the release source, on an Apple
+  silicon Mac running macOS 27. It draws both states with the launcher's own
+  function and checks that the image takes the bar's colour, is 18 points
+  square, stays clear of its edges and is a filled square with the letter cut
+  out of it, and that at work a dot sits on the top right corner with a gap
+  around it while nothing else in the image changes.
+- On that Mac the installed signed app was read in the real menu bar, through
+  the helper in the signed-in session. Under 0.4.3 the item had the title
+  "Amplifier Reach" and was 118 points wide, 133 while an agent worked. With
+  this release it has no title and is 24 points wide in both states, and its
+  tooltip and accessibility description name the product and the state. A
+  capture of the item's own rectangle shows the square with the R when idle and
+  the same with the dot while an agent's call runs. The two captures differ in
+  the top right corner only.
+- The signed Apple silicon app replaced the installed app on that Mac by the
+  steps in [Update Amplifier Reach](UPDATING.md). It went in over 0.4.3 by way
+  of a first signed build of this release, which drew the item differently and
+  was never published. State, pairing, the macOS grants and the sign-in entry
+  carried over. Through the existing paired caller, run one after another, it
+  passed information, file and process checks (21), background jobs, the boot
+  identity, `wait` and `diagnose` (21), MCP over stdio, HTTP and the helper's
+  own endpoint (20), a separate browser (32) and CDP attach, scoped links,
+  handoff, activity yield and interruption (18). The listener check described
+  under 0.4.2 passed (10), and the cleanup check described under 0.4.1 passed
+  with the installed app's own runner (9). The companion, staged by
+  `setup extension` and reloaded, reported the release's build in its handshake.
+- The Linux ARM64 package and the wheel each ran with the helper started in a C
+  locale: information, file and process checks (20), background jobs, the boot
+  identity, `wait` and `diagnose` (21), a separate browser (32), a private
+  desktop including typing outside the keymap (30) and MCP over stdio. The
+  package also passed the cleanup check (9), the listener check (10), and
+  recovered a running job after its helper was killed, without running it twice
+  (8). The wheel ran with the locked dependencies, and the wheel rebuilt from
+  the source package is identical. This does not establish wheel execution on
+  every OS or unconstrained dependency resolution.
+- The Linux ARM64 package was installed in a new disposable virtual machine
+  (Ubuntu 24.04, Xfce, automatic sign-in), and start at sign-in was enabled
+  there. After a real restart, `wait --since` with the old boot identity
+  reported the machine ready with the boot changed. The desktop session had
+  started the helper with the same device identity and link, and a job that was
+  running at the restart reported `interrupted`. The listener check passed from
+  an outside caller against that helper (10). Automatic sign-in stands in for a
+  person signing in.
+- The Windows ZIPs hold exactly the files of the final CI packages, and the
+  companion files inside them are byte for byte those of the companion ZIP.
+
+Not covered by this release's evidence:
+
+- The menu bar was read in one appearance, on one Mac running macOS 27 with two
+  pixels to the point. The other appearance was drawn off screen only. macOS 13
+  and 14, which the application still supports, were not tried, and neither was
+  a display with one pixel to the point, where the gap around the dot is one
+  pixel wide.
+- Opening the item's menu was not exercised for this release. The menu's code
+  is unchanged.
+- How the item reads at a glance is a matter of taste that no check here
+  measures.
+- The update from 0.4.3 straight to the released Mac build was not made.
+- No Windows machine ran the 0.4.4 packages outside CI before publication. The
+  sources that go into them differ from 0.4.3 in the version only. What two
+  Windows machines showed after publication is recorded below.
+- On the Mac, native control and the existing Edge profile suite were not
+  repeated for this release. The native backends and the companion's code are
+  unchanged since 0.4.2.
+- Start at sign-in was observed with a real session start on Linux only. On
+  Windows and macOS the entry is written on real machines and the installed
+  build reports it as current, but no real sign-in has been observed.
+- A job across a device restart was exercised on Linux only.
+- The Intel Mac app was signed, notarized and inspected but not run on Intel
+  hardware. Linux x86_64 was exercised by CI only.
+- The Unified host checks and the image-only model task recorded for 0.3.0 were
+  not repeated, and no reuse is claimed for them.
+
+After publication, all 13 assets were downloaded anonymously and matched the
+staged hashes and checksum manifest. The Linux ARM64 and Apple silicon downloads
+are byte-identical to the packages exercised above. The downloaded Linux ARM64
+package was the caller for the Windows checks that follow.
+
+After publication, the published Windows x64 package replaced the installed
+0.4.3 build on two Windows 11 x64 machines. Each downloaded the package from the
+release and checked it against the checksum manifest, and it was swapped into the
+folder the helper already ran from, so the program path and its firewall rules
+stayed the same. One of the machines had been restarted since its last update
+and has no sign-in entry, so no helper was running there; the new build was
+swapped in and then started. State, pairing and links carried over, and on the
+machine that has a sign-in entry the installed build reports it as current. On
+both machines, through the existing paired caller:
+
+- Run one after another, information, file and process checks (21), background
+  jobs, the boot identity, `wait` and `diagnose` (21), a separate browser (32)
+  and CDP attach, scoped links, handoff, activity yield and interruption (18)
+  passed.
+- MCP over stdio, HTTP and the helper's own endpoint passed on one machine (20).
+  On the other, 19 of the 20 checks passed in the first run: one `system.info`
+  call through the HTTP adapter did not return the device, and the check did not
+  record why. Two further runs of the suite passed (20 each), and the same call
+  repeated 25 times returned the device every time. That machine is reached
+  over the route recorded under 0.4.2, which leaves some connection attempts
+  unanswered. Whether that was the cause here is not established.
+- The listener check passed (10 each).
+- After `setup extension`, the helper reported the build stamp of the released
+  companion ZIP. On one machine the companion, reloaded through Reach, reported
+  the same stamp in its handshake. On the other no browser profile was
+  connected to the helper, so the companion was not reloaded there.
+
+Native control, the existing Edge profile suite and the cleanup check were not
+run on Windows.
+
 ## Release 0.4.3
 
 [Amplifier Reach 0.4.3](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.4.3)
