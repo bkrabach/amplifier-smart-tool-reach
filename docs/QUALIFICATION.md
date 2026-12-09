@@ -1,5 +1,166 @@
 # Qualification
 
+## Release 0.4.3
+
+[Amplifier Reach 0.4.3](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.4.3)
+was published from `372786b78b5c038d48a89e4e645fa58766d742f7`.
+Its [qualification receipt](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.4.3/QUALIFICATION.json)
+and [checksums](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.4.3/SHA256SUMS.txt)
+record the final artifacts and what was run on them. It fixes a weakness in the
+helper's state store, changes how a caller opens its connection, and adds no
+interfaces.
+
+The weakness: the helper's state store opened a database connection for every
+read or write and left closing it to the garbage collector, so connections
+stayed open after their work and piled up under many requests. Requests without
+a valid credential added to the pile, so a machine that could reach the remote
+port could contribute without being paired. A process may hold only so many open
+files (256 by default for an application on macOS). Close to that limit a helper
+cannot reliably accept a connection or open a file, so requests can fail, an
+Interrupt included. No pairing, credential or access check was bypassed. Every
+release before 0.4.3 has this. Each connection is now closed when its unit of
+work ends.
+
+The caller change: a caller opened each connection to a helper once. An attempt
+that got no answer failed the call after ten seconds, or, on the connection that
+carries the request, waited for the operating system's own retries. A caller now
+opens a connection in up to four attempts within the same ten seconds (three
+from Windows). An attempt that gets no answer is given up and the next uses a
+new connection. Nothing has been sent at that point, so no request is repeated.
+A refused connection is still reported without another attempt.
+
+- All six native CI builds passed on the
+  [final source](https://github.com/bkrabach/amplifier-smart-tool-reach/actions/runs/48140689939):
+  Linux, Windows and macOS on x64 and ARM64. Both Mac architectures were signed
+  and notarized. The apps extracted from the ZIPs and both DMGs passed signature,
+  Gatekeeper and notarization-ticket checks.
+- The weakness was found on a Mac while this release was being qualified. With
+  four check suites in parallel against a signed build of the source before the
+  store change, 11 of 105 rounds had a call fail in connection setup, with the
+  connection reset or left unanswered. The helper there held 28 open files at
+  rest and up to 212 during a round, 182 of them on its state database. With
+  this release's signed app the same load left at most 21 open files, none on
+  the database, and no connection failed in 20 rounds.
+- Helpers started from the published 0.4.2 Linux ARM64 package and from this
+  release's ran under the same two loads. Under four suites in parallel the
+  0.4.2 helper held up to 69 open files, 54 of them on its state database, and
+  this release's up to 23, with 2 on the database. Under requests with an
+  unknown credential from 16 threads the figures were 165 and 145 against 29
+  and 6.
+- The same two helpers were then allowed 256 open files each and given requests
+  with an unknown credential from 96 threads while a paired caller kept calling
+  and sent an Interrupt every two seconds. The 0.4.2 helper reached 188 open
+  files, 169 on the database; this release's reached 27, with 6 on the database.
+  No paired call or Interrupt failed in either run.
+- The caller change was checked on the route recorded under 0.4.2, which leaves
+  one or two connection attempts in a hundred unanswered. For four minutes,
+  three kinds of calls were each made twice a second. This release's wheel made
+  1,270 calls and its Linux package's command 2,751. None failed, and the
+  slowest took 6.7 seconds. With the published 0.4.2 caller, 4 of 1,115 calls
+  failed after ten seconds and others took up to 36 seconds.
+- The signed Apple silicon app replaced the installed app on a Mac by the steps
+  in [Update Amplifier Reach](UPDATING.md). It went in over 0.4.2 by way of a
+  first signed build of this release, which was superseded by the store change
+  and never published. State, pairing, the macOS grants and the sign-in entry
+  carried over. Through the existing paired caller, run one after another, it
+  passed information, file and process checks (21), background jobs, the boot
+  identity, `wait` and `diagnose` (21), MCP over stdio, HTTP and the helper's
+  own endpoint (20), a separate browser (32) and CDP attach, scoped links,
+  handoff, activity yield and interruption (18). The listener check described
+  under 0.4.2 passed (10), and the cleanup check described under 0.4.1 passed
+  with the installed app's own runner (9). After `setup extension` and a reload,
+  the companion's handshake reported the release's build.
+- The Linux ARM64 package and the wheel each ran with the helper started in a C
+  locale: information, file and process checks (20), background jobs, the boot
+  identity, `wait` and `diagnose` (21), a separate browser (32), a private
+  desktop including typing outside the keymap (30) and MCP over stdio. The
+  package also passed the cleanup check (9), the listener check (10), and
+  recovered a running job after its helper was killed, without running it twice
+  (8). The wheel ran with the locked dependencies, and the wheel rebuilt from
+  the source package is identical. This does not establish wheel execution on
+  every OS or unconstrained dependency resolution.
+- The Linux ARM64 package was installed in a new disposable virtual machine
+  (Ubuntu 24.04, Xfce, automatic sign-in), and start at sign-in was enabled
+  there. After a real restart, `wait --since` with the old boot identity
+  reported the machine ready with the boot changed. The desktop session had
+  started the helper with the same device identity and link, and a job that was
+  running at the restart reported `interrupted`. The listener check passed from
+  an outside caller against that helper (10). Automatic sign-in stands in for a
+  person signing in.
+- The Windows ZIPs hold exactly the files of the final CI packages, and the
+  companion files inside them are byte for byte those of the companion ZIP.
+
+Not covered by this release's evidence:
+
+- Whether requests without a valid credential alone can bring a helper to its
+  limit was not established. Against a 0.4.2 Linux helper allowed 256 open files
+  they left up to 169 connections open, and no paired call or Interrupt failed.
+  That load was run against Linux helpers only.
+- On the Mac the count came within reach of the limit under four suites from a
+  paired caller, and single calls failed there. That the limit itself was
+  reached was not observed. Counts were sampled several times a second, so a
+  higher count between two samples is possible.
+- With four suites in parallel against the Mac, 2 of the 20 rounds still had a
+  failed check that was not a failed connection. The suites cancel each other's
+  work through device-wide Interrupts, which is why the suite results above are
+  from runs one after another. The Mac was busy with other work throughout,
+  with load averages between 23 and 60 on 16 cores.
+- Only the attempt to open the TCP connection is repeated. A connection that is
+  answered and then stalls during TLS or while a request is in flight still
+  waits for the call's timeout. A route that needs more than five seconds to
+  answer a connection attempt, or four from a Windows caller, no longer works;
+  before, the limit was ten seconds.
+- The live check of the caller change ran on one route from one Linux caller.
+  From Windows and macOS callers its three unit tests ran in CI. What leaves
+  connection attempts unanswered on that route is not established; it is
+  outside the helper.
+- No Windows machine ran the 0.4.3 packages outside CI before publication. The
+  store change's two unit tests ran on all six CI platforms. What two Windows
+  machines showed after publication is recorded below.
+- On the Mac, native control and the existing Edge profile suite were not
+  repeated for this release. The native backends and the companion's code are
+  unchanged since 0.4.2.
+- Start at sign-in was observed with a real session start on Linux only. On
+  Windows and macOS the entry is written on real machines and the installed
+  build reports it as current, but no real sign-in has been observed.
+- A job across a device restart was exercised on Linux only.
+- The Intel Mac app was signed, notarized and inspected but not run on Intel
+  hardware. Linux x86_64 was exercised by CI only.
+- The Unified host checks and the image-only model task recorded for 0.3.0 were
+  not repeated, and no reuse is claimed for them.
+
+After publication, all 13 assets were downloaded anonymously and matched the
+staged hashes and checksum manifest. The Linux ARM64 and Apple silicon downloads
+are byte-identical to the packages exercised above. The downloaded Linux ARM64
+package was the caller for the Windows checks that follow.
+
+After publication, the published Windows x64 package replaced the installed
+0.4.2 build on two Windows 11 x64 machines. Each downloaded the package from the
+release and checked it against the checksum manifest, and it was swapped into the
+folder the helper already ran from, so the program path and its firewall rules
+stayed the same. One of the machines had been restarted since its last update
+and has no sign-in entry, so no helper was running there; the new build was
+swapped in and then started. State, pairing and links carried over, and on the
+machine that has a sign-in entry the installed build reports it as current. On
+both machines, through the existing paired caller:
+
+- Run one after another, information, file and process checks (21), background
+  jobs, the boot identity, `wait` and `diagnose` (21), a separate browser (32),
+  MCP over stdio, HTTP and the helper's own endpoint (20), and CDP attach,
+  scoped links, handoff, activity yield and interruption (18) passed.
+- The listener check passed (10 each).
+- After `setup extension`, the helper reported the build stamp of the released
+  companion ZIP. On one machine the companion, reloaded through Reach, reported
+  the same stamp in its handshake. On the other no browser profile was
+  connected after the restart, so the companion was not reloaded there.
+- The helper's open handles were read once a second across the suites and the
+  listener check. They stayed between 308 and 341 on one machine and between
+  309 and 358 on the other. No such count was taken on 0.4.2 there, so this is
+  not a before-and-after comparison.
+
+Native control, the existing Edge profile suite and the cleanup check were not
+run on Windows.
+
 ## Release 0.4.2
 
 [Amplifier Reach 0.4.2](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.4.2)
