@@ -5,9 +5,9 @@ Download the disk image for **Apple silicon** or **Intel**, open it, and drag
 image are signed and notarized; a ZIP is also provided for managed installs.
 Both distributions use the same app identity and external settings directory.
 Keep the previous app until the replacement opens successfully.
-In the menu bar Amplifier Reach shows its mark, an R, and no text. While an agent
-has work on this Mac the R is shown cut out of a filled square; the tooltip says
-which state it is.
+In the menu bar Amplifier Reach shows its mark, an R cut out of a filled square,
+and no text. While an agent has work on this Mac a dot sits on the square's top
+right corner; the tooltip says which state it is.
 Use **Open Amplifier Reach** in that menu to return to the dashboard. It reuses this
 installation's local connection and prefers Edge, without another pairing code
 or helper. The same action is available as `amplifier-reach open`.

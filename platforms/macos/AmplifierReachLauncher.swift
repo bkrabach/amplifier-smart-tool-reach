@@ -193,9 +193,10 @@ final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
         button.toolTip = "Amplifier Reach — " + description
         button.setAccessibilityLabel("Amplifier Reach, " + description)
     }
-    // The mark is the R of the project's site, one stroke in a 64-unit box. While an agent has work on this Mac
-    // it is cut out of a filled square, so the two states differ in shape and not only in colour. A template
-    // image takes the menu bar's own colour in light and dark appearance.
+    // The mark is the R of the project's site, one stroke in a 64-unit box, cut out of a filled square. While an
+    // agent has work on this Mac a dot sits on the square's top right corner, set off from it by a gap, so the two
+    // states differ in shape and not only in colour, and the mark itself stays where it is. A template image takes
+    // the menu bar's own colour in light and dark appearance.
     static func mark(working:Bool) -> NSImage {
         let image = NSImage(size:NSSize(width:18,height:18),flipped:true) { _ in
             // Stroke centres sit a quarter point off the half-point grid, so a 1.5 point stroke has sharp edges
@@ -209,15 +210,21 @@ final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
                 path.lineWidth = 1.5;path.lineJoinStyle = .round;path.lineCapStyle = .round
                 path.stroke()
             }
+            func disc(radius:CGFloat) { NSBezierPath(ovalIn:NSRect(x:15-radius,y:3-radius,width:2*radius,height:2*radius)).fill() }
             NSColor.black.set()
-            guard working else { stroke(left:3.25,top:3.25,bowl:7.5);return true }
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            // Inside its own layer the cut-out removes only the square's pixels, never what lies under the image.
+            // Inside its own layer a cut-out removes only the square's pixels, never what lies under the image.
             context.saveGState()
             context.beginTransparencyLayer(auxiliaryInfo:nil)
             NSBezierPath(roundedRect:NSRect(x:1,y:1,width:16,height:16),xRadius:4,yRadius:4).fill()
             context.setBlendMode(.destinationOut)
             stroke(left:5.25,top:5.25,bowl:5)
+            if working {
+                // The dot keeps within the square's own box: a 4 point disc with a 1 point gap around it.
+                disc(radius:3)
+                context.setBlendMode(.normal)
+                disc(radius:2)
+            }
             context.endTransparencyLayer()
             context.restoreGState()
             return true
