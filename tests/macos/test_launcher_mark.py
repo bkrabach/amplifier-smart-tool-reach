@@ -63,7 +63,7 @@ def test_the_menu_bar_item_gets_an_image_and_never_a_title():
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Draws with AppKit")
-def test_the_mark_is_a_template_image_whose_two_states_differ_in_shape(tmp_path):
+def test_the_mark_is_a_template_image_that_gains_a_dot_while_an_agent_works(tmp_path):
     program = tmp_path / "main.swift"
     program.write_text("import Cocoa\nenum AmplifierReachLauncher {\n" + mark_source() + "\n}\n" + HARNESS)
     binary = tmp_path / "mark"
@@ -77,14 +77,20 @@ def test_the_mark_is_a_template_image_whose_two_states_differ_in_shape(tmp_path)
         # Nothing touches the image's edge, so the menu bar's own spacing stays around it.
         assert set(state["rows"][0]) == set(state["rows"][-1]) == {"."}
         assert all(row[0] == row[-1] == "." for row in state["rows"])
-    # Idle is a letter made of strokes; at work it is a filled square with the letter cut out of it.
-    assert 150 < idle["covered"] < 400
-    assert idle["covered"] * 2 < working["covered"]
+    # Both states are a filled square with the letter cut out of it.
     square = 32 * 32
-    assert square * 0.7 < working["covered"] < square * 0.9
-    centre = [row[10:26] for row in working["rows"][10:26]]
-    assert any("." in row for row in centre)
-    assert idle["rows"] != working["rows"]
-    # The cut-out is made inside the image: drawn over a background it leaves that background whole.
+    for state in (idle, working):
+        assert square * 0.7 < state["covered"] < square * 0.9
+        centre = [row[10:26] for row in state["rows"][10:26]]
+        assert any("." in row for row in centre)
+    # At work a dot sits on the square's top right corner, set off from the square by a clear gap. This is the pixel
+    # row through the dot's centre: the square, the gap, the dot. Without work the square runs through there.
+    across = working["rows"][6]
+    assert across[22:24] == "##" and across[24:26] == ".." and set(across[26:34]) == {"#"}
+    assert set(idle["rows"][6][22:33]) == {"#"}
+    # Everything else is the same picture, so the mark does not move when the state changes.
+    changed = [(x, y) for y in range(36) for x in range(36) if idle["rows"][y][x] != working["rows"][y][x]]
+    assert changed and all(x >= 24 and y < 12 for x, y in changed)
+    # The cut-outs are made inside the image: drawn over a background they leave that background whole.
     assert idle["lowest_alpha_over_a_background"] == 1.0
     assert working["lowest_alpha_over_a_background"] == 1.0
