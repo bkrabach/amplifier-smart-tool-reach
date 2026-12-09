@@ -1,7 +1,7 @@
 ---
 smart_tool_format: 1
 name: amplifier-reach
-version: 0.4.3
+version: 0.4.4
 description: >
   Amplifier Reach controls local and remote browsers and computers through
   ordinary tools or optional natural-language tasks. Inspect existing signed-in
