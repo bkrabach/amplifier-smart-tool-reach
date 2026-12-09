@@ -266,7 +266,10 @@ async def test_sustained_activity_waits_without_model_polling_or_stale_action_re
         return await asyncio.to_thread(engine.call, method, params)
 
     async def stop_using():
-        await asyncio.sleep(0.12)  # exceeds the initial wait and a readiness wait
+        # The person stops only once a readiness wait has ended with the device still in use: the second wait is
+        # asked for after the first has failed. A fixed delay here can end before a slow machine gets that far.
+        while sum(method == "control.wait_ready" for method, _ in calls) < 2:
+            await asyncio.sleep(0.005)
         native.focused = "field selected by the human"
         native.busy = False
 
