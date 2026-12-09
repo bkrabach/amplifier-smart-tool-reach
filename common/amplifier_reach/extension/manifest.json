@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Amplifier Reach",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Connect this browser profile to Amplifier Reach for local or remote browser control and investigation.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt5POBAUHJTkhjUnNZ5FYL5PuguoEeEoFFRsrSXLHkzkFo6/BpKIqDjSk1B/Lk8cn63Et0AhKxRYHdLeVRWXdcBFrRIEWpje4GA8tyx62NWrXOkNnSF+TxypoLG9oriY9fheNJ/2vetG2AsfLPdVXZjxK9WR+jGI+wq5j1/SSdPyFceVKs4w1gwbWzL7X6aFM6eRENMbHkrAemOFaFCmtSjLsAFY7UcnYpC7K+h+Yc6h3Difv3m7aWJZbfwixZ0SEaBHwmyh/fRY+5wPMBWURuClVXSeNgD2YvPU2Xw+Cub5vFwxBbPsdmh6z3+oD9zJCE286w3Xyda1iq6mFeBRSTwIDAQAB",
   "background": {
