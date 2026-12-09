@@ -18,6 +18,7 @@ final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
     var activityTimer: Timer?
     var activityItem: NSMenuItem?
     var interruptProcess: Process?
+    var shownState: String?
     let port = 7331
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -29,8 +30,8 @@ final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle:"Quit Amplifier Reach",action:#selector(quitReach),keyEquivalent:"q")
         for item in menu.items { item.target = self }
-        status = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
-        status?.button?.title = "Amplifier Reach"
+        status = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
+        showMark(state:"idle",description:"Ready")
         status?.menu = menu
         do {
             let contents = Bundle.main.bundleURL.appendingPathComponent("Contents")
@@ -182,8 +183,47 @@ final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
         let descriptions = ["working":"Agent working", "waiting":"Waiting while you use this device", "cancelling":"Interrupting current work…", "idle":"Ready"]
         activityItem?.title = descriptions[state] ?? "Ready"
         // A menu-bar indicator cannot cover the selected window's captured content.
-        status?.button?.title = state == "idle" ? "Amplifier Reach" : "● Amplifier Reach"
-        status?.button?.toolTip = "Amplifier Reach — " + (descriptions[state] ?? "Ready")
+        showMark(state:state,description:descriptions[state] ?? "Ready")
+    }
+    // The menu-bar item is the mark alone; the name is in the tooltip, in what VoiceOver reads and in the menu.
+    func showMark(state:String,description:String) {
+        guard state != shownState, let button = status?.button else { return }
+        shownState = state
+        button.image = AmplifierReachLauncher.mark(working:state != "idle")
+        button.toolTip = "Amplifier Reach — " + description
+        button.setAccessibilityLabel("Amplifier Reach, " + description)
+    }
+    // The mark is the R of the project's site, one stroke in a 64-unit box. While an agent has work on this Mac
+    // it is cut out of a filled square, so the two states differ in shape and not only in colour. A template
+    // image takes the menu bar's own colour in light and dark appearance.
+    static func mark(working:Bool) -> NSImage {
+        let image = NSImage(size:NSSize(width:18,height:18),flipped:true) { _ in
+            // Stroke centres sit a quarter point off the half-point grid, so a 1.5 point stroke has sharp edges
+            // on a display with two pixels to the point.
+            func stroke(left:CGFloat,top:CGFloat,bowl:CGFloat) {
+                let path = NSBezierPath(), scale = bowl/18
+                func at(_ x:CGFloat,_ y:CGFloat) -> NSPoint { NSPoint(x:left+(x-18)*scale,y:top+(y-18)*scale) }
+                path.move(to:at(18,46));path.line(to:at(18,18));path.line(to:at(31,18))
+                path.curve(to:at(31,36),controlPoint1:at(46,18),controlPoint2:at(46,36))
+                path.line(to:at(18,36));path.move(to:at(32,36));path.line(to:at(45,46))
+                path.lineWidth = 1.5;path.lineJoinStyle = .round;path.lineCapStyle = .round
+                path.stroke()
+            }
+            NSColor.black.set()
+            guard working else { stroke(left:3.25,top:3.25,bowl:7.5);return true }
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            // Inside its own layer the cut-out removes only the square's pixels, never what lies under the image.
+            context.saveGState()
+            context.beginTransparencyLayer(auxiliaryInfo:nil)
+            NSBezierPath(roundedRect:NSRect(x:1,y:1,width:16,height:16),xRadius:4,yRadius:4).fill()
+            context.setBlendMode(.destinationOut)
+            stroke(left:5.25,top:5.25,bowl:5)
+            context.endTransparencyLayer()
+            context.restoreGState()
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
     @objc func interruptWork() {
         guard let runner = runnerURL, interruptProcess?.isRunning != true else { return }
