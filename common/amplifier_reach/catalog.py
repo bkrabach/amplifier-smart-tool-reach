@@ -78,7 +78,7 @@ METHODS = {
     ),
     "environment.list": ("List private Linux desktops and their process state", {}),
     "environment.close": ("Close a selected private desktop and its apps", {"name": "desktop name"}),
-    "control.status": ("Read activity and interruption status", {"scope": "device, target ID or task:ID"}),
+    "control.status": ("Read activity and interruption status. Each running operation carries its method, target, when it started and, for a full-computer caller, the link that started it; each running job carries started_by", {"scope": "device, target ID or task:ID"}),
     "control.wait_ready": (
         "Wait without input, then return a fresh observation for replanning",
         {
@@ -155,7 +155,7 @@ METHODS = {
         "Delete an ended job's record and output. Ended jobs are otherwise kept for seven days",
         {"job": "job ID from process.start"},
     ),
-    "links.list": ("List linked callers without secrets", {}),
+    "links.list": ("List linked callers without secrets, each with when it was last used (last_used, null when not yet used)", {}),
     "links.revoke": ("Revoke a caller including existing connections", {"link_id": "ID from links.list"}),
 }
 
