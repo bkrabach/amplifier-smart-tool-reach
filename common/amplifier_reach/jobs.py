@@ -150,6 +150,7 @@ def status(root, job_id):
         "created": job["created"],
         "pid": started.get("pid"),
         "started": started.get("started"),
+        "started_by": job.get("started_by"),
     }
     if ended is None and (folder / "cancel").exists():
         result["cancel_requested"] = True
@@ -218,8 +219,11 @@ def _spawn(folder):
             return subprocess.Popen(command, creationflags=flags, **streams)
 
 
-def start(root, job_id, params):
-    """Start a new job and return once its program is running or has failed to start."""
+def start(root, job_id, params, *, started_by=None):
+    """Start a new job and return once its program is running or has failed to start.
+
+    started_by names the link that asked, for display. It is not part of the work a repeated request is compared by.
+    """
     work = _work(params)
     folder = _folder(root, job_id)
     folder.parent.mkdir(mode=0o700, exist_ok=True)
@@ -232,7 +236,8 @@ def start(root, job_id, params):
         (draft / name).touch(mode=0o600)
     _write(
         draft / "job.json",
-        {"id": job_id, **work, "digest": digest(work), "created": time.time(), "boot": boot_identity()},
+        {"id": job_id, **work, "digest": digest(work), "created": time.time(), "boot": boot_identity(),
+         "started_by": started_by},
     )
     draft.rename(folder)
     sync_directory(folder.parent)

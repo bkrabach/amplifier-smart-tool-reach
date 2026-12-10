@@ -39,6 +39,11 @@ class Engine:
         self._input_cleanup_needed = False
         self._native_scopes = set()
         self._browser_stop_snapshot = ContextVar("reach_browser_stop_snapshot", default=None)
+        # Which link a request came through, so that activity and jobs can say who started them.
+        self._caller = ContextVar("reach_caller", default=None)
+        seen = self.store.get("link_seen", {})
+        self._link_seen = dict(seen) if isinstance(seen, dict) else {}
+        self._link_seen_saved = 0.0
         self._incarnation = uuid.uuid4().hex
         self._started = time.time()
         self._running = {}
@@ -128,6 +133,16 @@ class Engine:
 
     def for_link(self, link_id):
         return LinkedEngine(self, link_id)
+
+    def touch(self, link_id):
+        """Note that a link was just used. Saved at most once a minute: it is for display, not for control."""
+        now = time.time()
+        self._link_seen[link_id] = now
+        if now - self._link_seen_saved > 60:
+            self._link_seen_saved = now
+            current = {link["id"] for link in self.store.links()}
+            self._link_seen = {key: value for key, value in self._link_seen.items() if key in current}
+            self.store.set("link_seen", self._link_seen)
 
     def _indicate(self, method, *args):
         try:
@@ -319,6 +334,7 @@ class Engine:
             await asyncio.sleep(min(0.2, self.idle_seconds))
 
     async def acall(self, method, params=None, *, request_id=None, access_mode="full-computer"):
+        link = self._caller.get()  # set by the link boundary; a call's own steps (a batch) run in the same context
         if not isinstance(method, str) or not method or (params is not None and not isinstance(params, dict)):
             raise AmplifierReachError("invalid_request", "Supply a method name and an object of parameters.")
         if request_id is not None and (not isinstance(request_id, str) or not request_id):
@@ -337,9 +353,12 @@ class Engine:
                 scopes.append("task:" + str(params["task"]))
             self._running[request_id] = {
                 "operation": request_id,
+                "method": method,
                 "target": target,
                 "scopes": scopes,
                 "state": "waiting",
+                "started": time.time(),
+                "link": link,
             }
             self._indicate("begin", target, request_id)
         try:
@@ -441,15 +460,16 @@ class Engine:
             scope = params.get("scope", "device")
             status = {
                 **self.store.status(scope),
+                # Who started each piece of work is for a full-computer caller, as the link list is.
                 "activity": [
-                    dict(value)
+                    {key: item for key, item in value.items() if key != "link" or access_mode == "full-computer"}
                     for value in self._running.values()
                     if scope == "device" or scope in value["scopes"]
                 ],
             }
             if access_mode == "full-computer":
                 status["jobs"] = [
-                    {key: job[key] for key in ("job", "status", "task", "pid", "started")}
+                    {key: job[key] for key in ("job", "status", "task", "pid", "started", "started_by")}
                     for job in await self._invoke(jobs.retained, self.store.path)
                     if job["status"] not in jobs.ENDED
                     and (scope == "device" or (job["task"] is not None and scope == "task:" + job["task"]))
@@ -548,7 +568,7 @@ class Engine:
                       "process.list", "process.remove"}:
             return await self._job(method, params)
         if method == "links.list":
-            return self.store.links()
+            return [{**link, "last_used": self._link_seen.get(link["id"])} for link in self.store.links()]
         if method == "links.revoke":
             return self.store.revoke(params["link_id"])
         if method == "browser.profiles":
@@ -730,7 +750,9 @@ class Engine:
                 elif method == "process.run":
                     result = await self._run_process(params, snapshot, request_id)
                 elif method == "process.start":
-                    result = await self._invoke(jobs.start, self.store.path, request_id, params)
+                    starter = (self._caller.get() or {}).get("name")
+                    result = await self._invoke(jobs.start, self.store.path, request_id, params,
+                                                **({"started_by": starter} if starter else {}))
                 else:
                     raise AmplifierReachError(
                         "unknown_method",
@@ -1043,15 +1065,26 @@ class LinkedEngine:
         self.engine, self.link_id = engine, link_id
         self.state_dir = engine.store.path
 
+    def _link(self):
+        mode, name = self.engine.store.link(self.link_id)
+        self.engine.touch(self.link_id)
+        return mode, {"id": self.link_id, "name": name}
+
     def call(self, method, params=None, *, request_id=None):
-        return self.engine.call(
-            method, params, request_id=request_id, access_mode=self.engine.store.link_mode(self.link_id)
-        )
+        mode, link = self._link()
+        token = self.engine._caller.set(link)  # the engine's task starts in a copy of this context
+        try:
+            return self.engine.call(method, params, request_id=request_id, access_mode=mode)
+        finally:
+            self.engine._caller.reset(token)
 
     async def acall(self, method, params=None, *, request_id=None):
-        return await self.engine.acall(
-            method, params, request_id=request_id, access_mode=self.engine.store.link_mode(self.link_id)
-        )
+        mode, link = self._link()
+        token = self.engine._caller.set(link)
+        try:
+            return await self.engine.acall(method, params, request_id=request_id, access_mode=mode)
+        finally:
+            self.engine._caller.reset(token)
 
     async def perform(self, instruction, target, **kwargs):
         from amplifier_reach.intelligence import perform

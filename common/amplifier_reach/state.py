@@ -271,12 +271,16 @@ class Store:
             )
         return link
 
-    def link_mode(self, link_id):
+    def link(self, link_id):
+        """A link's access mode and name, read at each use so that a revoked link stops at once."""
         with self.connect() as db:
-            row = db.execute("SELECT access_mode FROM links WHERE id=?", (link_id,)).fetchone()
+            row = db.execute("SELECT access_mode,name FROM links WHERE id=?", (link_id,)).fetchone()
         if not row:
             raise AmplifierReachError("unauthorized", "This link is missing or revoked. Pair with the target again.")
-        return access_mode(row["access_mode"])
+        return access_mode(row["access_mode"]), row["name"]
+
+    def link_mode(self, link_id):
+        return self.link(link_id)[0]
 
     def authenticate(self, token):
         with self.connect() as db:
