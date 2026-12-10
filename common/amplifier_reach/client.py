@@ -244,7 +244,7 @@ class AmplifierReach:
             time.sleep(2)
         if not helper["reachable"]:
             status, message = "unreachable", (
-                "The helper did not answer. Reach cannot tell from here whether the device is off, still "
+                "The helper did not answer. Amplifier Reach cannot tell from here whether the device is off, still "
                 "starting, waiting for sign-in or running without its helper."
                 + (" The route's last hop refused the connection, so something is up and no helper is "
                    "listening there." if route.get("detail") == "refused" else "")

@@ -166,7 +166,7 @@ def request(url, path, body=None, token=None, fingerprint=None, timeout=180):
             result = json.load(error)
         except (ValueError, OSError):
             raise AmplifierReachError(
-                "http_error", f"Reach returned HTTP {error.code}. Check the helper URL and link."
+                "http_error", f"Amplifier Reach returned HTTP {error.code}. Check the helper URL and link."
             ) from error
     except (URLError, TimeoutError, OSError) as error:
         raise AmplifierReachError(

@@ -3,7 +3,7 @@
 Amplifier Reach is a standalone Smart Tool. Use its ordinary library, CLI or MCP
 adapter from an agent or another application. The optional
 [Amplifier Reach skill](../skills/amplifier-reach/SKILL.md) helps an agent discover the installed
-interface. No Amplifier Unified installation is needed.
+interface. No Amplifier installation is needed.
 
 ## 1. Start Amplifier Reach on the target
 
@@ -297,7 +297,7 @@ connection is not a verified target or proof of input. The read-only
 `desktop.foreground` operation returns an exact current window target or
 `available:false`; it never activates or captures a window. Capture explicitly
 through `desktop.observe`. Linux callers may select an exact `display`; with no
-current display Reach never guesses a private desktop.
+current display Amplifier Reach never guesses a private desktop.
 
 Create a separately revocable local integration link when the host needs its own
 credential owner:
@@ -314,7 +314,7 @@ The library equivalent is `installation.local_client().enroll(...)`; treat its
 returned object as a secret. Consume that file using global
 `--connection-file /private/new-connection.json` before `mcp` or another command,
 or `AmplifierReach.from_connection_file(path, state_dir=caller_state)`. The host
-need not read or construct Reach's private saved-connection format. Keep its caller
+need not read or construct Amplifier Reach's private saved-connection format. Keep its caller
 session state separate from the borrowed helper. Browser extension setup refuses to overwrite a
 registration owned by a different helper state directory.
 

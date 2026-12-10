@@ -94,7 +94,7 @@ Not covered by this release's evidence:
 - A job across a device restart was exercised on Linux only.
 - The Intel Mac app was signed, notarized and inspected but not run on Intel
   hardware. Linux x86_64 was exercised by CI only.
-- The Unified host checks and the image-only model task recorded for 0.3.0 were
+- The Amplifier host checks and the image-only model task recorded for 0.3.0 were
   not repeated, and no reuse is claimed for them.
 
 After publication, all 13 assets were downloaded anonymously and matched the
@@ -125,7 +125,7 @@ both machines, through the existing paired caller:
   unanswered. Whether that was the cause here is not established.
 - The listener check passed (10 each).
 - After `setup extension`, the helper reported the build stamp of the released
-  companion ZIP. On one machine the companion, reloaded through Reach, reported
+  companion ZIP. On one machine the companion, reloaded through Amplifier Reach, reported
   the same stamp in its handshake. On the other no browser profile was
   connected to the helper, so the companion was not reloaded there.
 
@@ -136,7 +136,7 @@ Start at sign-in was then enabled on the Windows machine that had none, and a
 real session start was observed there a day after publication. The machine
 restarted, and Windows signed its user in again by itself, into a locked
 session. The shell's own log shows it starting that user's sign-in entries one
-after another, 30 seconds apart. It reached the Reach entry 3 minutes 38
+after another, 30 seconds apart. It reached the Amplifier Reach entry 3 minutes 38
 seconds after the sign-on, and 5 seconds later the helper was running in the
 user's session with the remote listener, the same identity and the same links.
 No firewall or other prompt was waiting, and the firewall rules for the program
@@ -272,7 +272,7 @@ Not covered by this release's evidence:
 - A job across a device restart was exercised on Linux only.
 - The Intel Mac app was signed, notarized and inspected but not run on Intel
   hardware. Linux x86_64 was exercised by CI only.
-- The Unified host checks and the image-only model task recorded for 0.3.0 were
+- The Amplifier host checks and the image-only model task recorded for 0.3.0 were
   not repeated, and no reuse is claimed for them.
 
 After publication, all 13 assets were downloaded anonymously and matched the
@@ -296,7 +296,7 @@ both machines, through the existing paired caller:
   scoped links, handoff, activity yield and interruption (18) passed.
 - The listener check passed (10 each).
 - After `setup extension`, the helper reported the build stamp of the released
-  companion ZIP. On one machine the companion, reloaded through Reach, reported
+  companion ZIP. On one machine the companion, reloaded through Amplifier Reach, reported
   the same stamp in its handshake. On the other no browser profile was
   connected after the restart, so the companion was not reloaded there.
 - The helper's open handles were read once a second across the suites and the
@@ -392,7 +392,7 @@ Not covered by this release's evidence:
 - A job across a device restart was exercised on Linux only.
 - The Intel Mac app was signed, notarized and inspected but not run on Intel
   hardware. Linux x86_64 was exercised by CI only.
-- The Unified host checks and the image-only model task recorded for 0.3.0 were
+- The Amplifier host checks and the image-only model task recorded for 0.3.0 were
   not repeated, and no reuse is claimed for them.
 
 After publication, all 13 assets were downloaded anonymously and matched the
@@ -416,7 +416,7 @@ has a sign-in entry the installed build reports it as current. On both machines:
   interruption (18) passed, on one machine in three rounds. Background jobs,
   the boot identity, `wait` and `diagnose` (21) passed afterwards.
 - After `setup extension`, the helper reported the build stamp of the released
-  companion ZIP, and the companion, reloaded through Reach, reported the same
+  companion ZIP, and the companion, reloaded through Amplifier Reach, reported the same
   stamp in its handshake. On 0.4.1 the two had differed on both machines.
 - The activity update files that earlier helpers had left in the state folder
   (22 and 10) were still there after the new helper started and were gone after
@@ -512,7 +512,7 @@ Not covered by this release's evidence:
   publication. Its code is the 0.4.0 companion's; only its version differs.
 - The Intel Mac app was signed, notarized and inspected but not run on Intel
   hardware. Linux x86_64 was exercised by CI only.
-- The Unified host checks and the image-only model task recorded for 0.3.0 were
+- The Amplifier host checks and the image-only model task recorded for 0.3.0 were
   not repeated, and no reuse is claimed for them.
 
 After publication, all 13 assets were downloaded anonymously and matched the
@@ -530,7 +530,7 @@ and process checks (21), background jobs, the boot identity, `wait` and
 `diagnose` (21), MCP over stdio, HTTP and the helper's own endpoint (20), a
 separate browser (32) and CDP attach, scoped links, handoff, activity yield and
 interruption (18). After `setup extension`, each machine's companion was
-reloaded through Reach and its handshake reported 0.4.1. Native control, the
+reloaded through Amplifier Reach and its handshake reported 0.4.1. Native control, the
 existing Edge profile suite and the cleanup check were not run on Windows.
 
 Three things were seen on those machines:
@@ -611,7 +611,7 @@ Not covered by this release's evidence:
 - The 0.4.0 companion was loaded in one Edge profile on one Mac.
 - The Intel Mac app was signed, notarized and inspected but not run on Intel
   hardware. Linux x86_64 was exercised by CI only.
-- The Unified host checks and the image-only model task recorded for 0.3.0 were
+- The Amplifier host checks and the image-only model task recorded for 0.3.0 were
   not repeated, and no reuse is claimed for them.
 
 After publication, all 13 assets were downloaded anonymously and matched the
@@ -657,7 +657,7 @@ Reused checks are limited to the source recorded in the receipt:
 | --- | --- | --- |
 | Windows 11 x64 with the installed CI package | `74487b2` | Information, files and processes (21), MCP (20), a separate browser (32), links and CDP (18), an existing Edge profile (85) and native control (26). Since that build only version metadata, Linux and macOS packaging files and tests changed. The release ZIP itself was not installed on a Windows machine. |
 
-Not covered by this release's evidence: the Unified host checks and the image-only
+Not covered by this release's evidence: the Amplifier host checks and the image-only
 model task recorded for 0.3.0 were not repeated, and no reuse is claimed for them
 because native backends, browser code and the companion changed. The Intel Mac
 app was signed, notarized and inspected but not run on Intel hardware. Windows on
@@ -685,13 +685,13 @@ record the final artifacts, original test identities and scoped evidence reuse.
   browser input/readback, and SDK MCP discovery and Unicode input. The wheel ran
   on Linux ARM64 with the locked dependencies; this does not establish wheel
   execution on every OS or unconstrained dependency resolution.
-- Actual Unified AppService connections used SDK MCP and packaged helpers on
+- Actual Amplifier AppService connections used SDK MCP and packaged helpers on
   macOS, Windows and Linux. The final Apple silicon package passed foreground
   discovery, scoped images, native Unicode typing and independently observed
   keyboard zoom to 200% and back to 100%. It also passed activity yield and
   independently reachable interruption, stale-work rejection and fresh work
   without Resume. These tests used synthetic conversations and owned windows;
-  they did not invoke a paid model through Unified.
+  they did not invoke a paid model through Amplifier.
 - Final Windows and Linux packages passed separate identity, MCP discovery,
   Unicode input/readback and image checks. Their native behavior evidence below
   retains its earlier source identity. The Windows and Mac activity checks used
@@ -702,13 +702,13 @@ Reused checks are limited to the unchanged source recorded in the receipt:
 
 | Evidence | Original source | Scope and limits |
 | --- | --- | --- |
-| Windows and Linux native control through Unified | `79737a6` | Exact foreground, scoped images, native input, activity yield, interruption and fresh work. Final package and MCP readback checks are separate. |
-| Real image-only model task and interruption | `448a4ad` | OpenAI `gpt-6.2-sol` through the installed caller's SDK MCP path; an admitted task was interrupted, then a fresh task completed with independent readback. Unchanged intelligence and control code is mapped explicitly; final method discovery and UTF-8 decoding were tested anew. This is not a model task through Unified. |
+| Windows and Linux native control through Amplifier | `79737a6` | Exact foreground, scoped images, native input, activity yield, interruption and fresh work. Final package and MCP readback checks are separate. |
+| Real image-only model task and interruption | `448a4ad` | OpenAI `gpt-6.2-sol` through the installed caller's SDK MCP path; an admitted task was interrupted, then a fresh task completed with independent readback. Unchanged intelligence and control code is mapped explicitly; final method discovery and UTF-8 decoding were tested anew. This is not a model task through Amplifier. |
 | Existing-profile Edge companion | `5f96681` | Actual native messaging, DOM/CDP use, retained state, reload and archives. Companion/browser/archive code is unchanged apart from the manifest version; new registration ownership checks and a new physical setup run are outside this reused evidence. |
 
 The Mac test exercised the isolated public runner and signed native helper while
 preserving the normal installation. It did not launch the outer app's quiet-start
-route or establish physical Intel Mac acceptance. Unified's own product release
+route or establish physical Intel Mac acceptance. Amplifier's own product release
 is separate from these observed host integration checks.
 
 After publication, all 13 assets were downloaded anonymously and matched the
@@ -717,7 +717,7 @@ ten runtime checks covering CLI/HTTP MCP discovery, authenticated identity,
 browser input/readback and screenshots, restart, and fresh work after interruption.
 Its browser and OS prerequisites were already installed. This check did not
 execute the other downloaded platform binaries or establish an external managed
-host connection; the Unified checks above provide their own host evidence.
+host connection; the Amplifier checks above provide their own host evidence.
 
 ## Release 0.2.0
 

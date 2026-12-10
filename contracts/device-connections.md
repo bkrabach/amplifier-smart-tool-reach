@@ -31,9 +31,9 @@ real operation from the actual calling host without repeated setup rituals.
   pairings are the same after a restart. Signing in and secure prompts remain the
   person's steps.
 - A restart request is not a restart. Within a time limit the caller chooses,
-  Reach reports separately whether the helper answers, whether the device's boot
+  Amplifier Reach reports separately whether the helper answers, whether the device's boot
   identity changed and whether its desktop is ready. When the helper does not
-  answer, Reach reports that it cannot tell a device that is off from one waiting
+  answer, Amplifier Reach reports that it cannot tell a device that is off from one waiting
   for sign-in or one without its helper; it never fills that gap with a guess.
 - Authenticated configuration handoffs use expiring one-use navigation tickets,
   scoped to the originating link. Durable credentials never enter handoff URLs.

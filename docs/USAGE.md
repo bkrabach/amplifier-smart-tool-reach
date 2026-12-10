@@ -196,7 +196,7 @@ under way finish, and keeps four facts apart:
 CLI exits nonzero unless it is `ready`. Add `--require-native` to wait for a ready
 native desktop as well.
 
-When the helper does not answer, Reach does not guess. From the caller it cannot
+When the helper does not answer, Amplifier Reach does not guess. From the caller it cannot
 tell a device that is off or still starting from one that waits for sign-in or
 one whose helper is not running. A refused connection shows only that the last
 hop of the route is up; through a tunnel, that hop is the tunnel.
@@ -235,7 +235,7 @@ this state folder (`current`) and whether it also opens the remote listener
   because desktop sessions do not read those alike.
 
 Windows (Startup apps) and macOS (Login Items) each have their own switch that
-can turn a sign-in entry off. Reach does not read those switches: if the helper
+can turn a sign-in entry off. Amplifier Reach does not read those switches: if the helper
 does not come back after sign-in although the status says `enabled`, look there.
 
 ## Existing Edge profiles and browser investigation
