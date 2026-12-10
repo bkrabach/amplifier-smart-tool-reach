@@ -26,6 +26,11 @@ real operation from the actual calling host without repeated setup rituals.
   browser registration or grants. A separately revocable integration link preserves
   other links and pending pairings. Readiness separates connection, setup and an
   observed target; unknown native readiness is not usable native control.
+- An assistant on the same computer connects itself with one command. It gets
+  its own named, separately revocable link, whose credential goes only to a
+  private file, and the guidance to make a first call from that installation and
+  system. Asking again under the same name reuses the link. A person can hand any
+  assistant a short message that names this installation's program.
 - Starting the helper at sign-in is the user's choice, off until enabled and
   removable again. It reuses the installation's state, so the device identity and
   pairings are the same after a restart. Signing in and secure prompts remain the

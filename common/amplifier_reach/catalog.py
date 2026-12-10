@@ -1,5 +1,8 @@
 """Public method descriptions, shared by help and agent adapters."""
 
+import json
+import shlex
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -173,6 +176,64 @@ def methods():
     ]
 
 
+def assistant_guide(*, name, access_mode, program, connection_file, device, windows):
+    """What an assistant needs to start using this computer through its own link: `connect` prints this."""
+    base = [*program, "--connection-file", str(connection_file)]
+
+    def shell(*arguments):
+        if windows:
+            return "& " + subprocess.list2cmdline([*base, *arguments])
+        return shlex.join([*base, *arguments])
+
+    example = '{"url": "https://example.com"}'
+    piped = (f"'{example}' | {shell('call', 'browser.open', '--params', '-')}" if windows
+             else f"echo '{example}' | {shell('call', 'browser.open', '--params', '-')}")
+    entry = json.dumps({"amplifier-reach": {"command": base[0], "args": [*base[1:], "mcp"]}}, indent=2)
+    full = access_mode == "full-computer"
+    look = ("browser.targets lists the browser pages you can use, desktop.targets the app windows" if full
+            else "browser.targets lists the browser pages you can use")
+    return "\n".join([
+        f'Amplifier Reach: you are connected to {device} as "{name}" '
+        f'({"its browser, apps, files and programs" if full else "its browser only"}).',
+        "The person at this computer sees that name beside what you do and can disconnect it at any time.",
+        "",
+        "Your connection is this program with these leading arguments. The file is your credential: keep it private.",
+        "  " + json.dumps(base),
+        "",
+        "1. Check that it works",
+        "   " + shell("call", "system.info"),
+        "   It answers with this computer's hostname, platform and the Amplifier Reach version.",
+        "",
+        "2. Choose how you call it",
+        "   As an MCP server over stdio, if you can register one:",
+        *("   " + line for line in entry.splitlines()),
+        "   If you have your own command for adding a server, give it that command and those arguments.",
+        "   You get three tools: amplifier_reach_methods (what you can do), amplifier_reach_call (do one thing)",
+        "   and amplifier_reach_interrupt (stop your work).",
+        "   Or from a shell, with nothing to register. --params - reads the JSON parameters from standard input,",
+        "   which avoids quoting trouble" + (". These lines are for PowerShell; in cmd.exe leave out the leading &:" if windows else ":"),
+        "   " + shell("methods"),
+        "   " + piped,
+        "",
+        "3. How to work",
+        f"   - Look first: {look}; system.capabilities says what this computer can do.",
+        "   - browser.targets holds the browsers you opened and the tabs of the person's connected Edge profiles.",
+        "     An empty list means there are none of either yet; it says nothing about other browsers they have open.",
+        "   - For web work open your own browser with browser.open, unless the person asked for their own signed-in",
+        "     Edge. browser.profiles lists their Edge profiles and says which are connected; only those can be used.",
+        "   - Observe, act, observe again" + (" (browser.observe, desktop.observe)." if full else " (browser.observe).")
+        + " An action reported as dispatched is not yet a result.",
+        "   - The person's keyboard and mouse come first. When an action is refused because they are active, wait,",
+        "     observe again and continue. Do not ask them to approve it again.",
+        "   - control.stop cancels your own running work."
+        + (" process.start runs a long program in the background; process.run waits for a short one." if full else ""),
+        *([] if full else ["   - This connection is browser only: desktop, file and program operations are refused."]),
+        "   - The complete reference: " + (subprocess.list2cmdline if windows else shlex.join)([*program, "--help"]),
+        "",
+        f"4. Then tell the person, in one sentence, that you are connected to Amplifier Reach on {device}.",
+    ])
+
+
 def skill(capability=None):
     data = manifest()
     body = data["body"]
@@ -197,6 +258,7 @@ def skill(capability=None):
 
 
 CAPABILITIES = {
+    "connect": "Connect an assistant that runs on this computer. Give it its own named link, which the person can see and disconnect, start the helper quietly if it is not running, and print what the assistant needs to begin: the exact command for this installation, how to register it as an MCP server or call it from a shell, and how to work. --name is the assistant's own name, as the person should see it (required). --access-mode is full-computer (default) or browser-only. Running it again for the same name reuses its link. --json prints the same facts as JSON, with the guide under guide; the credential itself is only ever written to a private file. --prompt prints the short message a person can hand to any assistant so that it runs this command itself. Example: amplifier-reach connect --name \"Codex CLI\".",
     "connections": "List saved caller device names, identities and access modes without credentials or network requests. Example: amplifier-reach connections. This does not select another device or assert readiness.",
     "readiness": "Authenticate and inspect the selected helper, capabilities and connected profiles without input or permission prompts. Example: amplifier-reach --device laptop readiness. Returns status, ready, device, capabilities, profiles, issues and target_verified=false; a connection check is not an observed application result.",
     "diagnose": "Report in one place which program this is, what else on PATH answers to its name, and what it reaches. No arguments; global --device, --local, --connection-file and --state-dir select the connection. Example: amplifier-reach diagnose. Returns status (ok or attention), ready, caller {version, command, state_dir}, commands (every amplifier-reach and legacy reach on PATH with path, version and first_on_path), installation (the local helper as installation inspect sees it), autostart (the sign-in entry as installation autostart reports it), helper, boot, desktop and route as wait reports them, and findings. Each finding has code, severity (problem or note), message and a repair that leaves pairings and settings in place: stale_command or newer_command for a program of another version on PATH, two_state_folders, not_linked, unreachable, version_mismatch between caller and helper, other_autostart (a note: sign-in starts a helper with another program or state folder), and native readiness issues. Asking each program on PATH for its version runs it with --version; nothing else is started, changed or sent to a desktop. Exits nonzero when a finding is a problem.",
@@ -208,7 +270,7 @@ CAPABILITIES = {
     "open": "Open this device's running Amplifier Reach dashboard in Microsoft Edge when installed, using its existing local connection. No arguments. Honors --state-dir and BROWSER; does not start another helper or pair again. Example: amplifier-reach open. Returns {status: opened}; unavailable helpers or browser launch failures exit nonzero.",
     "serve": "Start the persistent device helper. --host defaults to 127.0.0.1; --port to 7331. --tls is required for a remote listening address. --open opens the local dashboard. --remote adds a TLS listener on port+1 while keeping the default loopback dashboard; use it without --tls or a different --host. Example: amplifier-reach serve --open --remote. Prints connection and temporary pairing details, then runs until interrupted.",
     "pair": "Link this caller to a helper. --access-mode selects browser-only or full-computer, within the code issuer's scope. Positional URL; --code required; --fingerprint is the device SHA256 fingerprint for self-signed TLS; --name labels this caller (default Amplifier Reach caller); omitted --access-mode inherits the code scope. --device selects the saved connection using the global default. Example: amplifier-reach --device laptop pair https://device:7332 --code 12345678 --fingerprint SHA256. Saves credentials in private per-user state, returns device identity without the token.",
-    "call": "Call any ordinary method. Positional METHOD; --params is a JSON object (default {}); --request-id optionally reuses a known request ID. Example: amplifier-reach call desktop.targets. Results are JSON; mutation responses contain request_id, device_id and result. Errors, not_started and partial/uncertain receipts exit nonzero while preserving JSON on stdout; inspect the receipt and observed effect before retrying. Read amplifier-reach methods for method arguments and system.capabilities for the target's supported actions. For a program that may outlast one call, start a background job and follow it: amplifier-reach call process.start --request-id build-1 --params '{\"argv\":[\"make\",\"all\"]}', then amplifier-reach call process.wait --params '{\"job\":\"build-1\"}'. The job keeps running if this caller disconnects or the helper restarts; repeating the request ID returns it and never runs it again.",
+    "call": "Call any ordinary method. Positional METHOD; --params is a JSON object (default {}), or - to read that object from standard input when a shell's quoting would damage it; --request-id optionally reuses a known request ID. Example: amplifier-reach call desktop.targets. Results are JSON; mutation responses contain request_id, device_id and result. Errors, not_started and partial/uncertain receipts exit nonzero while preserving JSON on stdout; inspect the receipt and observed effect before retrying. Read amplifier-reach methods for method arguments and system.capabilities for the target's supported actions. For a program that may outlast one call, start a background job and follow it: amplifier-reach call process.start --request-id build-1 --params '{\"argv\":[\"make\",\"all\"]}', then amplifier-reach call process.wait --params '{\"job\":\"build-1\"}'. The job keeps running if this caller disconnects or the helper restarts; repeating the request ID returns it and never runs it again.",
     "interrupt": "Interrupt active and queued work in --scope (default device), including background jobs: a device Interrupt cancels every running job, scope task:ID those started with that task. Example: amplifier-reach interrupt --scope TARGET_ID. Releases held input, lists cancelled jobs under jobs and reports any uncertain effects. Returns the cancellation generation and affected scope; stopped is false. No persistent stopped lock: a fresh attempt may proceed after idle and observation without human Resume.",
     "stop": "Compatibility spelling for interrupt. Cancels current work; no persistent stopped lock or Resume requirement. --scope defaults to device. Example: amplifier-reach stop; returns the same cancellation receipt as interrupt.",
     "resume": "Compatibility command for older callers. Fresh work already proceeds after idle and observation; this command grants no additional authority and cannot revive cancelled input. --scope defaults to device. Example: amplifier-reach resume; returns current generation and stopped: false.",
