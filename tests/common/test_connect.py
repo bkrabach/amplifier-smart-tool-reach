@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shlex
 import sys
 
 import pytest
@@ -123,7 +124,18 @@ def test_the_guide_writes_commands_for_the_shell_of_its_system():
                            windows=False, **common)
     assert "'/Applications/Amplifier Reach.app/Contents/Resources/runner/amplifier-reach' --connection-file" in unix
     assert "cmd.exe" not in unix and "echo '" in unix
+    # The assistants that have their own command for adding a server are given it, quoted for the system's shell.
+    lines = {line.split(":")[0].strip(): line.split(": ", 1)[1].strip() for line in unix.splitlines()
+             if line.strip().startswith(("Claude Code:", "Codex:", "GitHub Copilot CLI:"))}
+    launch = ["/Applications/Amplifier Reach.app/Contents/Resources/runner/amplifier-reach", "--connection-file",
+              "/Users/someone/Library/Application Support/Amplifier Reach/assistants/codex-cli.json", "mcp"]
+    assert shlex.split(lines["Claude Code"]) == ["claude", "mcp", "add", "--scope", "user", "amplifier-reach", "--", *launch]
+    assert shlex.split(lines["Codex"]) == ["codex", "mcp", "add", "amplifier-reach", "--", *launch]
+    assert shlex.split(lines["GitHub Copilot CLI"]) == ["copilot", "mcp", "add", "amplifier-reach", "--", *launch]
+    assert ('codex mcp add amplifier-reach -- "C:\\Program Files\\Amplifier Reach\\amplifier-reach.exe" --connection-file '
+            'C:\\Users\\someone\\AppData\\Local\\Amplifier') not in windows  # a path with a space is quoted whole
+    assert 'codex mcp add amplifier-reach -- "C:\\Program Files\\Amplifier Reach\\amplifier-reach.exe" --connection-file "C:\\Users' in windows
     for guide in (windows, unix):
-        entry = json.loads(guide[guide.index('   {\n'):guide.index("   If you have your own command")])
+        entry = json.loads(guide[guide.index('   {\n'):guide.index("   If you are one of these")])
         assert entry["amplifier-reach"]["args"][-1] == "mcp" and entry["amplifier-reach"]["args"][0] == "--connection-file"
         assert "Office PC" in guide and "desktop.targets" in guide

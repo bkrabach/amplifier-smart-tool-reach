@@ -189,6 +189,7 @@ def assistant_guide(*, name, access_mode, program, connection_file, device, wind
     piped = (f"'{example}' | {shell('call', 'browser.open', '--params', '-')}" if windows
              else f"echo '{example}' | {shell('call', 'browser.open', '--params', '-')}")
     entry = json.dumps({"amplifier-reach": {"command": base[0], "args": [*base[1:], "mcp"]}}, indent=2)
+    launch = (subprocess.list2cmdline if windows else shlex.join)([*base, "mcp"])
     full = access_mode == "full-computer"
     look = ("browser.targets lists the browser pages you can use, desktop.targets the app windows" if full
             else "browser.targets lists the browser pages you can use")
@@ -207,7 +208,13 @@ def assistant_guide(*, name, access_mode, program, connection_file, device, wind
         "2. Choose how you call it",
         "   As an MCP server over stdio, if you can register one:",
         *("   " + line for line in entry.splitlines()),
-        "   If you have your own command for adding a server, give it that command and those arguments.",
+        "   If you are one of these, your own command registers it for the person, for all their projects:",
+        "     Claude Code:        claude mcp add --scope user amplifier-reach -- " + launch,
+        "     Codex:              codex mcp add amplifier-reach -- " + launch,
+        "     GitHub Copilot CLI: copilot mcp add amplifier-reach -- " + launch,
+        "   Codex's entry also serves the ChatGPT desktop app, and Copilot CLI's the GitHub Copilot app.",
+        "   A server added this way is usually there from your next session; tell the person if you must be restarted.",
+        "   With any other host, give its own way of adding a server that command and those arguments.",
         "   You get three tools: amplifier_reach_methods (what you can do), amplifier_reach_call (do one thing)",
         "   and amplifier_reach_interrupt (stop your work).",
         "   Or from a shell, with nothing to register. --params - reads the JSON parameters from standard input,",
