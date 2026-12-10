@@ -51,7 +51,8 @@ async def test_connect_an_assistant_shows_the_message_copies_it_and_selects_it(t
         await expect(page.locator("#assistantDialog")).to_be_visible()
         assert await page.locator("#assistantPrompt").input_value() == expected
         await expect(page.locator("#assistantCopyState")).to_have_text("Copied. Paste it to your assistant.")
-        assert await page.evaluate("navigator.clipboard.readText()") == expected
+        # Windows hands the clipboard's text back with its own line endings.
+        assert (await page.evaluate("navigator.clipboard.readText()")).replace("\r\n", "\n") == expected
         selected = "(() => { const b = document.getElementById('assistantPrompt'); return [b.selectionStart, b.selectionEnd, b.value.length]; })()"
         start, end, length = await page.evaluate(selected)
         assert (start, end) == (0, length)
