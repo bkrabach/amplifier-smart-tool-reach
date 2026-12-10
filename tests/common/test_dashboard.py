@@ -63,6 +63,7 @@ async def test_dashboard_maps_retina_coordinates_and_allows_fresh_input_after_in
             browser = await pw.chromium.launch(**browser_options())
             page = await browser.new_page()
             await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await page.locator("#watch > summary").click()  # the window viewer starts folded away
             await page.locator("#targets option").wait_for(state="attached")
             assert not await page.locator("#screen").is_visible()
             await page.locator("#view").click()
@@ -144,6 +145,7 @@ async def test_real_browser_viewer_click_type_keys_and_observed_form_result(tmp_
             viewer = await pw.chromium.launch(**browser_options())
             ui = await viewer.new_page()
             await ui.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await ui.locator("#watch > summary").click()  # the window viewer starts folded away
             await ui.locator(f'#targets option[value="{target["id"]}"]').wait_for(state="attached")
             await ui.locator("#targets").select_option(target["id"])
             await ui.locator("#view").click()
@@ -203,6 +205,7 @@ async def test_viewer_discards_old_queued_input_across_control_and_target_change
             browser = await pw.chromium.launch(**browser_options())
             ui = await browser.new_page()
             await ui.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await ui.locator("#watch > summary").click()  # the window viewer starts folded away
             await ui.locator('#targets option[value="window-a"]').wait_for(state="attached")
             await ui.locator("#targets").select_option("window-a")
             await ui.locator("#view").click()
@@ -278,6 +281,7 @@ async def test_mac_permission_card_updates_after_grant_without_check_again(tmp_p
             browser = await pw.chromium.launch(**browser_options())
             ui = await browser.new_page()
             await ui.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await ui.locator("#watch > summary").click()  # the window viewer starts folded away
             await ui.locator("#permissions").wait_for(state="visible")
             assert "Accessibility" in await ui.locator("#permissionList").inner_text()
             initial_reads = native.capability_reads
@@ -303,6 +307,7 @@ async def test_dashboard_lists_background_programs_and_stops_only_the_one_asked(
             browser = await pw.chromium.launch(**browser_options())
             page = await browser.new_page()
             await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await page.locator("#watch > summary").click()  # the window viewer starts folded away
             await page.locator("#targets option").wait_for(state="attached")
             assert not await page.locator("#jobs").is_visible()
             sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
@@ -365,6 +370,7 @@ async def test_dashboard_keeps_working_when_a_job_cannot_be_described(tmp_path):
 
             await page.route("**/call", refuse_descriptions)
             await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await page.locator("#watch > summary").click()  # the window viewer starts folded away
             await page.locator("#targets option").wait_for(state="attached")
             work = {"argv": [sys.executable, "-c", "import time; time.sleep(120)"]}
             await asyncio.to_thread(engine.call, "process.start", work, request_id="unnamed job")
@@ -408,6 +414,7 @@ async def test_dashboard_goes_on_polling_after_a_request_that_never_answers(tmp_
             # The page's clock runs fast, so that fifteen seconds of waiting take one.
             await page.add_init_script("{ const now = Date.now.bind(Date), from = now(); Date.now = () => from + (now() - from) * 15; }")
             await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await page.locator("#watch > summary").click()  # the window viewer starts folded away
             await page.locator("#targets option").wait_for(state="attached")
             work = {"argv": [sys.executable, "-c", "import time; time.sleep(120)"]}
             await asyncio.to_thread(engine.call, "process.start", work, request_id="late job")
@@ -440,6 +447,7 @@ async def test_dashboard_says_when_the_picture_was_not_taken(tmp_path):
             browser = await pw.chromium.launch(**browser_options())
             page = await browser.new_page()
             await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await page.locator("#watch > summary").click()  # the window viewer starts folded away
             await page.locator("#targets option").wait_for(state="attached")
             await page.locator("#view").click()
             await page.get_by_role("status").filter(has_text="The picture was not taken in time.").wait_for()

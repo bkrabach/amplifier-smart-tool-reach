@@ -453,6 +453,56 @@
           flex-wrap: wrap;
         }
       }
+      .activity-list {
+        list-style: none;
+        margin: 8px 0 0;
+        padding: 0;
+      }
+      .activity-list li {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 6px 0;
+      }
+      .activity-list li span {
+        flex: 1;
+      }
+      .tag {
+        font-size: 12px;
+        padding: 2px 10px;
+        border-radius: 999px;
+        border: 1px solid currentColor;
+        opacity: 0.7;
+      }
+      details.card > summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      details.card[open] > summary {
+        margin-bottom: 12px;
+      }
+      dialog {
+        border: 0;
+        border-radius: 16px;
+        padding: 24px;
+        max-width: 560px;
+        width: calc(100% - 48px);
+        color: inherit;
+        background: Canvas;
+      }
+      dialog::backdrop {
+        background: rgba(0, 0, 0, 0.45);
+      }
+      dialog textarea {
+        width: 100%;
+        box-sizing: border-box;
+        font: inherit;
+        font-family: ui-monospace, monospace;
+        font-size: 13px;
+        padding: 12px;
+        border-radius: 8px;
+        resize: vertical;
+      }
     </style>
   </head>
   <body>
@@ -490,13 +540,14 @@
     <main id="main" class="hidden">
       <nav aria-label="Amplifier Reach">
         <button id="workTab" aria-current="page" aria-controls="work">
-          Workspace</button
+          Home</button
         ><button id="settingsTab" aria-controls="settings">Settings</button>
       </nav>
       <div id="controlBar" class="control-bar">
-        <div>
+        <div style="flex: 1">
           <div id="control">Connecting…</div>
-          <p class="control-caption">Your input takes priority.</p>
+          <p id="controlCaption" class="control-caption">Your input takes priority.</p>
+          <ul id="activityList" class="activity-list"></ul>
         </div>
       </div>
       <section id="permissions" class="card setup-banner hidden">
@@ -516,9 +567,64 @@
     <div id="status" role="status" aria-live="polite">Connecting…</div>
     <div id="content" class="hidden">
       <div id="work">
+        <section id="jobs" class="card hidden">
+          <h2>Programs running in the background</h2>
+          <p class="quiet">
+            A connected agent started these. They keep running when the agent
+            disconnects; Interrupt stops them all.
+          </p>
+          <ul id="jobList" class="job-list"></ul>
+        </section>
+        <section id="assistants" class="card">
+          <div class="section-head">
+            <h2>Assistants and computers</h2>
+            <button id="connectAssistant" class="primary">Connect an assistant</button>
+          </div>
+          <p class="quiet">
+            Each one has its own connection. Disconnect one to remove its access.
+          </p>
+          <div id="links"></div>
+        </section>
         <section class="card">
           <div class="section-head">
-            <h2>Windows &amp; browsers</h2>
+            <h2>Your signed-in Edge</h2>
+            <span class="tag">Optional</span>
+          </div>
+          <p>
+            Let assistants work in your own Edge, with your sign-ins and open tabs.
+            Without this they use a separate browser.
+          </p>
+          <div id="profileList"></div>
+          <button id="connectProfile">Connect an Edge profile</button>
+          <div id="profileSetup" class="hidden">
+            <p>Amplifier Reach prepared the extension. In the Edge profile you want to connect, open Extensions, turn on Developer mode, then choose Load unpacked and select this folder. An agent with full computer access can do these steps for you.</p>
+            <code id="extensionFolder"></code>
+            <p id="profileState" role="status">Waiting for the profile to connect…</p>
+          </div>
+        </section>
+        <section class="card">
+          <h2>Start a separate browser</h2>
+          <p>A browser for agent work, with its own profile.</p>
+          <form id="browserForm" class="row browser-form">
+            <input
+              id="url"
+              placeholder="Website address (optional)"
+              aria-label="Website address"
+            /><button id="browser" class="primary">Open browser</button>
+          </form>
+          <details id="desktopOption" class="hidden">
+            <summary>Need a full Linux desktop?</summary>
+            <p>
+              A separate screen for desktop apps. It shares this device’s files
+              and network.
+            </p>
+            <button id="desktop" type="button">Create private desktop</button>
+          </details>
+        </section>
+        <details id="watch" class="card">
+          <summary>Watch or take over a window</summary>
+          <div class="section-head">
+            <p class="quiet">See a window or browser on this computer and use it from here.</p>
             <button id="refresh">Refresh</button>
           </div>
           <div id="empty" class="empty hidden">
@@ -560,52 +666,15 @@
               /><button id="type">Send text</button>
             </div>
           </div>
-        </section>
-        <section id="jobs" class="card hidden">
-          <h2>Programs running in the background</h2>
-          <p class="quiet">
-            A connected agent started these. They keep running when the agent
-            disconnects; Interrupt stops them all.
-          </p>
-          <ul id="jobList" class="job-list"></ul>
-        </section>
-        <section class="card">
-          <h2>Use your existing Edge profiles</h2>
-          <p>Keep your signed-in tabs, bookmarks and history. Connect each profile you want agents to use.</p>
-          <button id="connectProfile" class="primary">Connect an Edge profile</button>
-          <div id="profileSetup" class="hidden">
-            <p>Amplifier Reach prepared the extension. In the Edge profile you want to connect, open Extensions, turn on Developer mode, then choose Load unpacked and select this folder. An agent with full computer access can do these steps for you.</p>
-            <code id="extensionFolder"></code>
-            <p id="profileState" role="status">Waiting for the profile to connect…</p>
-          </div>
-        </section>
-        <section class="card">
-          <h2>Start a separate browser</h2>
-          <p>A browser for agent work, with its own profile.</p>
-          <form id="browserForm" class="row browser-form">
-            <input
-              id="url"
-              placeholder="Website address (optional)"
-              aria-label="Website address"
-            /><button id="browser" class="primary">Open browser</button>
-          </form>
-          <details id="desktopOption" class="hidden">
-            <summary>Need a full Linux desktop?</summary>
-            <p>
-              A separate screen for desktop apps. It shares this device’s files
-              and network.
-            </p>
-            <button id="desktop" type="button">Create private desktop</button>
-          </details>
-        </section>
+        </details>
       </div>
       <div id="settings" class="hidden">
         <div class="settings-grid">
           <section class="card wide">
-            <h2>Connect an agent or device</h2>
+            <h2>Use this computer from another one</h2>
             <p>
-              Create a one-use code, then share the connection details with the
-              agent or device you want to connect.
+              Create a one-use code, then give the connection details to the
+              assistant or computer that should connect.
             </p>
             <label class="field-label" for="accessMode">Access for this connection</label>
             <select id="accessMode">
@@ -628,13 +697,6 @@
                 <code id="pairCommand"></code>
               </details>
             </div>
-          </section>
-          <section class="card">
-            <h2>Connected apps &amp; devices</h2>
-            <p class="quiet">
-              Disconnect an app or device to remove its access.
-            </p>
-            <div id="links"></div>
           </section>
           <section class="card">
             <h2>This device</h2>
@@ -661,6 +723,19 @@
         </div>
       </div>
     </div>
+    <dialog id="assistantDialog" aria-labelledby="assistantDialogTitle">
+      <h2 id="assistantDialogTitle">Connect an assistant</h2>
+      <p>Give this message to your assistant. It will connect itself.</p>
+      <textarea id="assistantPrompt" rows="9" readonly aria-label="Message for your assistant"></textarea>
+      <p id="assistantCopyState" class="quiet" role="status"></p>
+      <div class="row">
+        <button id="copyAssistantPrompt" class="primary">Copy</button
+        ><button id="closeAssistantDialog">Done</button>
+      </div>
+      <p class="quiet">
+        Using Amplifier? Connect from Amplifier itself: Settings, then Computers.
+      </p>
+    </dialog>
     <footer>
       <span>Local and remote browser &amp; desktop control</span
       ><a
@@ -724,6 +799,7 @@
         show("screen", false);
         show("viewer", false);
         $("screen").removeAttribute("src");
+        showInterrupt();
       }
       function disconnected() {
         token = null;
@@ -836,6 +912,45 @@
           await refresh();
         }
       }
+      // Interrupt is offered only when there is something to interrupt: work an assistant runs, a
+      // background program, or the window this person is using from here.
+      let somethingRuns = false;
+      function showInterrupt() {
+        show("stop", !!token && (somethingRuns || !!selected));
+      }
+      const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      function elapsed(since) {
+        const seconds = Math.max(0, Math.round(Date.now() / 1000 - since));
+        return seconds < 90 ? seconds + " seconds" : Math.round(seconds / 60) + " minutes";
+      }
+      function place(target) {
+        const known = targets.find((x) => x.id === target?.id);
+        if (known) return title(known);
+        if (target?.title) return target.title;
+        return target?.id && target.id !== "device" ? "a window" : "this computer";
+      }
+      function showActivity(activity, jobs) {
+        const rows = activity.map((item) => {
+          const row = document.createElement("li"), text = document.createElement("span");
+          const who = item.link?.name || "An assistant";
+          const doing = { waiting: "is waiting while you use this computer", cancelling: "is being interrupted" }[item.state]
+            || (item.method === "process.run" ? "is running a program" : "is working in " + place(item.target));
+          text.textContent = who + " " + doing + (item.started ? " · " + elapsed(item.started) : "");
+          row.append(text);
+          const known = targets.find((x) => x.id === item.target?.id);
+          if (known) {
+            const watch = document.createElement("button");
+            watch.textContent = "Watch";
+            watch.setAttribute("aria-label", "Watch " + title(known));
+            watch.onclick = () => run(() => openView(known));
+            row.append(watch);
+          }
+          return row;
+        });
+        $("activityList").replaceChildren(...rows);
+        somethingRuns = activity.length > 0 || jobs.length > 0;
+        showInterrupt();
+      }
       const jobRows = new Map();
       const shorten = (text, most) => (text.length > most ? text.slice(0, most - 1) + "…" : text);
       function showJobs(jobs) {
@@ -859,6 +974,11 @@
             command = document.createElement("code"),
             since = document.createElement("span"),
             stop = document.createElement("button");
+          if (job.started_by) {
+            const by = document.createElement("b");
+            by.textContent = job.started_by;
+            row.append(by);
+          }
           const name = (text) => {
             command.textContent = shorten(text, 300);
             command.title = shorten(text, 2000);
@@ -911,16 +1031,49 @@
       }
       async function controlOnce() {
         const device = await call("control.status");
-        showJobs(Array.isArray(device.jobs) ? device.jobs : []);
-        const activity = Array.isArray(device.activity) ? (device.activity.find(x => x.state === "cancelling") || device.activity.find(x => x.state === "working") || device.activity[0])?.state || "idle" : device.activity?.state || "idle";
+        const jobs = Array.isArray(device.jobs) ? device.jobs : [];
+        showJobs(jobs);
+        const running = Array.isArray(device.activity) ? device.activity : [];
+        const activity = (running.find(x => x.state === "cancelling") || running.find(x => x.state === "working") || running[0])?.state || "idle";
         $("control").textContent = ({working: "Agent working", waiting: "Waiting while you use this device", cancelling: "Interrupting current work…", idle: "Ready"})[activity] || "Ready";
-        if (!$("profileSetup").classList.contains("hidden")) {
-          try {
-            const profiles = await call("browser.profiles");
-            const list = profiles.profiles || profiles;
-            if (Array.isArray(list) && list.length) $("profileState").textContent = list.length + " Edge profile(s) connected.";
-          } catch (_) { /* The connection may still be starting. */ }
-        }
+        $("controlCaption").textContent = running.length || jobs.length
+          ? "Your input takes priority."
+          : "No assistant is working right now. Your input takes priority.";
+        showActivity(running, jobs);
+        try {
+          await profiles();
+        } catch (_) { /* The connection may still be starting. */ }
+      }
+      let profileKey = "";
+      async function profiles() {
+        const answer = await call("browser.profiles");
+        const list = Array.isArray(answer) ? answer : answer.profiles || [];
+        const connected = list.filter((x) => x.connected), names = new Set(connected.map((x) => x.label));
+        // A profile Edge lists is not yet matched to a connected one, so one with a connected one's name is left out.
+        const found = list.filter((x) => !x.connected && !names.has(x.label));
+        const key = JSON.stringify([connected.map((x) => x.label), found.map((x) => x.label)]);
+        if (!$("profileSetup").classList.contains("hidden") && connected.length)
+          $("profileState").textContent = connected.length + " Edge profile(s) connected.";
+        if (key === profileKey) return;
+        profileKey = key;
+        const rows = [...connected, ...found].map((item) => {
+          const row = document.createElement("div"), label = document.createElement("span");
+          row.className = "link-row";
+          label.textContent = (item.label || "Edge profile") + (item.connected ? " · connected" : "");
+          row.append(label);
+          if (!item.connected) {
+            const button = document.createElement("button");
+            button.textContent = "Set up";
+            button.setAttribute("aria-label", "Set up " + (item.label || "Edge profile"));
+            button.disabled = accessMode !== "full-computer";
+            button.onclick = () => $("connectProfile").click();
+            row.append(button);
+          }
+          return row;
+        });
+        $("profileList").replaceChildren(...rows);
+        // The general button stays for a computer whose profiles could not be listed.
+        show("connectProfile", found.length === 0);
       }
       async function refresh() {
         const picked = $("targets").value,
@@ -969,14 +1122,17 @@
         const items = await call("links.list");
         $("links").replaceChildren();
         if (!items.length) {
-          $("links").textContent = "No connected apps or devices.";
+          $("links").textContent = "Nothing is connected yet.";
           return;
         }
-        for (const item of items) {
+        // This computer's own connection, which this screen uses, goes last and says what it is.
+        const own = (item) => item.name === "This device";
+        for (const item of [...items.filter((x) => !own(x)), ...items.filter(own)]) {
           const row = document.createElement("div");
           row.className = "link-row";
           const label = document.createElement("span");
-          label.textContent = item.name + " · " + (item.access_mode === "browser-only" ? "Browser only" : "Full computer use");
+          label.textContent = (own(item) ? "This computer (this screen and its own tools)" : item.name) + " · " + (item.access_mode === "browser-only" ? "Browser only" : "Full computer use")
+            + " · " + (item.last_used ? "used " + clock(item.last_used) : "not used yet");
           const button = document.createElement("button");
           button.textContent = "Disconnect";
           button.setAttribute("aria-label", "Disconnect " + item.name);
@@ -1017,8 +1173,9 @@
         show("login", false);
         show("main", true);
         show("content", true);
-        show("stop", true);
         $("newCode").disabled = accessMode !== "full-computer";
+        $("connectAssistant").disabled = accessMode !== "full-computer";
+        run(links);
         $("accessMode").disabled = accessMode !== "full-computer";
         $("connectProfile").disabled = accessMode !== "full-computer";
         show("desktopOption", platform === "Linux" && accessMode === "full-computer");
@@ -1027,7 +1184,7 @@
         await refresh();
         if (!token) return;
         if (!controlTimer) controlTimer = setInterval(() => run(() => control(false)), 3000);
-        status("Connected. Choose a window or open a browser.");
+        status("Connected.");
       }
       async function capture() {
         if (!selected || busy) return;
@@ -1089,7 +1246,9 @@
         if (!selected) return;
         $("targets").value = target.id;
         $("viewTitle").textContent = title(target);
+        $("watch").open = true;
         show("viewer", true);
+        showInterrupt();
         await control();
         await capture();
         timer = setInterval(() => run(capture), 1500);
@@ -1136,11 +1295,37 @@
           }),
         );
       };
-      $("workTab").onclick = () => tab("work");
-      $("settingsTab").onclick = () => {
-        tab("settings");
+      $("workTab").onclick = () => {
+        tab("work");
         run(links);
       };
+      $("settingsTab").onclick = () => tab("settings");
+      async function copyPrompt() {
+        const box = $("assistantPrompt");
+        // Selected in any case, so that Ctrl+C or ⌘C copies it where the browser refuses to copy for us.
+        box.focus();
+        box.select();
+        box.scrollTop = 0;
+        try {
+          await navigator.clipboard.writeText(box.value);
+          $("assistantCopyState").textContent = "Copied. Paste it to your assistant.";
+        } catch {
+          $("assistantCopyState").textContent = "Press Ctrl+C, or ⌘C on a Mac, to copy it.";
+        }
+      }
+      $("connectAssistant").onclick = () =>
+        run(() =>
+          withButton($("connectAssistant"), async () => {
+            const message = await call("system.assistant_prompt");
+            $("assistantPrompt").value = message.prompt;
+            $("assistantCopyState").textContent = "";
+            $("assistantDialog").showModal();
+            await copyPrompt();
+          }),
+        );
+      $("copyAssistantPrompt").onclick = () => run(copyPrompt);
+      $("closeAssistantDialog").onclick = () => $("assistantDialog").close();
+      $("assistantDialog").onclose = () => run(links);
       $("grant").onclick = () =>
         run(() =>
           withButton($("grant"), async () => {
@@ -1340,7 +1525,7 @@
       run(async () => {
         await init();
         if (section === "settings" || section === "connections") $("settingsTab").click();
-        const destination = {profiles: "connectProfile", access: "permissions", connections: "newCode"}[section];
+        const destination = {profiles: "profileList", access: "permissions", connections: "newCode"}[section];
         if (destination) $(destination).scrollIntoView({block: "center"});
       });
     </script>

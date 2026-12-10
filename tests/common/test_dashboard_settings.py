@@ -46,6 +46,7 @@ async def dashboard(tmp_path, platform="Linux"):
             page = await browser.new_page()
             try:
                 await page.goto(f"http://127.0.0.1:{server.server_port}/#token={link['token']}")
+                await page.locator("#watch > summary").click()  # the window viewer starts folded away
                 await page.locator('#targets option[value="window-b"]').wait_for(state="attached")
                 await expect(page.locator("#work")).to_be_visible()
                 yield page, engine, native, link

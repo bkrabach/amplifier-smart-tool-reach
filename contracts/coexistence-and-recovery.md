@@ -24,6 +24,10 @@ not future authority. These rules apply to direct, scripted and model-backed use
 - Show actual working/waiting/cancelling activity without taking focus or obscuring
   model screenshots. Use verified capture exclusion or a nonoverlapping/tray
   fallback. Do not hide real target pixels to conceal an indicator.
+- Tell the person who is working: running work and background programs name the
+  connection that started them, and each connection says when it was last used.
+  The helper's own screen offers Interrupt only while there is something to
+  interrupt. A browser-only caller is not told who else is connected.
 - Any connected caller within its access mode can inspect, interrupt and clean up
   selected work. No creator-only ownership or separate recovery approval.
 

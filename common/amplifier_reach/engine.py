@@ -456,6 +456,10 @@ class Engine:
             }
         if method == "system.connection":
             return self.store.get("connection", {})
+        if method == "system.assistant_prompt":
+            from amplifier_reach.installation import assistant_prompt
+
+            return assistant_prompt(self.store.path)
         if method == "control.status":
             scope = params.get("scope", "device")
             status = {
