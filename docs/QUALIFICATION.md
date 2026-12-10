@@ -89,7 +89,8 @@ Not covered by this release's evidence:
   unchanged since 0.4.2.
 - Start at sign-in was observed with a real session start on Linux only. On
   Windows and macOS the entry is written on real machines and the installed
-  build reports it as current, but no real sign-in has been observed.
+  build reports it as current, but no real sign-in has been observed. What one
+  Windows machine showed after publication is recorded below.
 - A job across a device restart was exercised on Linux only.
 - The Intel Mac app was signed, notarized and inspected but not run on Intel
   hardware. Linux x86_64 was exercised by CI only.
@@ -130,6 +131,20 @@ both machines, through the existing paired caller:
 
 Native control, the existing Edge profile suite and the cleanup check were not
 run on Windows.
+
+Start at sign-in was then enabled on the Windows machine that had none, and a
+real session start was observed there a day after publication. The machine
+restarted, and Windows signed its user in again by itself, into a locked
+session. The shell's own log shows it starting that user's sign-in entries one
+after another, 30 seconds apart. It reached the Reach entry 3 minutes 38
+seconds after the sign-on, and 5 seconds later the helper was running in the
+user's session with the remote listener, the same identity and the same links.
+No firewall or other prompt was waiting, and the firewall rules for the program
+were the same three as before. Through the existing paired caller, information,
+file and process checks passed (21). What this does not show: a sign-in at
+which a person enters a password, whether the 30 seconds between entries is
+particular to a locked session, and anything about macOS, where no real sign-in
+has been observed.
 
 ## Release 0.4.3
 

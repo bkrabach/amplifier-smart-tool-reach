@@ -221,7 +221,11 @@ this state folder (`current`) and whether it also opens the remote listener
 `wait` reports `unreachable`.
 
 - **Windows** uses the user's Run key. A command longer than the 260 characters
-  Windows allows there is refused with `unsupported_path`.
+  Windows allows there is refused with `unsupported_path`. Windows starts a
+  user's sign-in entries one after another, so on a machine with several the
+  helper can come up minutes after the sign-in: almost four minutes where it
+  was the eighth entry after a restart. Give `wait` a timeout that allows for
+  that before treating the helper as missing.
 - **macOS** uses a per-user launch agent that opens the installed app quietly.
 - **Linux** uses the desktop session's autostart folder when the user has a
   desktop session (asked of logind, so it also works over SSH), and otherwise a
