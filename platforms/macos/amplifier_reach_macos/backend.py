@@ -40,7 +40,7 @@ class MacOSBackend:
         if configured:
             path = Path(configured).expanduser()
             if not path.is_file():
-                raise RuntimeError(f"Reach macOS helper does not exist: {path}")
+                raise RuntimeError(f"Amplifier Reach macOS helper does not exist: {path}")
             return path
         # The app's CLI can also be invoked directly, without the launcher's
         # environment. Find its own nested helper before considering a compiler.

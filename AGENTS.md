@@ -1,7 +1,7 @@
 # Working on Amplifier Reach
 
 Amplifier Reach is a standalone Smart Tool. Its library, CLI, MCP adapter and device helpers
-work without an enclosing application such as Amplifier Unified. Future host
+work without an enclosing application such as Amplifier. Future host
 integrations consume Amplifier Reach's public interfaces; they are separate assignments.
 
 Read [the vision](docs/VISION.md), [contracts](contracts/README.md), relevant code,

@@ -4,7 +4,7 @@ Start with [AGENTS.md](AGENTS.md), the [vision](docs/VISION.md), and the relevan
 [contract](contracts/README.md). Explain the user-visible problem and the resulting
 behavior. Favor a focused change that works end to end.
 
-Amplifier Reach develops and ships independently. You do not need a Unified checkout or
+Amplifier Reach develops and ships independently. You do not need an Amplifier checkout or
 installation to contribute. A future product integration should use the public
 library, CLI or MCP interface and qualify its own caller-to-Amplifier Reach path.
 

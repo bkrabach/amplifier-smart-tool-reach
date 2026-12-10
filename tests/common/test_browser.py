@@ -164,7 +164,7 @@ async def test_closing_the_last_page_ends_that_browser_and_removes_its_profile(b
 async def test_a_browser_whose_window_was_closed_outside_reach_is_ended_too(browser, tmp_path):
     target = (await browser.open())["target"]
     kept = (await browser.open())["target"]
-    # A person closing the window, or a page closing itself, reaches Reach only as the page's close event.
+    # A person closing the window, or a page closing itself, reaches Amplifier Reach only as the page's close event.
     await browser._pages[target["id"]].page.close()
     for _ in range(100):
         if browser_folders(tmp_path) == {kept["browser_id"]}:
