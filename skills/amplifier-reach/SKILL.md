@@ -3,7 +3,14 @@ name: amplifier-reach
 description: Use Amplifier Reach for local or remote browser and computer control, existing Edge profiles, performance investigation, private desktops and optional model-backed UI tasks.
 ---
 
-Install a [released binary](https://github.com/bkrabach/amplifier-smart-tool-reach/releases)
+If Amplifier Reach is already installed on this computer, connect yourself with
+the installed program and follow what it prints:
+
+```sh
+amplifier-reach connect --name "<the assistant you are>"
+```
+
+Otherwise install a [released binary](https://github.com/bkrabach/amplifier-smart-tool-reach/releases)
 or use Git and uv for the qualified source installation:
 
 ```sh

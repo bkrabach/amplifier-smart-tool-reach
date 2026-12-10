@@ -18,10 +18,33 @@ not gain the parent device's desktop by running Amplifier Reach inside the conta
 
 ## 2. Connect from the caller
 
+### An assistant on the same computer
+
+Run one command with the installed program and follow what it prints:
+
+```sh
+amplifier-reach connect --name "Codex CLI"
+```
+
+`--name` is the assistant's own name. The command gives that assistant its own
+link under that name, which the person sees and can disconnect without affecting
+anything else, and starts the helper quietly if it is not running. It then prints
+the exact command for this installation, the MCP entry, a shell route that needs
+no registration, and how to work. Running it again for the same name reuses the
+link. The link's credential is written only to a private file in the
+installation's state folder. Add `--access-mode browser-only` for a browser-only
+link, or `--json` for the same facts as JSON.
+
+A person who would rather hand this to the assistant can copy a ready message:
+`amplifier-reach connect --prompt` prints it, naming this installation's program.
+
+### Another device or account
+
 Install the CLI or locked source checkout on the machine running your agent. A
-local caller under the same OS account can use the running helper's saved local
-connection. For another device or account, open **Settings → Get pairing code**
-on the target and use its copied connection details on the caller:
+local caller under the same OS account can also use the running helper's saved
+local connection directly (`--local`). For another device or account, open
+**Settings → Get pairing code** on the target and use its copied connection
+details on the caller:
 
 ```sh
 amplifier-reach --device laptop pair https://HOST:7332 --code CODE --fingerprint FINGERPRINT

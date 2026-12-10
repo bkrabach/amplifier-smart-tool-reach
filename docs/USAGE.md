@@ -15,6 +15,17 @@ amplifier-reach --device laptop call system.info
 amplifier-reach --device laptop call system.capabilities
 ```
 
+An assistant on the same computer connects itself with
+`amplifier-reach connect --name "ITS NAME"`; see
+[agent setup](AGENT_SETUP.md#an-assistant-on-the-same-computer).
+
+Where a shell's quoting would damage JSON parameters, `call METHOD --params -`
+reads them from standard input:
+
+```sh
+echo '{"url": "https://example.com"}' | amplifier-reach call browser.open --params -
+```
+
 Select **Browser only** or **Full computer use** when creating the code. A caller
 can request a narrower mode, never a broader one. Browser only exposes browser
 capabilities; full computer use includes native input, files and programs. Browser

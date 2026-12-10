@@ -53,6 +53,11 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     def command_parser(name, **kwargs):
         return _help(sub.add_parser(name, add_help=False, **kwargs), name)
+    connect = command_parser("connect", help=CAPABILITIES["connect"].split(".")[0])
+    connect.add_argument("--name")
+    connect.add_argument("--access-mode", choices=["browser-only", "full-computer"], default="full-computer")
+    connect.add_argument("--json", action="store_true")
+    connect.add_argument("--prompt", action="store_true")
     for name in ["manifest", "methods", "open", "connections", "readiness"]:
         command_parser(name, help=CAPABILITIES[name].split(".")[0])
     command_parser("diagnose", help=CAPABILITIES["diagnose"].split(".")[0])
@@ -142,6 +147,15 @@ def main(argv=None):
                 access_mode=args.access_mode,
             )
             result = client.call("system.info")
+        elif args.command == "connect":
+            from amplifier_reach.installation import assistant_prompt, connect
+
+            result = assistant_prompt(args.state_dir) if args.prompt else connect(
+                args.name, state_dir=args.state_dir, access_mode=args.access_mode)
+            if not args.json:
+                # This command's reader is an assistant or a person, so it prints prose. --json is for programs.
+                print(result["prompt" if args.prompt else "guide"])
+                return 0
         elif args.command == "installation":
             from amplifier_reach.installation import (
                 autostart,
@@ -215,7 +229,9 @@ def main(argv=None):
                       AmplifierReach.from_connection_file(args.connection_file, state_dir=args.state_dir) if args.connection_file else
                       AmplifierReach(state_dir=args.state_dir, device=args.device))
             if args.command == "call":
-                result = client.call(args.method, json.loads(args.params), request_id=args.request_id)
+                # "-" reads the parameters from standard input, so a shell's quoting rules cannot damage the JSON.
+                params = sys.stdin.buffer.read().decode("utf-8-sig") if args.params == "-" else args.params
+                result = client.call(args.method, json.loads(params), request_id=args.request_id)
             elif args.command == "connections":
                 result = client.connections()
             elif args.command == "readiness":

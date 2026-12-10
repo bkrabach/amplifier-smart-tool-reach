@@ -1,0 +1,129 @@
+"""An assistant on the same computer connects itself with one command and gets its own named, revocable link."""
+
+import io
+import json
+import os
+import sys
+
+import pytest
+from amplifier_reach.catalog import assistant_guide
+from amplifier_reach.cli import main
+from amplifier_reach.client import AmplifierReach
+from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.installation import assistant_prompt, connect
+from test_caller_setup import endpoint
+
+
+def running(tmp_path):
+    """A real helper whose local connection file is where an installation keeps it."""
+    context = endpoint(tmp_path)
+    engine, link, client = context.__enter__()
+    (tmp_path / "local-connection.json").write_text(json.dumps({**link, "url": client.url}))
+    return context, engine, link, client
+
+
+def test_connect_gives_the_assistant_its_own_named_link_and_a_guide_it_can_follow(tmp_path, capsys):
+    context, engine, local, client = running(tmp_path)
+    try:
+        assert main(["--state-dir", str(tmp_path), "connect", "--name", "  Codex   CLI "]) == 0
+        guide = capsys.readouterr().out
+        links = {link["name"]: link for link in engine.store.links()}
+        assert links["Codex CLI"]["access_mode"] == "full-computer"
+        saved = tmp_path / "assistants" / "codex-cli.json"
+        credential = json.loads(saved.read_text())
+        assert credential["link_id"] == links["Codex CLI"]["id"] != local["link_id"]
+        # The guide names the assistant, never shows its credential, and carries the exact command to use.
+        assert '"Codex CLI"' in guide and credential["token"] not in guide and local["token"] not in guide
+        assert str(saved) in guide and "amplifier_reach_call" in guide and "--params -" in guide
+        if os.name != "nt":
+            assert saved.stat().st_mode & 0o777 == 0o600 and saved.parent.stat().st_mode & 0o777 == 0o700
+        # What the guide tells the assistant to run works, with that link's own identity.
+        assert main(["--connection-file", str(saved), "call", "system.info"]) == 0
+        assert json.loads(capsys.readouterr().out)["device_id"] == local["device_id"]
+        # Disconnecting that one assistant leaves this device's own link alone.
+        engine.store.revoke(credential["link_id"])
+        with pytest.raises(AmplifierReachError, match="revoked"):
+            AmplifierReach.from_connection_file(saved, state_dir=tmp_path).call("system.info")
+        assert client.call("system.info")["device_id"] == local["device_id"]
+    finally:
+        context.__exit__(None, None, None)
+
+
+def test_connecting_again_reuses_the_link_and_a_new_scope_or_a_disconnect_makes_a_fresh_one(tmp_path):
+    context, engine, _, _ = running(tmp_path)
+    try:
+        first = connect("Claude Desktop", state_dir=tmp_path)
+        again = connect("claude desktop", state_dir=tmp_path)
+        assert again["link_id"] == first["link_id"] and again["reused"] and not first["reused"]
+        assert [link["name"] for link in engine.store.links()].count("Claude Desktop") == 1
+        narrow = connect("Claude Desktop", state_dir=tmp_path, access_mode="browser-only")
+        modes = {link["id"]: link["access_mode"] for link in engine.store.links()}
+        assert first["link_id"] not in modes and modes[narrow["link_id"]] == "browser-only"
+        assert "desktop.targets" not in narrow["guide"] and "browser only" in narrow["guide"]
+        engine.store.revoke(narrow["link_id"])
+        fresh = connect("Claude Desktop", state_dir=tmp_path, access_mode="browser-only")
+        assert fresh["link_id"] != narrow["link_id"] and not fresh["reused"]
+        assert "token" not in json.dumps({key: value for key, value in fresh.items() if key != "guide"})
+    finally:
+        context.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("name", [None, "", "   ", "YOUR NAME", "your name"])
+def test_connect_asks_for_the_assistants_own_name(tmp_path, capsys, name):
+    context, engine, _, _ = running(tmp_path)
+    try:
+        before = len(engine.store.links())
+        argv = ["--state-dir", str(tmp_path), "connect"] + ([] if name is None else ["--name", name])
+        assert main(argv) == 1
+        error = json.loads(capsys.readouterr().err)["error"]
+        assert error["code"] == "invalid_request" and "--name" in error["message"]
+        assert len(engine.store.links()) == before and not (tmp_path / "assistants").exists()
+    finally:
+        context.__exit__(None, None, None)
+
+
+def test_the_message_for_any_assistant_names_this_installations_program(capsys):
+    prompt = assistant_prompt()
+    assert prompt["program"] == os.path.abspath(sys.executable)
+    assert prompt["arguments"][-3:] == ["connect", "--name", "YOUR NAME"]
+    assert prompt["program"] in prompt["prompt"] and 'connect --name "YOUR NAME"' in prompt["prompt"]
+    assert main(["connect", "--prompt"]) == 0
+    assert capsys.readouterr().out.strip() == prompt["prompt"]
+
+
+def test_the_message_carries_a_state_folder_that_is_not_the_usual_one(tmp_path, capsys):
+    assert main(["--state-dir", str(tmp_path), "connect", "--prompt", "--json"]) == 0
+    arguments = json.loads(capsys.readouterr().out)["arguments"]
+    assert arguments[-5:] == ["--state-dir", str(tmp_path.resolve()), "connect", "--name", "YOUR NAME"]
+    assert "--state-dir" not in assistant_prompt()["arguments"]
+
+
+def test_call_reads_its_parameters_from_standard_input(tmp_path, capsys, monkeypatch):
+    context, _, local, _ = running(tmp_path)
+    try:
+        class Stdin:
+            buffer = io.BytesIO("\ufeff{\"scope\": \"device\"}\n".encode())
+
+        monkeypatch.setattr(sys, "stdin", Stdin)
+        assert main(["--state-dir", str(tmp_path), "--local", "call", "control.status", "--params", "-"]) == 0
+        assert json.loads(capsys.readouterr().out)["scope"] == "device"
+    finally:
+        context.__exit__(None, None, None)
+
+
+def test_the_guide_writes_commands_for_the_shell_of_its_system():
+    common = dict(name="Codex CLI", access_mode="full-computer", device="Office PC")
+    windows = assistant_guide(program=[r"C:\Program Files\Amplifier Reach\amplifier-reach.exe"],
+                              connection_file=r"C:\Users\someone\AppData\Local\Amplifier Reach\assistants\codex-cli.json",
+                              windows=True, **common)
+    assert '& "C:\\Program Files\\Amplifier Reach\\amplifier-reach.exe" --connection-file' in windows
+    assert "cmd.exe" in windows and "' | & " in windows
+    unix = assistant_guide(program=["/Applications/Amplifier Reach.app/Contents/Resources/runner/amplifier-reach"],
+                           connection_file="/Users/someone/Library/Application Support/Amplifier Reach/assistants/codex-cli.json",
+                           windows=False, **common)
+    assert "'/Applications/Amplifier Reach.app/Contents/Resources/runner/amplifier-reach' --connection-file" in unix
+    assert "cmd.exe" not in unix and "echo '" in unix
+    for guide in (windows, unix):
+        entry = json.loads(guide[guide.index('   {\n'):guide.index("   If you have your own command")])
+        assert entry["amplifier-reach"]["args"][-1] == "mcp" and entry["amplifier-reach"]["args"][0] == "--connection-file"
+        assert "Office PC" in guide and "desktop.targets" in guide

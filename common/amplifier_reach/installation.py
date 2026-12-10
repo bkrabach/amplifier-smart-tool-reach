@@ -333,6 +333,77 @@ def autostart(state_dir=None, *, enable=None, remote=False, executable=None):
     return result
 
 
+def assistant_prompt(state_dir=None):
+    """The short message a person hands to any assistant on this computer, so that it connects itself."""
+    program = this_command()
+    arguments = [*program[1:]]
+    if state_dir and Path(state_dir).expanduser().resolve() != Path(state_directory()).expanduser().resolve():
+        arguments += ["--state-dir", str(Path(state_dir).expanduser().resolve())]  # an installation that keeps its state elsewhere
+    arguments += ["connect", "--name", "YOUR NAME"]
+    quoted = " ".join(f'"{value}"' if " " in value else value for value in arguments)
+    return {
+        "program": program[0],
+        "arguments": arguments,
+        "prompt": (
+            "Amplifier Reach is installed on this computer and lets you use its browser and apps for me. "
+            "Run the program below with these arguments, replacing YOUR NAME with the name of the assistant "
+            "you are, and follow what it prints.\n\n"
+            f"Program: {program[0]}\nArguments: {quoted}"
+        ),
+    }
+
+
+def connect(name, *, state_dir=None, access_mode="full-computer", executable=None, timeout=30):
+    """Give one assistant on this computer its own named link and the guide to use it; start the helper if needed.
+
+    The link is separately revocable and its credential is written only to a private file in this installation's
+    state. Asking again for the same name reuses that link.
+    """
+    from amplifier_reach.catalog import assistant_guide
+
+    name = " ".join(str(name or "").split())[:60]
+    if not name or name.upper() == "YOUR NAME":
+        raise AmplifierReachError("invalid_request", "Give the name of the assistant you are with --name, for example "
+                                  '--name "Codex CLI". The person sees this name beside what you do.')
+    if access_mode not in {"browser-only", "full-computer"}:
+        raise AmplifierReachError("invalid_request", "Use --access-mode browser-only or full-computer.")
+    root = Path(state_dir or state_directory()).expanduser().resolve()
+    observed = ensure_running(root, executable=executable, timeout=timeout)
+    if not observed.get("ready"):
+        error = observed.get("error") or {}
+        raise AmplifierReachError(error.get("code") or observed.get("status") or "not_running",
+                                  error.get("message") or "Open Amplifier Reach on this computer, then connect again.")
+    client = local_client(root)
+    info = client.call("system.info")
+    path = root / "assistants" / ((re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "assistant") + ".json")
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    try:
+        saved = json.loads(path.read_text())
+    except (OSError, ValueError):
+        saved = None
+    saved = saved if isinstance(saved, dict) and saved.get("token") and saved.get("link_id") else None
+    live = {link["id"] for link in client.call("links.list")}
+    reused = bool(saved and saved["link_id"] in live and saved.get("access_mode") == access_mode
+                  and saved.get("device_id") == info["device_id"])
+    if not reused:
+        if saved and saved["link_id"] in live:
+            client.call("links.revoke", {"link_id": saved["link_id"]})  # the same assistant, asking for another scope
+        saved = client.enroll(name, access_mode=access_mode)
+    if not reused or saved.get("url") != client.url or saved.get("fingerprint") != client.fingerprint:
+        saved = {**saved, "url": client.url, "fingerprint": client.fingerprint}
+        write_durable(path, json.dumps(saved))
+    program = this_command()
+    command = [*program, "--connection-file", str(path)]
+    return {
+        "status": "connected", "name": name, "access_mode": access_mode, "device": info.get("hostname"),
+        "link_id": saved["link_id"], "reused": reused, "started": bool(observed.get("started")),
+        "connection_file": str(path), "command": command,
+        "mcp": {"command": command[0], "args": [*command[1:], "mcp"]},
+        "guide": assistant_guide(name=name, access_mode=access_mode, program=program, connection_file=path,
+                                 device=info.get("hostname") or "this computer", windows=os.name == "nt"),
+    }
+
+
 def this_command():
     """The command line that runs this program again, whatever the name it was started under."""
     if getattr(sys, "frozen", False):
