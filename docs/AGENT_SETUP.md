@@ -36,7 +36,9 @@ installation's state folder. Add `--access-mode browser-only` for a browser-only
 link, or `--json` for the same facts as JSON.
 
 A person who would rather hand this to the assistant can copy a ready message:
-`amplifier-reach connect --prompt` prints it, naming this installation's program.
+**Connect an assistant** on Amplifier Reach's first screen shows it, already
+copied, and `amplifier-reach connect --prompt` prints it. It names this
+installation's program.
 
 ### Another device or account
 

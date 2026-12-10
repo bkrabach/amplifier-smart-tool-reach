@@ -11,6 +11,7 @@ METHODS = {
     "desktop.foreground": ("Read the exact current foreground target without activation, input or capture; returns available=false when it cannot be bound. Use desktop.observe on the returned target for an explicit capture.", {"display": "optional selected Linux X11 display; never inferred from private desktop ordering"}),
     "system.info": ("Installed version, device identity, boot_id (changes only when the device restarts) and helper_started (when this helper process began)", {}),
     "system.connection": ("Pairing route and public TLS fingerprint", {}),
+    "system.assistant_prompt": ("The short message a person hands to an assistant on this computer so that it connects itself with the connect command: prompt, program and arguments for this installation", {}),
     "system.capabilities": ("Actual native and browser capabilities", {}),
     "native.request_permissions": (
         "Open native macOS capture/input setup for this Amplifier Reach app",
