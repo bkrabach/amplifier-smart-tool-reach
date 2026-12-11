@@ -105,7 +105,7 @@ async def test_dashboard_lists_background_programs_and_stops_only_the_one_asked(
             browser = await pw.chromium.launch(**browser_options())
             page = await browser.new_page()
             await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
-            await page.locator("#main").wait_for(state="visible")
+            await page.locator("#control", has_text="Ready").wait_for(state="visible")
             assert not await page.locator("#jobs").is_visible()
             sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
             for name, extra in (("first job", ["# <b>nightly</b>"]), ("second job", ["x" * 5000])):
@@ -167,7 +167,7 @@ async def test_dashboard_keeps_working_when_a_job_cannot_be_described(tmp_path):
 
             await page.route("**/call", refuse_descriptions)
             await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
-            await page.locator("#main").wait_for(state="visible")
+            await page.locator("#control", has_text="Ready").wait_for(state="visible")
             work = {"argv": [sys.executable, "-c", "import time; time.sleep(120)"]}
             await asyncio.to_thread(engine.call, "process.start", work, request_id="unnamed job")
             row = page.locator("#jobList li")
@@ -210,7 +210,7 @@ async def test_dashboard_goes_on_polling_after_a_request_that_never_answers(tmp_
             # The page's clock runs fast, so that fifteen seconds of waiting take one.
             await page.add_init_script("{ const now = Date.now.bind(Date), from = now(); Date.now = () => from + (now() - from) * 15; }")
             await page.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
-            await page.locator("#main").wait_for(state="visible")
+            await page.locator("#control", has_text="Ready").wait_for(state="visible")
             work = {"argv": [sys.executable, "-c", "import time; time.sleep(120)"]}
             await asyncio.to_thread(engine.call, "process.start", work, request_id="late job")
             # One poll hangs for good; a later one still shows the job.
