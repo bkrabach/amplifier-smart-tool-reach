@@ -16,6 +16,7 @@ import os
 import platform
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -110,12 +111,34 @@ def program_in(folder):
     return folder / ("amplifier-reach.exe" if os.name == "nt" else "amplifier-reach")
 
 
+def trust():
+    """How the release address's certificate is judged.
+
+    By the system's own trust where Python can use it, which also knows an organisation's
+    certificates. Otherwise by the certificate list the package carries. A packaged Python on
+    macOS has no usable list of its own, so the plain default fails there.
+    """
+    try:
+        import truststore
+
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:  # noqa: BLE001 - any reason the system's trust cannot be used leads to the carried list
+        context = ssl.create_default_context()
+        try:
+            import certifi
+
+            context.load_verify_locations(certifi.where())
+        except Exception:  # noqa: BLE001, S110 - then the default is all there is
+            pass
+        return context
+
+
 def fetch(url, limit, *, to=None):
     """Read a public file. With ``to`` it is written there and its SHA-256 is returned."""
     request = Request(url, headers={"User-Agent": "amplifier-reach/" + __version__, "Accept": "*/*"})
     digest, size = hashlib.sha256(), 0
     try:
-        with urlopen(request, timeout=60) as response:  # noqa: S310 - the address is this project's releases
+        with urlopen(request, timeout=60, context=trust()) as response:  # noqa: S310 - the address is this project's releases
             sink = open(to, "wb") if to else None
             chunks = []
             try:
@@ -131,10 +154,12 @@ def fetch(url, limit, *, to=None):
     except AmplifierReachError:
         raise
     except Exception as error:  # noqa: BLE001 - every network failure reads the same to a person
+        # What went wrong is part of what the person reads: "offline" is only the commonest reason.
+        cause = " ".join(str(getattr(error, "reason", None) or error).split())[:160] or type(error).__name__
         raise AmplifierReachError(
             "update_unreachable",
-            "The release address did not answer. This computer may be offline; the next check tries again.",
-            details={"cause": str(error)[:200]},
+            f"The release address did not answer ({cause}). This computer may be offline; the next check tries again soon.",
+            details={"cause": cause},
         ) from error
     return digest.hexdigest() if to else b"".join(chunks)
 
@@ -463,6 +488,12 @@ class Updater:
             "source": source() if source() != RELEASES else None,
         }
 
+    def due(self):
+        """When the release address is next asked. A check that failed is tried again within five minutes."""
+        last = self.engine.store.get("updates.last", {}) or {}
+        wait = self.settings()["interval_minutes"] * 60
+        return (last.get("checked") or 0) + (min(wait, 300) if last.get("problem") else wait)
+
     def check(self):
         """Ask the release address once and remember the answer."""
         self._state = "checking" if self._state == "idle" else self._state
@@ -637,10 +668,7 @@ class Updater:
                 self._settle()
             except Exception:  # noqa: BLE001, S110 - tidying after an update must not stop the checks
                 pass
-            chosen = self.settings()
-            last = self.engine.store.get("updates.last", {}) or {}
-            due = (last.get("checked") or 0) + chosen["interval_minutes"] * 60
-            if time.time() >= due:
+            if time.time() >= self.due():
                 try:
                     self.check()
                 except Exception:  # noqa: BLE001, S110 - said in the status; the next check tries again

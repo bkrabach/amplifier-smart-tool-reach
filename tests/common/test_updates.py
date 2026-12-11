@@ -86,15 +86,32 @@ def test_the_helper_checks_without_an_account_and_says_what_it_found(tmp_path, m
             # One request for one small file, with no credential and nothing about the person.
             assert [path for path, _, _ in asked] == [f"/latest/download/{updates.SUMS}"]
             assert asked[0][1] is None and asked[0][2] == "amplifier-reach/" + __version__
-        # The address no longer answers: the status keeps what was found and says what went wrong.
+        # The address no longer answers: the status keeps what was found and says what went wrong, with the cause.
         status = client.call("update.check")
-        assert status["latest"] == NEXT and "did not answer" in status["problem"]
+        assert status["latest"] == NEXT and "did not answer (" in status["problem"]
+        assert "refused" in status["problem"].lower() or "connect" in status["problem"].lower()
+        # A failed check is tried again within five minutes, whatever the chosen interval; a good one waits it out.
+        assert engine.updates().due() - time.time() <= 300
         with pytest.raises(AmplifierReachError) as refused:
             client.call("update.install")
         assert refused.value.code == "update_unavailable"
         # A release that is not newer is not an update.
         with releases(monkeypatch, {}, version=__version__):
             assert client.call("update.check")["available"] is False
+            assert 3500 <= engine.updates().due() - time.time() <= 3600
+
+
+def test_the_release_address_is_judged_by_certificates_a_packaged_program_has(monkeypatch):
+    import ssl
+    import sys
+
+    # The system's own trust is used where Python can reach it.
+    assert isinstance(updates.trust(), ssl.SSLContext) and updates.trust().verify_mode == ssl.CERT_REQUIRED
+    # Without it, the list the package carries is loaded: a packaged Python on macOS has none of its own.
+    monkeypatch.setitem(sys.modules, "truststore", None)
+    carried = updates.trust()
+    assert carried.verify_mode == ssl.CERT_REQUIRED and carried.check_hostname
+    assert carried.cert_store_stats()["x509_ca"] > 50
 
 
 def test_the_person_chooses_how_often_and_whether_by_itself(tmp_path):
