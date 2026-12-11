@@ -1,4 +1,5 @@
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -165,6 +166,39 @@ async def test_failed_browser_launch_reclaims_only_its_new_profile(tmp_path, mon
         await manager.open(executable_path="/missing/browser")
     assert list((tmp_path / "browsers").iterdir()) == [existing.parent]
     assert (existing / "keep").read_text() == "existing browser"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="A browser is started for an X display on Linux only")
+async def test_a_browser_for_an_x_display_is_started_for_x11_only(tmp_path, monkeypatch):
+    # The helper's own session is a Wayland one. A browser that follows it would open there.
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    manager = BrowserManager(tmp_path)
+    launches = []
+
+    class Chromium:
+        async def launch_persistent_context(self, profile, **kwargs):
+            launches.append(kwargs)
+            raise RuntimeError("Executable missing")
+
+    class Driver:
+        chromium = Chromium()
+
+    async def start():
+        return Driver()
+
+    monkeypatch.setattr(manager, "_start", start)
+    with pytest.raises(BrowserError):
+        await manager.open(executable_path="/missing/browser", headless=False, display=":41", xauthority="/x/auth")
+    with pytest.raises(BrowserError):
+        await manager.open(executable_path="/missing/browser")
+    for_display, without = launches
+    env = for_display["env"]
+    assert (env["DISPLAY"], env["XAUTHORITY"], env["XDG_SESSION_TYPE"]) == (":41", "/x/auth", "x11")
+    assert "WAYLAND_DISPLAY" not in env
+    assert "--ozone-platform=x11" in for_display["args"]
+    # A browser without a display of its own is started as before.
+    assert "env" not in without and "--ozone-platform=x11" not in without.get("args", [])
 
 
 def test_dashboard_browser_override_keeps_output_out_of_caller_stream(tmp_path, monkeypatch, capfd):

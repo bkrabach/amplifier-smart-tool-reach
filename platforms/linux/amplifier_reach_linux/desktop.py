@@ -10,6 +10,37 @@ import subprocess
 import time
 from pathlib import Path
 
+# Names through which a program finds the desktop session the helper itself was started in.
+# A program started for one X display must not find that session: a toolkit that prefers
+# Wayland would open its window there, where the person works, and not on its display.
+_OWN_SESSION = ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SESSION_MANAGER", "DESKTOP_STARTUP_ID", "XDG_ACTIVATION_TOKEN")
+# What the common toolkits read to choose X11. Leaving WAYLAND_DISPLAY out does not decide
+# it alone: a compositor that listens under the default name is found without it.
+_X11_CHOICE = {
+    "XDG_SESSION_TYPE": "x11",
+    "GDK_BACKEND": "x11",
+    "QT_QPA_PLATFORM": "xcb",
+    "SDL_VIDEODRIVER": "x11",
+    "CLUTTER_BACKEND": "x11",
+    "MOZ_ENABLE_WAYLAND": "0",
+    "ELECTRON_OZONE_PLATFORM_HINT": "x11",
+}
+# The same choice for a Chromium browser, which also takes it as an argument.
+X11_BROWSER_ARGS = ("--ozone-platform=x11",)
+
+
+def x11_env(display=None, xauthority=None, base=None):
+    """The environment of a program that belongs on one X display and nowhere else."""
+    env = dict(os.environ if base is None else base)
+    for name in _OWN_SESSION:
+        env.pop(name, None)
+    env.update(_X11_CHOICE)
+    if display:
+        env["DISPLAY"] = display
+    if xauthority:
+        env["XAUTHORITY"] = str(xauthority)
+    return env
+
 
 class DesktopManager:
     def __init__(self, state_dir):
@@ -39,10 +70,8 @@ class DesktopManager:
 
     @staticmethod
     def _display_env(display, authority):
-        env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority))
-        # The private WM is not a continuation of the caller's desktop session.
-        env.pop("SESSION_MANAGER", None)
-        return env
+        # The private window manager is not a continuation of the helper's desktop session.
+        return x11_env(display, authority)
 
     @staticmethod
     def _ready(env, *, window_manager=False):
@@ -82,6 +111,23 @@ class DesktopManager:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=3)
+
+    @staticmethod
+    def _collect(item):
+        """Take the finished display server and window manager out of the process table.
+
+        When this helper started them they stay there as finished entries until it asks how
+        they ended. After a helper restart they are not its children, and there is nothing to do.
+        """
+        for key in ("pid", "wm_pid"):
+            for _ in range(20):
+                try:
+                    done, _status = os.waitpid(int(item[key]), os.WNOHANG)
+                except (ChildProcessError, KeyError, TypeError, ValueError, OSError):
+                    break
+                if done:
+                    break
+                time.sleep(0.05)
 
     @staticmethod
     def _startup_error(path, stage):
@@ -193,5 +239,6 @@ class DesktopManager:
         running = self._alive(item)
         if running:
             raise RuntimeError("The private display has not exited; its state is retained for inspection.")
+        self._collect(item)
         metadata.unlink()
         return {"name": name, "closed": True, "state_directory": str(path)}

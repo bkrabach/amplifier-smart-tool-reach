@@ -1,5 +1,6 @@
 """Portable discovery/error checks; actual X11 acceptance is in test_x11."""
 
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -110,3 +111,32 @@ def test_native_tools_always_read_typed_text_as_utf8(tmp_path, monkeypatch, loca
         monkeypatch.setenv(name, value)
     env = LinuxBackend(tmp_path)._env({"display": ":41"})
     assert {name: env[name] for name in ("LC_ALL", "LC_CTYPE", "LANG") if name in env} == expected
+
+
+def test_a_program_for_an_x_display_does_not_find_the_helpers_own_session(tmp_path, monkeypatch):
+    # The helper was started from a Wayland session, as a systemd user unit is while its user is signed in to one.
+    own = {
+        "WAYLAND_DISPLAY": "wayland-0",
+        "XDG_SESSION_TYPE": "wayland",
+        "DISPLAY": ":0",
+        "XAUTHORITY": "/run/user/1000/.mutter-Xwaylandauth.A",
+        "SESSION_MANAGER": "local/x:@/tmp/.ICE-unix/1",
+        "XDG_ACTIVATION_TOKEN": "token",
+        "GDK_BACKEND": "wayland",
+    }
+    for name, value in own.items():
+        monkeypatch.setenv(name, value)
+    for env in (
+        LinuxBackend(tmp_path)._env({"display": ":41", "xauthority": "/x/auth"}),
+        DesktopManager._display_env(":41", "/x/auth"),
+    ):
+        assert (env["DISPLAY"], env["XAUTHORITY"]) == (":41", "/x/auth")
+        assert not {"WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SESSION_MANAGER", "XDG_ACTIVATION_TOKEN"} & set(env)
+        # A compositor under the default name is found without WAYLAND_DISPLAY, so the toolkits are told.
+        assert (env["XDG_SESSION_TYPE"], env["GDK_BACKEND"], env["QT_QPA_PLATFORM"]) == ("x11", "x11", "xcb")
+    # The display the helper itself has keeps its address; only the Wayland way in is withheld.
+    current = LinuxBackend(tmp_path)._env({})
+    assert (current["DISPLAY"], current["XAUTHORITY"]) == (":0", own["XAUTHORITY"])
+    assert "WAYLAND_DISPLAY" not in current and current["XDG_SESSION_TYPE"] == "x11"
+    # The helper's own environment is left as it was.
+    assert {name: os.environ[name] for name in own} == own

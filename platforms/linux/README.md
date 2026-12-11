@@ -22,6 +22,13 @@ the helper leaves retained desktops running; `environment.close` closes the name
 desktop. An old target cannot silently control a replacement session. This is UI
 separation, not filesystem, account or network isolation.
 
+A program the helper starts for an X display, the browser included, gets an
+X11-only environment. The helper may itself run inside a Wayland session, for
+example as a systemd user unit while its user is signed in to GNOME. The names
+that lead to that session are withheld from the program and the common toolkits
+are told to use X11, so its window opens on the display it was started for and
+not in the person's own session. The session's message bus is still shared.
+
 Native coordinates are relative to the returned screenshot geometry. Window
 capture accounts for the window manager's reparenting. `desktop.action` sends real
 X11 keyboard and pointer input; browser-protocol keys remain a different route.

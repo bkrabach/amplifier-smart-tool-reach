@@ -425,6 +425,73 @@ async def test_native_keyboard_changes_real_browser_zoom_to_200(desktop, tmp_pat
         await browser.close()
 
 
+def test_a_program_opened_in_a_private_desktop_is_kept_out_of_the_helpers_wayland_session(
+    desktop, tmp_path, monkeypatch
+):
+    backend, manager, root = desktop
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    seen = tmp_path / "environment.txt"
+    backend.action(root, "open", {"argv": ["/bin/sh", "-c", f'env > "{seen}.part" && mv "{seen}.part" "{seen}"']})
+    wait_for(seen.exists)
+    env = dict(line.split("=", 1) for line in seen.read_text().splitlines() if "=" in line)
+    assert env["DISPLAY"] == root["display"]
+    assert "WAYLAND_DISPLAY" not in env
+    assert (env["XDG_SESSION_TYPE"], env["GDK_BACKEND"]) == ("x11", "x11")
+    # A second private desktop's window manager is started the same way.
+    other = manager.create("linux-test-other", 640, 480, retained=False)
+    try:
+        wm = Path(f"/proc/{other['wm_pid']}/environ").read_bytes().split(b"\0")
+        assert f"DISPLAY={other['display']}".encode() in wm
+        assert not any(item.startswith(b"WAYLAND_DISPLAY=") for item in wm)
+    finally:
+        manager.close("linux-test-other")
+    # Closing it leaves no finished display server or window manager in the process table.
+    for pid in (other["pid"], other["wm_pid"]):
+        assert not Path(f"/proc/{pid}").exists()
+
+
+async def test_a_browser_window_opens_in_the_private_desktop_although_the_helpers_session_is_wayland(
+    desktop, tmp_path, monkeypatch
+):
+    import asyncio
+
+    from amplifier_reach.browser import BrowserManager
+
+    backend, _, root = desktop
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    browser = BrowserManager(tmp_path)
+    try:
+        try:
+            await browser.open(
+                "data:text/html,<title>Amplifier Reach private window</title><h1>Here</h1>",
+                headless=False,
+                display=root["display"],
+                xauthority=root["xauthority"],
+                viewport={"width": 800, "height": 500},
+            )
+        except Exception as error:
+            if "Executable doesn't exist" in str(error):
+                pytest.skip("Requires amplifier-reach setup browser")
+            raise
+        window = await asyncio.to_thread(
+            wait_for,
+            lambda: next(
+                (
+                    t
+                    for t in backend.targets()
+                    if t.get("kind") == "window" and t.get("display") == root["display"]
+                    and "Amplifier Reach private window" in t.get("title", "")
+                ),
+                None,
+            ),
+        )
+        assert window["display"] == root["display"]
+    finally:
+        await browser.close()
+
+
 async def test_native_pointer_modifiers_counts_path_and_wheel_origin(desktop, tmp_path):
     import asyncio
 

@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image
 
 from amplifier_reach_linux.activity import InputMonitor
-from amplifier_reach_linux.desktop import DesktopManager
+from amplifier_reach_linux.desktop import DesktopManager, x11_env
 
 # How long X11 clients get to take a changed keymap before and after typing with it.
 KEYMAP_SETTLE_SECONDS = 0.25
@@ -68,7 +68,7 @@ class LinuxBackend:
                 "hover": True,
             },
             "wayland_native": False,
-            "wayland_remedy": "Use a Amplifier Reach private desktop or browser protocol on this build.",
+            "wayland_remedy": "Use an Amplifier Reach private desktop or browser protocol on this build.",
             "actions": [
                 "key",
                 "keys",
@@ -87,15 +87,13 @@ class LinuxBackend:
         }
 
     def _env(self, target):
-        env = dict(os.environ)
-        display = target.get("display", env.get("DISPLAY"))
+        display = target.get("display", os.environ.get("DISPLAY"))
         if not display:
             raise RuntimeError(
                 "No X11 display is selected. Create a private desktop with amplifier-reach call environment.create."
             )
-        env["DISPLAY"] = display
-        if target.get("xauthority"):
-            env["XAUTHORITY"] = target["xauthority"]
+        # Tools and opened programs alike belong on that display, not in the helper's own session.
+        env = x11_env(display, target.get("xauthority"))
         # xdotool reads the text to type in the locale's encoding. An ordinary Python
         # start turns a C locale into C.UTF-8 by itself; the packaged helper does not.
         if "utf" not in (env.get("LC_ALL") or env.get("LC_CTYPE") or env.get("LANG") or "").lower():
