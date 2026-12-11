@@ -14,6 +14,8 @@
         --line: #dce2d9;
         --accent: #254d3c;
         --soft: #edf2e9;
+        --ok: #3f8f5b;
+        --busy: #b9791b;
         --danger: #923b38;
         --danger-soft: #fff2f0;
         font:
@@ -30,8 +32,8 @@
       }
       body {
         margin: 0 auto;
-        max-width: 1040px;
-        padding: 32px 28px 64px;
+        max-width: 760px;
+        padding: 28px 20px 24px;
       }
       button,
       input,
@@ -43,7 +45,7 @@
       input,
       select,
       summary {
-        outline-offset: 4px;
+        outline-offset: 3px;
       }
       button:focus-visible,
       a:focus-visible,
@@ -58,8 +60,9 @@
         background: var(--card);
         color: var(--ink);
         border-radius: 8px;
-        padding: 9px 15px;
+        padding: 7px 14px;
         font-weight: 550;
+        white-space: nowrap;
       }
       button:hover {
         background: var(--soft);
@@ -81,7 +84,7 @@
       select {
         border: 1px solid var(--line);
         border-radius: 8px;
-        padding: 10px 12px;
+        padding: 7px 10px;
         background: var(--card);
         color: var(--ink);
         min-width: 0;
@@ -91,7 +94,7 @@
         text-underline-offset: 3px;
       }
       p {
-        margin: 8px 0;
+        margin: 6px 0;
         color: var(--muted);
       }
       h1,
@@ -101,44 +104,48 @@
         line-height: 1.3;
       }
       h1 {
-        font-size: 30px;
-        letter-spacing: -1.5px;
+        font-size: 22px;
+        letter-spacing: -0.6px;
       }
       h2 {
-        font-size: 20px;
-        letter-spacing: -0.4px;
+        font-size: 17px;
+        letter-spacing: -0.2px;
       }
       h3 {
-        font-size: 16px;
-      }
-      header,
-      .row,
-      .section-head,
-      .control-bar {
-        display: flex;
-        align-items: center;
-        gap: 12px;
+        font-size: 15px;
+        font-weight: 600;
       }
       header {
-        justify-content: space-between;
-        margin-bottom: 24px;
+        margin-bottom: 18px;
       }
       .brand {
         display: flex;
         gap: 12px;
         align-items: center;
       }
+      .brand-mark {
+        width: 38px;
+        height: 38px;
+        flex: none;
+        color: var(--accent);
+      }
+      .brand-mark path {
+        stroke: var(--page);
+      }
+      .device-line {
+        font-size: 13px;
+        margin: 0;
+      }
       .device-line.has-update::after {
         content: " · update available";
         color: var(--accent);
         font-weight: 600;
       }
-      .device-line {
-        font-size: 13px;
-        margin: 2px 0 0;
-      }
       .row {
+        display: flex;
+        align-items: center;
         flex-wrap: wrap;
+        gap: 10px;
       }
       .quiet {
         font-size: 13px;
@@ -148,37 +155,146 @@
       [hidden] {
         display: none !important;
       }
+      /* Who is working, and the one control for it. */
       .control-bar {
-        justify-content: space-between;
-        background: var(--soft);
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        background: var(--card);
         border: 1px solid var(--line);
-        padding: 13px 17px;
-        border-radius: 10px;
-        margin-bottom: 12px;
+        padding: 14px 18px;
+        border-radius: 12px;
+        margin-bottom: 14px;
       }
-      .control-bar.stopped {
-        background: var(--danger-soft);
+      .control-bar .dot {
+        flex: none;
+        width: 10px;
+        height: 10px;
+        margin-top: 6px;
+        border-radius: 50%;
+        background: var(--ok);
+      }
+      .control-bar[data-state="working"] .dot,
+      .control-bar[data-state="waiting"] .dot,
+      .control-bar[data-state="cancelling"] .dot {
+        background: var(--busy);
+      }
+      .control-bar > div {
+        flex: 1;
+        min-width: 0;
       }
       #control {
         font-weight: 600;
       }
       .control-caption {
-        font-size: 12px;
-        margin: 1px 0 0;
+        font-size: 13px;
+        margin: 0;
+      }
+      .activity-list {
+        list-style: none;
+        margin: 6px 0 0;
+        padding: 0;
+      }
+      .activity-list:empty {
+        display: none;
+      }
+      .activity-list li {
+        padding: 2px 0;
       }
       section.card {
         background: var(--card);
         border: 1px solid var(--line);
-        border-radius: 14px;
-        padding: 24px;
-        margin-bottom: 18px;
+        border-radius: 12px;
+        padding: 18px;
+        margin-bottom: 14px;
       }
       .section-head {
+        display: flex;
+        align-items: center;
         justify-content: space-between;
-        margin-bottom: 16px;
+        gap: 12px;
+        margin-bottom: 4px;
       }
       .section-head h2 {
+        display: flex;
+        align-items: center;
+        gap: 10px;
         flex: 1;
+      }
+      .tag {
+        font-size: 11px;
+        font-weight: 500;
+        letter-spacing: 0;
+        padding: 1px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        color: var(--muted);
+      }
+      /* One row per assistant, profile or setting: what it is on the left, what to do about it on the right. */
+      .link-row,
+      .setting {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+        padding: 10px 0;
+        border-top: 1px solid var(--line);
+      }
+      .link-row:first-child {
+        border-top: 0;
+      }
+      .link-row .what,
+      .setting .what {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .link-row .what b {
+        display: block;
+        font-weight: 600;
+      }
+      .link-row .what small,
+      .setting .what p {
+        display: block;
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .setting {
+        flex-wrap: wrap;
+        border-top: 0;
+      }
+      .setting:not(.hidden) ~ .setting {
+        border-top: 1px solid var(--line);
+      }
+      .setting .note,
+      .setting .options {
+        flex-basis: 100%;
+        margin: 0;
+      }
+      .options {
+        font-size: 13px;
+        color: var(--muted);
+        gap: 6px 16px;
+      }
+      .options label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .options select {
+        padding: 4px 8px;
+      }
+      #links,
+      #profileList {
+        margin-top: 6px;
+      }
+      #links:empty,
+      #profileList:empty {
+        display: none;
+      }
+      #connectProfile {
+        margin-top: 10px;
       }
       .field-label {
         display: block;
@@ -186,37 +302,27 @@
         font-size: 13px;
         margin: 14px 0 7px;
       }
-      .row input,
-      .row select {
-        flex: 1;
-        min-width: 160px;
-      }
       #login {
-        max-width: 500px;
-        margin: 60px auto;
-      }
-      #login h2 {
-        font-size: 26px;
+        max-width: 460px;
+        margin: 40px auto;
       }
       #login form {
-        margin-top: 22px;
+        margin-top: 14px;
       }
       #code {
         letter-spacing: 0.2em;
         font-size: 22px;
         width: 100%;
-      }
-      .section-head button {
-        flex-shrink: 0;
-        white-space: nowrap;
+        padding: 10px 12px;
       }
       details {
-        margin-top: 18px;
+        margin-top: 14px;
       }
       summary {
         cursor: pointer;
         color: var(--muted);
         font-weight: 550;
+        font-size: 13px;
       }
       details p {
         font-size: 13px;
@@ -225,13 +331,13 @@
         background: var(--soft) !important;
       }
       .permission-list {
-        margin: 12px 0;
+        margin: 8px 0 12px;
         padding-left: 20px;
         color: var(--muted);
       }
       .job-list {
         list-style: none;
-        margin: 12px 0 0;
+        margin: 8px 0 0;
         padding: 0;
       }
       .job-list li {
@@ -254,109 +360,44 @@
         overflow-wrap: anywhere;
         white-space: pre-wrap;
       }
-      .link-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 14px;
-        border-bottom: 1px solid var(--line);
-        padding: 12px 0;
+      /* The steps to connect a profile by hand. */
+      .steps {
+        margin-top: 12px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: var(--soft);
       }
-      .link-row:last-child {
-        border: 0;
+      .steps ol {
+        margin: 8px 0;
+        padding-left: 20px;
       }
-      .link-row span {
-        overflow-wrap: anywhere;
+      .steps li {
+        margin: 4px 0;
+      }
+      .steps li button {
+        padding: 3px 10px;
+        font-size: 13px;
+        margin-left: 6px;
       }
       footer {
         display: flex;
         justify-content: space-between;
-        gap: 16px;
-        margin-top: 28px;
+        flex-wrap: wrap;
+        gap: 6px 16px;
+        margin-top: 4px;
+        padding: 0 4px;
         font-size: 12px;
         color: var(--muted);
       }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --page: #14221d;
-          --card: #1c2e26;
-          --ink: #edf3eb;
-          --muted: #aabbb0;
-          --line: #395044;
-          --accent: #abd6b6;
-          --soft: #253c30;
-          --danger: #f0a8a1;
-          --danger-soft: #3c2927;
-        }
-        button.primary,
-        .brand-mark {
-          color: #14281d;
-        }
-      }
-      @media (max-width: 620px) {
-        body {
-          padding: 20px 16px 40px;
-        }
-        header {
-          gap: 12px;
-        }
-        h1 {
-          font-size: 26px;
-        }
-        .card,
-        section.card {
-          padding: 18px;
-        }
-        .control-bar {
-          align-items: flex-start;
-        }
-        .control-caption {
-          max-width: 210px;
-        }
-        #login {
-          margin: 30px auto;
-        }
-        .section-head {
-          gap: 8px;
-        }
-        .section-head h2 {
-          font-size: 18px;
-        }
-        .row input,
-        .row select {
-          min-width: 120px;
-        }
-        footer {
-          flex-wrap: wrap;
-        }
-      }
-      .activity-list {
-        list-style: none;
-        margin: 8px 0 0;
-        padding: 0;
-      }
-      .activity-list li {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 6px 0;
-      }
-      .activity-list li span {
-        flex: 1;
-      }
-      .tag {
-        font-size: 12px;
-        padding: 2px 10px;
-        border-radius: 999px;
-        border: 1px solid currentColor;
-        opacity: 0.7;
+      footer a {
+        color: inherit;
       }
       dialog {
         border: 0;
-        border-radius: 16px;
-        padding: 24px;
+        border-radius: 14px;
+        padding: 22px;
         max-width: 560px;
-        width: calc(100% - 48px);
+        width: calc(100% - 40px);
         color: inherit;
         background: Canvas;
       }
@@ -372,19 +413,14 @@
         padding: 12px;
         border-radius: 8px;
         resize: vertical;
-      }
-      .brand-mark {
-        width: 42px;
-        height: 42px;
-        flex: none;
-        color: var(--accent);
+        margin: 8px 0;
       }
       /* What concerns the whole page, such as a lost connection, stays in view while it is shown. */
       #status {
         position: sticky;
         top: 8px;
         z-index: 2;
-        margin: 0 0 16px;
+        margin: 0 0 14px;
         padding: 10px 14px;
         border: 1px solid var(--line);
         border-radius: 10px;
@@ -398,13 +434,14 @@
       }
       /* A message sits beside the control it is about. */
       .note {
-        margin: 10px 0 0;
+        margin: 8px 0 0;
+        font-size: 13px;
         color: var(--muted);
         overflow-wrap: anywhere;
       }
       fieldset.choice {
         border: 0;
-        margin: 14px 0 10px;
+        margin: 12px 0 8px;
         padding: 0;
         display: flex;
         flex-wrap: wrap;
@@ -416,14 +453,42 @@
         font-size: 13px;
         color: var(--muted);
       }
-      fieldset.choice label,
-      .choice-line {
+      fieldset.choice label {
         display: flex;
         align-items: center;
         gap: 6px;
       }
-      .choice-line {
-        margin: 14px 0 4px;
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --page: #14221d;
+          --card: #1c2e26;
+          --ink: #edf3eb;
+          --muted: #aabbb0;
+          --line: #395044;
+          --accent: #abd6b6;
+          --soft: #253c30;
+          --ok: #7fcf98;
+          --busy: #e6b35c;
+          --danger: #f0a8a1;
+          --danger-soft: #3c2927;
+        }
+        button.primary {
+          color: #14281d;
+        }
+      }
+      @media (max-width: 560px) {
+        body {
+          padding: 18px 14px 20px;
+        }
+        section.card {
+          padding: 16px;
+        }
+        .section-head {
+          flex-wrap: wrap;
+        }
+        #login {
+          margin: 24px auto;
+        }
       }
     </style>
   </head>
@@ -439,13 +504,6 @@
           <p id="device" class="device-line">Connect to your device</p>
         </div>
       </div>
-      <button
-        id="stop"
-        class="stop hidden"
-        title="Interrupt current automation"
-      >
-        Interrupt
-      </button>
     </header>
     <div id="status" role="status" aria-live="polite">Connecting…</div>
     <section id="login" class="card">
@@ -460,38 +518,38 @@
           autocomplete="one-time-code"
           maxlength="11"
           required
-        /><button class="primary" style="margin-top: 16px">Connect</button>
+        /><button class="primary" style="margin-top: 14px">Connect</button>
       </form>
     </section>
     <main id="main" class="hidden">
       <div id="controlBar" class="control-bar">
-        <div style="flex: 1">
+        <span class="dot" aria-hidden="true"></span>
+        <div>
           <div id="control">Connecting…</div>
-          <p id="controlCaption" class="control-caption">Your input takes priority.</p>
+          <p id="controlCaption" class="control-caption"></p>
           <ul id="activityList" class="activity-list"></ul>
           <p id="controlNote" class="note hidden" role="status"></p>
         </div>
+        <button
+          id="stop"
+          class="stop hidden"
+          title="Interrupt current automation"
+        >
+          Interrupt
+        </button>
       </div>
       <section id="permissions" class="card setup-banner hidden">
         <h2>Finish setting up your Mac</h2>
         <p id="permissionMessage">
-          Allow Amplifier Reach to see and control windows. We’ll open the right settings
-          for you.
+          Allow Amplifier Reach to see and control windows. We’ll open each step for you.
         </p>
         <ul id="permissionList" class="permission-list"></ul>
         <button id="grant" class="primary">Continue Mac setup</button>
         <p id="permissionNote" class="note hidden" role="status"></p>
-        <p class="quiet">
-          This updates automatically after you allow access. Assistants can
-          use a separate browser in the meantime.
-        </p>
       </section>
       <section id="jobs" class="card hidden">
-        <h2>Programs running in the background</h2>
-        <p class="quiet">
-          A connected assistant started these. They keep running when the assistant
-          disconnects; Interrupt stops them all.
-        </p>
+        <h2>Background programs</h2>
+        <p class="quiet">Started by an assistant. Interrupt stops them all.</p>
         <ul id="jobList" class="job-list"></ul>
         <p id="jobsNote" class="note hidden" role="status"></p>
       </section>
@@ -500,69 +558,65 @@
           <h2>Assistants</h2>
           <button id="connectAssistant" class="primary">Connect an assistant</button>
         </div>
-        <p class="quiet">
-          Each assistant has its own connection, on this computer or another one.
-          Disconnect one to remove its access.
-        </p>
         <div id="links"></div>
         <p id="assistantsNote" class="note hidden" role="status"></p>
       </section>
       <section id="edge" class="card">
         <div class="section-head">
-          <h2>Your signed-in Edge</h2>
-          <span class="tag">Optional</span>
+          <h2>Your Edge <span class="tag">Optional</span></h2>
         </div>
-        <p>
-          Let assistants work in your own Edge, with your sign-ins and open tabs.
-          Without this they use a separate browser of their own.
-        </p>
+        <p class="quiet">Let assistants use your own Edge, with your sign-ins and tabs.</p>
         <div id="profileList"></div>
         <button id="connectProfile">Connect an Edge profile</button>
         <p id="edgeNote" class="note hidden" role="status"></p>
-        <div id="profileSetup" class="hidden">
+        <div id="profileSetup" class="steps hidden">
           <p id="profileSetupWhy"></p>
-          <p>To finish by hand: in the Edge profile you want to connect, open Extensions, turn on Developer mode, then choose Load unpacked and select this folder.</p>
-          <code id="extensionFolder"></code>
-          <button id="copyExtensionFolder">Copy folder</button>
+          <ol>
+            <li>In Edge, switch to the profile you want and open <code>edge://extensions</code>.</li>
+            <li>Turn on <b>Developer mode</b>, then choose <b>Load unpacked</b>.</li>
+            <li>
+              <span id="folderStep">Select this folder:</span>
+              <code id="extensionFolder"></code>
+              <button id="copyExtensionFolder">Copy folder</button>
+            </li>
+          </ol>
           <p id="folderNote" class="note hidden" role="status"></p>
-          <p id="profileState" role="status">Waiting for the profile to connect…</p>
+          <p id="profileState" class="quiet" role="status">Waiting for the profile to connect…</p>
         </div>
       </section>
       <section id="about" class="card">
-        <h2>This computer</h2>
-        <p id="deviceDetails"></p>
-        <p id="version" class="quiet"></p>
-        <div id="updates" class="hidden">
-          <h3>Updates</h3>
-          <p id="updateLine">Looking for updates…</p>
+        <div class="section-head">
+          <h2>This computer</h2>
+        </div>
+        <div id="updates" class="setting hidden">
+          <div class="what">
+            <h3>Updates</h3>
+            <p id="updateLine">Looking for updates…</p>
+          </div>
           <div class="row">
             <button id="updateNow" class="primary hidden">Update now</button>
             <button id="updateCheck">Check now</button>
           </div>
           <p id="updateNote" class="note hidden" role="status"></p>
-          <label class="choice-line"><input type="checkbox" id="updateAutomatic" /> Update automatically</label>
-          <label class="field-label" for="updateEvery">Look for a new version</label>
-          <select id="updateEvery">
-            <option value="15">Every 15 minutes</option>
-            <option value="60">Every hour</option>
-            <option value="240">Every 4 hours</option>
-            <option value="1440">Once a day</option>
-          </select>
+          <div class="row options">
+            <label><input type="checkbox" id="updateAutomatic" /> Update automatically</label>
+            <label
+              >Check
+              <select id="updateEvery" aria-label="How often to look for a new version">
+                <option value="15">every 15 minutes</option>
+                <option value="60">every hour</option>
+                <option value="240">every 4 hours</option>
+                <option value="1440">once a day</option>
+              </select>
+            </label>
+          </div>
         </div>
-        <div id="macAccess" class="hidden">
-          <h3>Mac access</h3>
-          <p id="accessState" class="quiet"></p>
+        <div id="macAccess" class="setting hidden">
+          <div class="what">
+            <h3>Mac access</h3>
+            <p id="accessState"></p>
+          </div>
         </div>
-        <p class="quiet">
-          Your keyboard and mouse take priority. Interrupt cancels current
-          work; assistants can try again when you’re idle.
-        </p>
-        <a
-          href="https://github.com/bkrabach/amplifier-smart-tool-reach#readme"
-          target="_blank"
-          rel="noreferrer"
-          >Help &amp; documentation ↗</a
-        >
       </section>
     </main>
     <dialog id="assistantDialog" aria-labelledby="assistantDialogTitle">
@@ -579,7 +633,7 @@
           <option value="full-computer">Everything: browser, apps, files and programs</option>
         </select>
       </div>
-      <p>Give this message to your assistant. It will connect itself.</p>
+      <p>Give this message to your assistant. It connects itself.</p>
       <textarea id="assistantPrompt" rows="10" readonly aria-label="Message for your assistant"></textarea>
       <p id="assistantCopyState" class="quiet" role="status"></p>
       <p id="assistantExpiry" class="quiet hidden" role="status"></p>
@@ -597,17 +651,14 @@
         <p class="quiet">Certificate fingerprint</p>
         <code id="remoteFingerprint"></code>
       </details>
-      <p class="quiet">
-        Using Amplifier? Connect from Amplifier itself: Settings, then Computers.
-      </p>
+      <p class="quiet">Using Amplifier? Connect from Amplifier itself: Settings, then Computers.</p>
     </dialog>
     <footer>
-      <span>Local and remote browser &amp; desktop control</span
-      ><a
-        href="https://github.com/bkrabach/amplifier-smart-tool-reach"
-        target="_blank"
-        rel="noreferrer"
-        >Amplifier Reach project ↗</a
+      <span id="version"></span>
+      <span
+        ><a href="https://github.com/bkrabach/amplifier-smart-tool-reach#readme" target="_blank" rel="noreferrer">Help ↗</a>
+        ·
+        <a href="https://github.com/bkrabach/amplifier-smart-tool-reach" target="_blank" rel="noreferrer">Project ↗</a></span
       >
     </footer>
     <script>
@@ -742,9 +793,7 @@
         $("permissionMessage").textContent = missing.length
           ? "Allow Amplifier Reach to see and control windows. We’ll open each step for you."
           : "Mac access is ready.";
-        $("accessState").textContent = missing.length
-          ? "Finish the setup steps above."
-          : "Ready to see and control windows.";
+        $("accessState").textContent = missing.length ? "Needs the setup steps above" : "Ready";
         if (missing.length) {
           if (!permissionTimer)
             permissionTimer = setInterval(() => run(permissions, "permissionNote"), 3000);
@@ -761,7 +810,7 @@
       function showInterrupt() {
         show("stop", !!token && somethingRuns);
       }
-      const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
       function elapsed(since) {
         const seconds = Math.max(0, Math.round(Date.now() / 1000 - since));
         return seconds < 90 ? seconds + " seconds" : Math.round(seconds / 60) + " minutes";
@@ -814,7 +863,7 @@
           }
         for (const job of jobs) {
           const started = job.started
-            ? "since " + new Date(job.started * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            ? "since " + clock(job.started)
             : "starting";
           if (jobRows.has(job.job)) {
             jobRows.get(job.job).since.textContent = started;
@@ -889,9 +938,10 @@
         const running = Array.isArray(device.activity) ? device.activity : [];
         const activity = (running.find(x => x.state === "cancelling") || running.find(x => x.state === "working") || running[0])?.state || "idle";
         $("control").textContent = ({working: "An assistant is working", waiting: "Waiting while you use this computer", cancelling: "Interrupting current work…", idle: "Ready"})[activity] || "Ready";
+        $("controlBar").dataset.state = activity;
         $("controlCaption").textContent = running.length || jobs.length
-          ? "Your input takes priority."
-          : "No assistant is working right now. Your input takes priority.";
+          ? "Your keyboard and mouse take priority."
+          : "No assistant is working.";
         try {
           await learnPlaces(running);
         } catch (_) { /* The place is then named in general words. */ }
@@ -900,7 +950,19 @@
           await profiles();
         } catch (_) { /* The connection may still be starting. */ }
       }
-      let profileKey = "";
+      function rowOf(name, detail) {
+        const row = document.createElement("div"), what = document.createElement("span"),
+          strong = document.createElement("b"), small = document.createElement("small");
+        row.className = "link-row";
+        what.className = "what";
+        strong.textContent = name;
+        small.textContent = detail;
+        what.append(strong, small);
+        row.append(what);
+        return { row, small };
+      }
+      let profileKey = "",
+        connectedBefore = null;
       async function profiles() {
         const answer = await call("browser.profiles");
         const list = Array.isArray(answer) ? answer : answer.profiles || [];
@@ -909,22 +971,25 @@
         const connected = list.filter((x) => x.connected), names = new Set(connected.map(named));
         // One that Edge lists is left out when its own companion is connected, or when a connected one has its name.
         const found = list.filter((x) => !x.connected && !x.companion?.connected && !names.has(named(x)));
-        const key = JSON.stringify([connected.map(named), found.map(named)]);
-        if (!$("profileSetup").classList.contains("hidden") && connected.length)
-          $("profileState").textContent = connected.length + " Edge profile(s) connected.";
+        // The account is said under a name that is not the account itself.
+        const detail = (x) => (x.connected ? "Connected" + (x.account && x.account !== named(x) ? " · " + x.account : "") : "Not connected");
+        const key = JSON.stringify([connected.map((x) => [named(x), detail(x)]), found.map(named)]);
+        // The steps by hand have done their work once another profile connects: they go away, and the card says so.
+        if (!$("profileSetup").classList.contains("hidden") && connectedBefore !== null && connected.length > connectedBefore) {
+          show("profileSetup", false);
+          note("edgeNote", "Connected.");
+        }
+        connectedBefore = connected.length;
         if (key === profileKey) return;
         profileKey = key;
         const rows = [...connected, ...found].map((item) => {
-          const row = document.createElement("div"), label = document.createElement("span");
-          row.className = "link-row";
-          label.textContent = named(item) + (item.connected ? " · connected" : "");
-          row.append(label);
+          const { row, small } = rowOf(named(item), detail(item));
           if (!item.connected) {
             const button = document.createElement("button");
             button.textContent = "Set up";
             button.setAttribute("aria-label", "Set up " + named(item));
             button.disabled = accessMode !== "full-computer";
-            button.onclick = () => run(() => withButton(button, () => setUpProfile(item, label)), "edgeNote");
+            button.onclick = () => run(() => withButton(button, () => setUpProfile(item, small)), "edgeNote");
             row.append(button);
           }
           return row;
@@ -932,11 +997,15 @@
         $("profileList").replaceChildren(...rows);
         // The general button stays for a computer whose profiles could not be listed.
         show("connectProfile", found.length === 0);
+        $("connectProfile").textContent = connected.length ? "Connect another Edge profile" : "Connect an Edge profile";
       }
       function byHand(why, folder) {
         $("profileSetupWhy").textContent = why;
         $("extensionFolder").textContent = folder;
-        $("profileState").textContent = "Waiting for the profile to connect…";
+        // The folder picker differs by system; on a Mac the way to type a folder is not shown anywhere.
+        $("folderStep").textContent =
+          { Darwin: "In the window that opens, press ⌘⇧G, paste this folder and press Return:",
+            Windows: "Paste this folder into the Folder box and choose Select Folder:" }[platform] || "Select this folder:";
         note("folderNote", "");
         show("profileSetup", true);
         $("profileSetup").scrollIntoView({ block: "nearest" });
@@ -946,7 +1015,8 @@
         const name = item.name || item.label || "Edge profile";
         show("profileSetup", false);
         note("edgeNote", "");
-        label.textContent = name + " · setting up. Please leave the mouse and keyboard alone for a few seconds.";
+        const before = label.textContent;
+        label.textContent = "Setting up. Please leave the mouse and keyboard alone for a few seconds.";
         let result;
         try {
           const receipt = await call("browser.extension.load", { profile_directory: item.profile_directory });
@@ -956,14 +1026,14 @@
           note("edgeNote", "Edge setup was interrupted. Nothing more was sent to Edge.");
           return;
         } finally {
-          label.textContent = name;
+          label.textContent = before;
         }
         await control(); // the activity line and the profile list, now rather than at the next poll
         if (result.status === "connected") {
           note("edgeNote", name + " is connected.");
           return;
         }
-        note("edgeNote", "Edge setup did not finish. The steps to finish by hand are shown.");
+        note("edgeNote", "Edge setup did not finish. Here are the steps by hand.");
         byHand(result.message + (result.window_open ? " Edge's Extensions page is open for you." : ""), result.extension_directory);
       }
       // Updates: what the helper found, what the person chose, and installing now.
@@ -976,13 +1046,13 @@
         else if (status.available)
           line = "Version " + status.latest + " is available."
             + (!status.can_install ? " " + status.why_not
-              : status.automatic ? " It installs by itself once no assistant is working." : "");
-        else if (status.problem) line = "Could not look for a new version" + (status.checked ? " at " + clock(status.checked) : "") + ". " + status.problem;
-        else if (status.checked) line = "Up to date. Last checked at " + clock(status.checked) + ".";
+              : status.automatic ? " It installs by itself when no assistant is working." : "");
+        else if (status.problem) line = "Couldn’t check" + (status.checked ? " at " + clock(status.checked) : "") + ". " + status.problem;
+        else if (status.checked) line = "Up to date · checked " + clock(status.checked);
         else line = "Not checked yet.";
         if (status.install_problem && !busy) line += " It could not be installed: " + status.install_problem;
         if (status.last_result?.status === "rolled_back" && status.last_result.to === status.latest)
-          line += " The last attempt to install it did not start and was taken back out.";
+          line += " The last attempt did not start and was taken back out.";
         if (status.source) line += " Releases are read from " + status.source + ".";
         $("updateLine").textContent = line;
         show("updateNow", status.available && status.can_install && !busy);
@@ -992,7 +1062,7 @@
         if (![...every.options].some((o) => o.value === minutes)) {
           const own = document.createElement("option");
           own.value = minutes;
-          own.textContent = "Every " + minutes + " minutes";
+          own.textContent = "every " + minutes + " minutes";
           every.append(own);
         }
         every.value = minutes;
@@ -1010,15 +1080,12 @@
         const items = (await call("links.list")).filter((item) => item.name !== "This device");
         $("links").replaceChildren();
         if (!items.length) {
-          $("links").textContent = "No assistant is connected yet.";
+          $("links").textContent = "None connected yet.";
           return;
         }
         for (const item of items) {
-          const row = document.createElement("div");
-          row.className = "link-row";
-          const label = document.createElement("span");
-          label.textContent = item.name + " · " + (item.access_mode === "browser-only" ? "Browser only" : "Full computer use")
-            + " · " + (item.last_used ? "used " + clock(item.last_used) : "not used yet");
+          const { row } = rowOf(item.name, (item.access_mode === "browser-only" ? "Browser only" : "Full access")
+            + " · " + (item.last_used ? "used " + clock(item.last_used) : "not used yet"));
           const button = document.createElement("button");
           button.textContent = "Disconnect";
           button.setAttribute("aria-label", "Disconnect " + item.name);
@@ -1032,7 +1099,7 @@
                 }),
               "assistantsNote",
             );
-          row.append(label, button);
+          row.append(button);
           $("links").append(row);
         }
       }
@@ -1056,7 +1123,6 @@
           { Darwin: "macOS", Windows: "Windows", Linux: "Linux" }[platform] ||
           platform;
         $("device").textContent = info.hostname + " · " + os + " · version " + info.version;
-        $("deviceDetails").textContent = info.hostname + " · " + os;
         const revision = info.build?.source_revision;
         $("version").textContent = "Amplifier Reach " + info.version + (revision ? " (" + revision.slice(0, 7) + ")" : "");
         loadedVersion = info.version;
@@ -1186,7 +1252,7 @@
       $("connectProfile").onclick = () => run(() => withButton($("connectProfile"), async () => {
         note("edgeNote", "");
         const receipt = await call("browser.extension.setup");
-        byHand("Amplifier Reach prepared the extension.", (receipt.result || receipt).extension_directory);
+        byHand("Three steps in Edge:", (receipt.result || receipt).extension_directory);
       }), "edgeNote");
       $("copyExtensionFolder").onclick = () => run(async () => {
         const folder = $("extensionFolder").textContent;

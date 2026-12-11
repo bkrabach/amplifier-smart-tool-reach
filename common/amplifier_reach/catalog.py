@@ -53,6 +53,8 @@ METHODS = {
         "Put the companion into one of the person's Edge profiles for them, so that nobody has to click through Edge's "
         "Extensions page: stages it as browser.extension.setup does, opens one new Edge window in that profile, turns on "
         "Developer mode when needed, loads the staged folder, waits for the profile to connect and closes its window. "
+        "When Edge is not yet running in that profile, starting it there makes Edge bring back the profile's previous "
+        "windows, as it does whenever the profile starts; they stay open. "
         "It uses this device's screen with ordinary desktop operations and no model, yields to the person and stops on "
         "Interrupt. Windows only for now. The result has status connected, or not_finished with reason, message and next "
         "(the steps to finish by hand) plus extension_directory; on other systems reason is unsupported",
