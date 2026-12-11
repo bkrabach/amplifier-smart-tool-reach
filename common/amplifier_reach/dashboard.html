@@ -600,6 +600,7 @@
             <p id="profileSetupWhy"></p>
             <p>To finish by hand: in the Edge profile you want to connect, open Extensions, turn on Developer mode, then choose Load unpacked and select this folder.</p>
             <code id="extensionFolder"></code>
+            <button id="copyExtensionFolder">Copy folder</button>
             <p id="profileState" role="status">Waiting for the profile to connect…</p>
           </div>
         </section>
@@ -935,7 +936,8 @@
           const row = document.createElement("li"), text = document.createElement("span");
           const who = item.link?.name || "An assistant";
           const doing = { waiting: "is waiting while you use this computer", cancelling: "is being interrupted" }[item.state]
-            || (item.method === "process.run" ? "is running a program" : "is working in " + place(item.target));
+            || { "process.run": "is running a program", "browser.extension.load": "is setting up Edge" }[item.method]
+            || "is working in " + place(item.target);
           text.textContent = who + " " + doing + (item.started ? " · " + elapsed(item.started) : "");
           row.append(text);
           const known = targets.find((x) => x.id === item.target?.id);
@@ -1093,15 +1095,19 @@
         try {
           const receipt = await call("browser.extension.load", { profile_directory: item.profile_directory });
           result = receipt.result || receipt;
+        } catch (e) {
+          if (e.code !== "human_requested") throw e;
+          status("Edge setup was interrupted. Nothing more was sent to Edge.");
+          return;
         } finally {
           label.textContent = name;
         }
+        await control(); // the activity line and the profile list, now rather than at the next poll
         if (result.status === "connected") {
           status(name + " is connected.");
-          await profiles();
           return;
         }
-        byHand(result.message, result.extension_directory);
+        byHand(result.message + (result.window_open ? " Edge's Extensions page is open for you." : ""), result.extension_directory);
         status("Edge setup did not finish. The steps to finish by hand are shown.");
       }
       async function refresh() {
@@ -1368,6 +1374,16 @@
         byHand("Amplifier Reach prepared the extension.", (receipt.result || receipt).extension_directory);
         status("Extension prepared. Connect the selected Edge profile.");
       }));
+      $("copyExtensionFolder").onclick = () => run(async () => {
+        const folder = $("extensionFolder").textContent;
+        try {
+          await navigator.clipboard.writeText(folder);
+          status("Folder copied. Paste it into Edge's folder picker.");
+        } catch (_) {
+          getSelection().selectAllChildren($("extensionFolder"));
+          status("Press Ctrl+C, or ⌘C on a Mac, to copy the folder.");
+        }
+      });
       $("refresh").onclick = () => run(() => withButton($("refresh"), refresh));
       $("stop").onclick = () => {
         inputGeneration++;

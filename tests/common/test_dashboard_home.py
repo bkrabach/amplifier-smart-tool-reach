@@ -114,6 +114,10 @@ async def test_set_up_on_an_edge_profile_does_it_for_the_person_or_shows_the_ste
         await expect(page.locator("#profileSetupWhy")).to_have_text(edge_setup.MESSAGES["unsupported"])
         await expect(page.locator("#profileSetup")).to_contain_text("Load unpacked")
         await expect(page.locator("#extensionFolder")).to_have_text("/state/extension")
+        await page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        await page.locator("#copyExtensionFolder").click()
+        await expect(page.locator("#status")).to_contain_text("Folder copied")
+        assert await page.evaluate("navigator.clipboard.readText()") == "/state/extension"
         # Where it can, the person is told to keep their hands off, and the profile ends up connected under Edge's name.
         await button.click()
         await expect(row).to_contain_text("setting up. Please leave the mouse and keyboard alone")
