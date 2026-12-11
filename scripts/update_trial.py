@@ -59,6 +59,13 @@ def running_from(folder):
                               capture_output=True, text=True, env={**os.environ, "TRIAL_FOLDER": root}, check=False)
         return [int(word) for word in done.stdout.split() if word.isdigit()]
     found = []
+    if sys.platform == "darwin":
+        done = subprocess.run(["/bin/ps", "-axo", "pid=,comm="], capture_output=True, text=True, check=False)
+        for line in done.stdout.splitlines():
+            pid, _, program = line.strip().partition(" ")
+            if pid.isdigit() and program.strip().startswith(root + "/"):
+                found.append(int(pid))
+        return found
     for entry in Path("/proc").iterdir() if Path("/proc").is_dir() else []:
         if entry.name.isdigit():
             try:
@@ -147,7 +154,13 @@ def main():
         assert real.get("problem") is None and real.get("source") is None, real
         assert real.get("latest") and all(part.isdigit() for part in real["latest"].split(".")), real
         end(running_from(work))
-        helper.wait(timeout=30)
+        if helper.poll() is None:
+            helper.terminate()
+        try:
+            helper.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            helper.kill()
+            helper.wait(timeout=30)
         (state / "local-connection.json").unlink(missing_ok=True)  # written anew by the next start
         # Then the same helper as if it were an older version, with the stand-in for the release address.
         helper = start(environment)
