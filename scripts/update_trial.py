@@ -1,13 +1,14 @@
 """Let a built package update itself, without importing Amplifier Reach from the checkout.
 
-A real helper from a copy of the built folder is started as if it were an older version. A local
-web server stands in for the project's release address and offers the same build as its newest
-release. The helper is asked to install it. The trial passes when the new helper answers, the
-folders were exchanged, the state was kept, and the folder set aside is there as the way back.
+A real helper from a copy of the built folder first reads the project's real release address, as
+every installation does. It is then started again as if it were an older version. A local web
+server stands in for the release address and offers the same build as its newest release. The
+helper is asked to install it. The trial passes when the new helper answers, the folders were
+exchanged, the state was kept, and the folder set aside is there as the way back.
 
 usage: update_trial.py DIST_FOLDER [--evidence FILE]
-On macOS the built folder is not an application, which is what an update replaces there, so the
-trial only checks that the helper says it cannot replace itself.
+On macOS the built folder is not an application, which is what an update replaces there, so after
+reading the real release address the trial only checks that the helper says it cannot replace itself.
 """
 
 import argparse
@@ -131,10 +132,25 @@ def main():
             server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             environment["AMPLIFIER_REACH_RELEASES"] = f"http://127.0.0.1:{server.server_port}"
-        with open(work / "helper.log", "ab") as log:
-            helper = subprocess.Popen([str(installed / name), "--state-dir", str(state), "serve", "--port", "0"],
-                                      stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=environment,
-                                      cwd=str(work), start_new_session=os.name != "nt")
+        def start(with_environment):
+            with open(work / "helper.log", "ab") as log:
+                return subprocess.Popen([str(installed / name), "--state-dir", str(state), "serve", "--port", "0"],
+                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=with_environment,
+                                        cwd=str(work), start_new_session=os.name != "nt")
+
+        # First, as any installation runs: the packaged helper reads the project's real release address.
+        # This is where a packaged Python without usable certificates shows.
+        helper = start({k: v for k, v in os.environ.items() if not k.startswith("AMPLIFIER_REACH_")})
+        assert answers(120), "The packaged helper did not answer."
+        real = call("update.check")
+        report["release_address"] = {"latest": real.get("latest"), "problem": real.get("problem")}
+        assert real.get("problem") is None and real.get("source") is None, real
+        assert real.get("latest") and all(part.isdigit() for part in real["latest"].split(".")), real
+        end(running_from(work))
+        helper.wait(timeout=30)
+        (state / "local-connection.json").unlink(missing_ok=True)  # written anew by the next start
+        # Then the same helper as if it were an older version, with the stand-in for the release address.
+        helper = start(environment)
         first = answers(120)
         assert first, "The packaged helper did not answer."
         before = call("update.status")
