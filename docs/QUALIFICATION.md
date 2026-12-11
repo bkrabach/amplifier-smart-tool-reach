@@ -1,5 +1,181 @@
 # Qualification
 
+## Release 0.5.0
+
+[Amplifier Reach 0.5.0](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.5.0)
+was published from `216020cc1f1a5ce404832a1883c9af9db21583ba`.
+Its [qualification receipt](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.5.0/QUALIFICATION.json)
+and [checksums](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.5.0/SHA256SUMS.txt)
+record the final artifacts and what was run on them. It changes what a person
+and an assistant meet first. The companion's code is that of 0.4.4; its version
+and build stamp are new.
+
+What is new:
+
+- The dashboard opens on a first screen. It names the assistant at work, where
+  and for how long, shows Interrupt only while there is something to interrupt,
+  and lists every connection with its access, when it was last used and a
+  Disconnect button.
+- `amplifier-reach connect --name NAME` gives an assistant on the same computer
+  a link of its own, starts the helper when it is not running and prints a guide
+  written for that installation. **Connect an assistant** on the first screen
+  gives a person the message that asks an assistant to run it.
+- For a full-computer caller, `control.status` names the link behind each
+  running operation, background jobs carry `started_by`, and `links.list` says
+  when each link was last used.
+- On Windows, `browser.extension.load` and **Set up** beside a profile on the
+  first screen put the companion into one Edge profile for the person.
+  `browser.profiles` matches a profile set up this way to its companion.
+- `call --params -` reads the parameters from standard input.
+- The products are called Amplifier and Amplifier Reach throughout the text.
+  Commands, identifiers and folder names are unchanged.
+
+What was run before publication:
+
+- All six native CI builds passed at the first attempt on the
+  [final source](https://github.com/bkrabach/amplifier-smart-tool-reach/actions/runs/48712220734):
+  Linux, Windows and macOS on x64 and ARM64. Both Mac architectures were signed
+  and notarized. The apps extracted from the ZIPs and both DMGs passed signature,
+  Gatekeeper and notarization-ticket checks.
+- Browser tests drive the first screen that a helper serves, on all six CI
+  platforms. Interrupt and the activity line appear only while something runs.
+  **Connect an assistant** shows its message, copies it and selects it. Each
+  connection shows when it was last used. **Set up** beside an Edge profile
+  reports the profile connected or shows the steps by hand; in these tests the
+  operation's answer comes from the test.
+- In the release's CI run the packaged Windows program set up Edge for real, on
+  x64 and on ARM64: the build machine's own Edge, a profile that had never been
+  set up, Developer mode off, English, a screen 1024 pixels wide. The profile
+  connected, the window the helper had opened was closed, and the profile list
+  then matched that profile to its companion, in 13.1 and 33.9 seconds. In a
+  window that narrow Edge folds the Developer mode switch into a menu; the
+  helper shows the page smaller until the switch appears and puts it back to
+  normal size afterwards.
+- Tests run the same operation through the real engine against an imitation of
+  Edge's window: Developer mode on and off, control names in another language,
+  the narrow window, a person's input in between, Interrupt, a locked screen,
+  and the answers when a control is not found or the profile does not connect.
+- A check of what the release adds for an assistant on the same computer ran on
+  each machine named below, against the helper there (18 each). `connect` gives
+  the assistant a link of its own with a private link file. The command and the
+  MCP entry it prints reach the helper through that link. A second `connect`
+  reuses the link. Running work names the link that started it. `connect
+  --prompt` and the first screen give the same message. `call --params -` reads
+  standard input. A browser-only link is refused the hand-over message and Edge
+  setup. After Disconnect the printed command is refused.
+- The signed Apple silicon app replaced the published 0.4.4 on a Mac by the
+  steps in [Update Amplifier Reach](UPDATING.md). State, pairing, links, the
+  macOS grants and the sign-in entry carried over. Through the existing paired
+  caller, run one after another, it passed information, file and process checks
+  (21), background jobs, the boot identity, `wait` and `diagnose` (21), MCP over
+  stdio, HTTP and the helper's own endpoint (20), a separate browser (32) and
+  CDP attach, scoped links, handoff, activity yield and interruption (18). The
+  listener check described under 0.4.2 passed (10), the cleanup check described
+  under 0.4.1 passed with the installed app's own runner (9), and the connect
+  check passed on the Mac (18). The companion, staged by `setup extension` and
+  reloaded, reported the release's build in its handshake.
+- The staged Windows x64 package replaced the published 0.4.4 on a Windows 11
+  x64 machine. It was swapped into the folder the helper already ran from, so
+  the program path, its firewall rules and its sign-in entry stayed the same,
+  and identity and links carried over. Through the existing paired caller, run
+  one after another, the same five suites passed (21, 21, 20, 32, 18), the
+  listener check passed (10), and the connect check passed on the machine (18).
+  No browser profile was connected to that helper, so the companion was staged
+  and not reloaded.
+- The Linux ARM64 package and the wheel each ran with the helper started in a C
+  locale: information, file and process checks (20), background jobs, the boot
+  identity, `wait` and `diagnose` (21), the connect check (18), a separate
+  browser (32), a private desktop including typing outside the keymap (30) and
+  MCP over stdio. The package also passed the cleanup check (9), the listener
+  check (10), and recovered a running job after its helper was killed, without
+  running it twice (8). The wheel ran with the locked dependencies, and the
+  wheel rebuilt from the source package is identical. This does not establish
+  wheel execution on every OS or unconstrained dependency resolution.
+- The Linux ARM64 package was installed in a new disposable virtual machine
+  (Ubuntu 24.04, Xfce, automatic sign-in), and start at sign-in was enabled
+  there. After a real restart, `wait --since` with the old boot identity
+  reported the machine ready with the boot changed. The desktop session had
+  started the helper with the same device identity and link, and a job that was
+  running at the restart reported `interrupted`. The listener check passed from
+  an outside caller against that helper (10). Automatic sign-in stands in for a
+  person signing in.
+- The Windows ZIPs hold exactly the files of the final CI packages, and the
+  companion files inside them are byte for byte those of the companion ZIP.
+- A 0.5.0 caller was answered by a 0.4.4 helper, which refuses the new methods
+  as `unknown_method`, and a 0.4.4 caller was answered by a 0.5.0 helper.
+
+Not covered by this release's evidence:
+
+- Edge setup did not run on a person's own Windows machine. With a display
+  language other than English the helper takes the first button that switching
+  Developer mode adds as Load unpacked; that route ran against the imitation
+  only. The wide layout of Edge's Extensions page was gone through by hand
+  before the operation was written, not by the operation. A profile whose
+  companion was loaded earlier from another folder was not tried. The helper
+  reads twelve levels of a window's controls; a layout that puts Edge's
+  developer buttons deeper ends as `not_finished` with the steps by hand.
+- Edge setup exists on Windows only. On macOS the helper also cannot read Edge's
+  profile list, so the first screen offers one general button there.
+- The first screen was not looked at on a device's display.
+- Native control and the existing Edge profile suite were not run on a device.
+  How the native backends observe and act is unchanged since 0.3.1; the Windows
+  one gained the recognition of Edge's setup controls.
+- One Windows machine ran the package before publication, and none on ARM64
+  outside CI. What a second Windows machine showed after publication is
+  recorded below.
+- The Intel Mac app was signed, notarized and inspected but not run on Intel
+  hardware.
+- Linux x86_64 was exercised by CI only. What one Linux x86_64 machine showed
+  after publication is recorded below.
+- No real sign-in was observed for this release on Windows or macOS. The
+  sign-in entries and their code are unchanged since 0.4.4.
+- Nothing tells a person that a newer release exists. Updating is done by hand,
+  following [Update Amplifier Reach](UPDATING.md).
+- The Amplifier host checks and the image-only model task recorded for 0.3.0 were
+  not repeated, and no reuse is claimed for them.
+
+After publication, all 13 assets were downloaded anonymously and matched the
+staged hashes and checksum manifest, so the Linux ARM64, Apple silicon and
+Windows x64 downloads are byte-identical to the packages exercised above. The
+downloaded Linux ARM64 package was the caller for the checks that follow.
+
+After publication, the published Linux x86_64 package was installed on a Linux
+x86_64 machine outside CI for the first time: a workstation running Ubuntu 26.04
+desktop, reached over SSH, with no one signed in at its screen. By the steps in
+[Agent setup](AGENT_SETUP.md) it downloaded the package from the release,
+checked it against the checksum manifest and unpacked it in the user's home
+folder. `installation autostart --enable --remote` found no desktop session and
+wrote a systemd user unit, and the helper was started through that unit. A link
+made with `installation link` let an outside caller reach the helper's TLS
+listener. Through that caller, run one after another:
+
+- Information, file and process checks (20), background jobs, the boot identity,
+  `wait` and `diagnose` (21), a separate browser (32), MCP over stdio, HTTP and
+  the helper's own endpoint (20), and CDP attach, scoped links, handoff,
+  activity yield and interruption (18) passed. The separate browser was the
+  installed Microsoft Edge, run without a window.
+- The listener check passed (10).
+- On the machine itself the connect check (18) and the cleanup check (9) passed.
+
+That machine's only desktop session type is Wayland. The helper there reports
+native input and capture as unavailable and names a private desktop or the
+browser route instead. The optional packages for a private desktop were not
+installed, so no native control ran on it. A restart, a desktop sign-in and the
+Edge companion were not exercised on that machine.
+
+After publication, the published Windows x64 package also replaced 0.4.4 on a
+second Windows 11 x64 machine. That machine downloaded the package from the
+release and checked it against the checksum manifest. The package was swapped
+into the folder the helper already ran from, so the program path, its firewall
+rules and its sign-in entry stayed the same. Identity and links carried over,
+and the installed build reports the sign-in entry as current. Through the
+existing paired caller, run one after another, the five suites passed (21, 21,
+20, 32, 18), the listener check passed (10), and the connect check passed on
+the machine (18). After `setup extension`, the companion in the Edge profile
+connected to that helper was reloaded through Amplifier Reach and reported the
+release's build stamp in its handshake. Native control, the existing Edge
+profile suite, Edge setup and the cleanup check were not run on that machine.
+
 ## Release 0.4.4
 
 [Amplifier Reach 0.4.4](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.4.4)
