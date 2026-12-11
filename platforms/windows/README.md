@@ -18,6 +18,11 @@ the binding/foreground before each event. Occluded pointer positions and disable
 windows with a modal dialog fail explicitly; input never falls through to whichever
 window happens to have focus.
 
+`edge_setup.py` holds how Edge's Extensions page and the folder picker are
+recognised, for the shared flow that puts the companion into an Edge profile
+(`browser.extension.load`). It reads observation nodes only, so it also loads on
+other systems for tests.
+
 Windows UI Automation provides bounded observations and semantic actions. A small
 `.NET` helper uses the system accessibility assemblies directly. It is independent
 of PowerShell execution policy. To prebuild it on Windows before packaging:

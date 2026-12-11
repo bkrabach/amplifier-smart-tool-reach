@@ -18,7 +18,13 @@ silently request full desktop authority.
 
 Ship the fixed-identity extension directly with repository releases, not browser
 stores. Install/register its native connection and assist supported per-profile
-sideloading. An authorized native agent may operate visible setup controls. Do not
+sideloading. On Windows the helper does that sideloading itself on request
+(`browser.extension.load`, **Set up** on the first screen): through Edge's own
+Extensions page, with its ordinary desktop operations and no model, yielding to
+the person and ending on Interrupt. It reports a profile as connected only after
+that profile's handshake; otherwise it says what remains to be done by hand and
+leaves its window for the person. Elsewhere an authorized native agent may
+operate the visible setup controls. Do not
 modify protected browser preferences or claim universal silent off-store install.
 Keep one stable managed folder; validate candidate bytes, flush retained evidence,
 reload the extension without refreshing tabs, then verify profile/build identity.
