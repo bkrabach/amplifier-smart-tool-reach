@@ -1,6 +1,6 @@
 """Amplifier Reach: ordinary tools for local and remote browsers and desktops."""
 
-__version__ = "0.4.4"
+__version__ = "0.5.0"
 
 
 def __getattr__(name):
