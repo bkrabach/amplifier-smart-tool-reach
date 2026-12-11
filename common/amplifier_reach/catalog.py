@@ -36,8 +36,12 @@ METHODS = {
     ),
     "browser.profiles": (
         "List connected Edge profiles and, separately, the profiles Edge itself lists (status discovered), without waking tabs. "
-        "A discovered profile that browser.extension.load set up carries companion, with its identity and whether it is connected; "
-        "that connected row carries edge_profile",
+        "Every row has name, what a person calls the profile. A listed profile goes by Edge's name for it. A connected one goes by "
+        "the label the person gave it in the extension's options, else by Edge's name, else by the account its own browser reports; "
+        "connected profiles that nothing tells apart are numbered. Where the helper can read Edge's profile folders it finds which "
+        "profile holds each connected companion, however it was loaded: that connected row carries edge_profile and the discovered "
+        "row carries companion, with its identity and whether it is connected. Only a connected row can carry account; the accounts "
+        "of profiles that are merely listed are not read",
         {},
     ),
     "browser.extension.setup": ("Stage the companion extension and register its native host for the current user", {}),

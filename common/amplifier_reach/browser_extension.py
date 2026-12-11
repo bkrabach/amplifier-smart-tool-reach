@@ -42,6 +42,7 @@ class ExtensionBroker:
         self.path.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._profiles = {}
+        self._looked = {}  # when each companion identity was last looked for among Edge's profiles
         self._pending = {}
         self._cancels = {}
         self._retired = set()
@@ -96,7 +97,8 @@ class ExtensionBroker:
     def associate(self, profile_id, discovered):
         """Remember which of Edge's profiles a companion identity lives in.
 
-        Only this helper's own setup knows that: the companion cannot tell which profile it is in.
+        The companion cannot tell which profile it is in. The helper's own setup knows, and
+        otherwise the helper finds the identity in the profile's extension storage.
         """
         place = {key: discovered[key] for key in ("user_data_dir", "profile_directory", "label")}
         known = {
@@ -107,9 +109,41 @@ class ExtensionBroker:
         }
         write_durable(self.path / "edge-profiles.json", json.dumps(known | {profile_id: place}))
 
+    @staticmethod
+    def _name(row):
+        """What a person calls this profile.
+
+        A profile Edge lists goes by Edge's name for it. A connected one goes by the label the
+        person gave it in the extension's options, else by Edge's name where the helper knows
+        which profile holds it, else by the account its own browser reports.
+        """
+        if "profile_id" not in row:
+            return row.get("label") or "Edge profile"
+        if row.get("label") not in (None, "", "Edge profile"):
+            return row["label"]
+        return (row.get("edge_profile") or {}).get("label") or row.get("account") or "Edge profile"
+
+    def _find_places(self, discovered):
+        """Match connected companions that have no known profile yet to the profile that holds them."""
+        from .browser_host import profile_holding
+
+        known = self._edge_profiles()
+        with self._lock:
+            waiting = [p["profile_id"] for p in self._profiles.values()
+                       if p["profile_id"] not in known and time.monotonic() - p["seen"] < 15
+                       and time.monotonic() - self._looked.get(p["profile_id"], -60) >= 30]
+        for identity in waiting:
+            self._looked[identity] = time.monotonic()
+            match = profile_holding(identity, discovered)
+            if match:
+                self.associate(identity, match)
+
     def profiles(self):
         from .browser_host import discover_profiles
 
+        discovered = discover_profiles()
+        if discovered:
+            self._find_places(discovered)
         known = self._edge_profiles()
         with self._lock:
             connected = [
@@ -130,13 +164,20 @@ class ExtensionBroker:
             ]
         live = {row["profile_id"]: row["connected"] for row in connected}
         places = {(e.get("user_data_dir"), e.get("profile_directory")): identity for identity, e in known.items()}
-        discovered = discover_profiles()
         for row in discovered:
             identity = places.get((row["user_data_dir"], row["profile_directory"]))
             if identity in live:
                 row["companion"] = {"profile_id": identity, "connected": live[identity]}
-                row["association"] = "Set up by Amplifier Reach; its companion identity is in companion."
-        return connected + discovered
+                row["association"] = "Its companion identity is in companion."
+        rows = connected + discovered
+        for row in rows:
+            row["name"] = self._name(row)
+        # Connected profiles that nothing tells apart are numbered, in a stable order.
+        unnamed = sorted((row for row in connected if row["name"] == "Edge profile"), key=lambda row: row["profile_id"])
+        if len(unnamed) > 1:
+            for number, row in enumerate(unnamed, 1):
+                row["name"] = f"Edge profile {number}"
+        return rows
 
     def targets(self):
         with self._lock:
@@ -187,7 +228,8 @@ class ExtensionBroker:
                 if previous and previous["connection_id"] == connection_id
                 else {"profile_id": profile_id, "connection_id": connection_id, "tabs": []}
             )
-            profile.update(seen=time.monotonic(), label=str(payload.get("label") or "Edge profile")[:120])
+            profile.update(seen=time.monotonic(), label=str(payload.get("label") or "Edge profile")[:120],
+                           account=str(payload.get("account") or "")[:200])
             self._profiles[profile_id] = profile
             messages = payload.get("messages", [])
             if not isinstance(messages, list):

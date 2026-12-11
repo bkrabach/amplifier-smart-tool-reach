@@ -267,6 +267,20 @@ async def test_real_extension_native_host_broker_roundtrip_and_reconnect(
                     await asyncio.sleep(0.1)
                 assert targets, "The actual extension native host did not connect to the helper"
                 target = targets[0]
+                # The identity the real companion made for itself stands in this real profile's
+                # extension storage, which is how the helper learns which profile a companion is in.
+                from amplifier_reach.browser_host import profile_holding
+
+                place = {"user_data_dir": str(profile), "profile_directory": "Default"}
+                for _ in range(50):
+                    if profile_holding(target["profile_id"], [place]):
+                        break
+                    await asyncio.sleep(0.1)
+                assert profile_holding(target["profile_id"], [place]) == place
+                assert profile_holding(target["profile_id"], [{**place, "profile_directory": "Profile 9"}]) is None
+                # The browser was asked for the profile's account; this profile is signed in to none.
+                connected = next(row for row in broker.profiles() if row.get("profile_id") == target["profile_id"])
+                assert connected["account"] == "" and connected["name"] == "Edge profile"
                 observed = await asyncio.to_thread(
                     engine.call,
                     "browser.observe",

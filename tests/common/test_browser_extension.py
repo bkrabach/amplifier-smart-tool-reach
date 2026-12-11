@@ -126,6 +126,69 @@ def test_the_extension_carries_the_project_mark_as_its_icon_and_setup_stages_it(
     assert (staged / ICON_FILES[0]).is_file() and asset_stamp(staged) == stamp == again["build_stamp"]
 
 
+def test_a_connected_companion_is_named_after_the_edge_profile_that_holds_it(tmp_path, monkeypatch):
+    from amplifier_reach import browser_host
+    from amplifier_reach.browser_host import discover_profiles, profile_holding
+
+    edge = tmp_path / "edge"
+    (edge / "Default").mkdir(parents=True)
+    (edge / "Profile 1").mkdir()
+    (edge / "Local State").write_text(json.dumps({"profile": {"info_cache": {
+        "Default": {"name": "Work", "user_name": "ada@contoso.example"},
+        "Profile 1": {"name": "Personal"},
+    }}}))
+    # The companion keeps its identity with chrome.storage.local; the browser writes that into the profile.
+    here, elsewhere = "0f8fad5b-d9cb-469f-a165-70867728950e", "11111111-2222-4333-8444-555555555555"
+    store = edge / "Profile 1" / "Local Extension Settings" / extension_id()
+    store.mkdir(parents=True)
+    (store / "000003.log").write_bytes(b"\x00\x0aprofile_id\x26\"" + here.encode() + b"\"\x00")
+    (store / "LOCK").write_bytes(b"")
+    found = discover_profiles(edge)
+    assert [p["label"] for p in found] == ["Work", "Personal"]
+    assert profile_holding(here, found)["profile_directory"] == "Profile 1"
+    assert profile_holding(elsewhere, found) is None and profile_holding("short", found) is None
+
+    monkeypatch.setattr(browser_host, "discover_profiles", lambda user_data_dir=None: discover_profiles(edge))
+    broker = ExtensionBroker(tmp_path / "state")
+    broker.exchange({"profile_id": here, "connection_id": "c1", "label": "Edge profile"})
+    broker.exchange({"profile_id": elsewhere, "connection_id": "c2", "label": "Edge profile",
+                     "account": "kim@example.org"})
+    rows = {row.get("profile_id") or row["profile_directory"]: row for row in broker.profiles()}
+    # Loaded by hand, and still known by Edge's own name for the profile that holds it.
+    assert rows[here]["name"] == "Personal"
+    assert rows[here]["edge_profile"]["profile_directory"] == "Profile 1"
+    assert rows["Profile 1"]["companion"] == {"profile_id": here, "connected": True}
+    # Held by no profile this helper can read: the account its browser reports names it.
+    assert rows[elsewhere]["name"] == "kim@example.org" and "edge_profile" not in rows[elsewhere]
+    # A profile Edge lists goes by Edge's name. Its account is not read: it is connected to nothing.
+    assert rows["Default"]["name"] == "Work" and "companion" not in rows["Default"]
+    assert "ada@contoso.example" not in json.dumps(list(rows.values()))
+    # The match is remembered, and a companion that was not found is not searched for at every question.
+    assert json.loads((tmp_path / "state/browser-extension/edge-profiles.json").read_text())[here]["label"] == "Personal"
+    looked = []
+    monkeypatch.setattr(browser_host, "profile_holding", lambda identity, profiles=None: looked.append(identity))
+    broker.profiles()
+    assert looked == []
+    # A label the person gave in the extension's options comes first.
+    broker.exchange({"profile_id": here, "connection_id": "c1", "label": "Home banking"})
+    assert next(row for row in broker.profiles() if row.get("profile_id") == here)["name"] == "Home banking"
+
+
+def test_connected_profiles_that_nothing_tells_apart_are_numbered(tmp_path, monkeypatch):
+    from amplifier_reach import browser_host
+
+    # As on a computer where the helper cannot read Edge's folders and the browser reports no account.
+    monkeypatch.setattr(browser_host, "discover_profiles", lambda user_data_dir=None: [])
+    broker = ExtensionBroker(tmp_path)
+    for identity, connection in (("bbbbbbbb-0000-4000-8000-000000000002", "c2"), ("aaaaaaaa-0000-4000-8000-000000000001", "c1")):
+        broker.exchange({"profile_id": identity, "connection_id": connection, "label": "Edge profile"})
+    names = {row["profile_id"][:1]: row["name"] for row in broker.profiles()}
+    assert names == {"a": "Edge profile 1", "b": "Edge profile 2"}
+    broker.exchange({"profile_id": "cccccccc-0000-4000-8000-000000000003", "connection_id": "c3", "label": "Edge profile",
+                     "account": "ada@contoso.example"})
+    assert sorted(row["name"] for row in broker.profiles()) == ["Edge profile 1", "Edge profile 2", "ada@contoso.example"]
+
+
 def test_configure_rejects_nonlocal_endpoint(tmp_path):
     broker = ExtensionBroker(tmp_path)
     with pytest.raises(ValueError):
