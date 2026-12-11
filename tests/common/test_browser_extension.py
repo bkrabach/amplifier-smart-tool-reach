@@ -103,6 +103,29 @@ def test_setup_stages_same_fixed_identity_and_does_not_register_when_requested(t
     assert json.loads((tmp_path / "browser-extension/extension/manifest.json").read_text())["key"]
 
 
+def test_the_extension_carries_the_project_mark_as_its_icon_and_setup_stages_it(tmp_path):
+    from amplifier_reach.browser_host import ASSETS, ICON_FILES, asset_stamp
+    from PIL import Image
+
+    manifest = json.loads((ASSETS / "manifest.json").read_text())
+    assert set(manifest["icons"].values()) == set(ICON_FILES)
+    assert set(manifest["action"]["default_icon"].values()) <= set(ICON_FILES)
+    for size, name in manifest["icons"].items():
+        with Image.open(ASSETS / name) as picture:
+            assert picture.size == (int(size), int(size)) and picture.format == "PNG"
+            # The dark square of the mark fills the middle; its corners are cut away.
+            assert picture.convert("RGBA").getpixel((0, 0))[3] == 0
+            below = picture.convert("RGBA").getpixel((int(size) // 2, int(size) * 7 // 8))
+            assert below[3] == 255 and all(abs(a - b) <= 12 for a, b in zip(below[:3], (0x21, 0x3E, 0x36)))
+    staged = Path(configure(tmp_path, "http://127.0.0.1:7331", "/tmp/reach-fixture", register=False)["extension_directory"])
+    assert all((staged / name).read_bytes() == (ASSETS / name).read_bytes() for name in ICON_FILES)
+    # A staged folder without its pictures, as an earlier version left it, is staged again.
+    stamp = asset_stamp(staged)
+    (staged / ICON_FILES[0]).unlink()
+    again = configure(tmp_path, "http://127.0.0.1:7331", "/tmp/reach-fixture", register=False)
+    assert (staged / ICON_FILES[0]).is_file() and asset_stamp(staged) == stamp == again["build_stamp"]
+
+
 def test_configure_rejects_nonlocal_endpoint(tmp_path):
     broker = ExtensionBroker(tmp_path)
     with pytest.raises(ValueError):

@@ -62,6 +62,21 @@ def test_the_menu_bar_item_gets_an_image_and_never_a_title():
     assert 'button.setAccessibilityLabel("Amplifier Reach' in source
 
 
+def test_the_menu_holds_open_and_quit_and_shows_the_rest_only_while_it_applies():
+    source = SOURCE.read_text()
+    assert 'menu.addItem(withTitle:"Open Amplifier Reach"' in source
+    assert 'menu.addItem(withTitle:"Quit Amplifier Reach"' in source
+    # What an assistant is doing, and Interrupt, start hidden and follow the helper's activity.
+    assert "activityItem?.isHidden = true" in source and "interruptItem?.isHidden = true" in source
+    assert 'activityItem?.isHidden = state == "idle"' in source
+    assert 'interruptItem?.isHidden = state == "idle"' in source
+    # Mac access is offered only while a permission is missing, and that is asked when the menu opens.
+    assert "menu.delegate = self" in source
+    assert "func menuNeedsUpdate(_ menu: NSMenu) { accessItem?.isHidden = nextMissingPermission() == nil }" in source
+    # Nothing in the menu is a permanent status line or a permanently offered Interrupt any more.
+    assert 'withTitle:"Interrupt current work"' not in source
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Draws with AppKit")
 def test_the_mark_is_a_template_image_that_gains_a_dot_while_an_agent_works(tmp_path):
     program = tmp_path / "main.swift"
