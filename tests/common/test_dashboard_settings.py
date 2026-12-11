@@ -1,5 +1,6 @@
 """User-visible setup/navigation behavior against an isolated real Amplifier Reach server."""
 
+import asyncio
 import threading
 from contextlib import asynccontextmanager
 
@@ -135,6 +136,11 @@ async def test_the_panel_shows_updates_and_lets_the_person_choose(tmp_path, monk
         await page.locator("#updateAutomatic").uncheck()
         await expect(page.locator("#updateNote")).to_contain_text("waits for you to press Update now")
         await page.locator("#updateEvery").select_option("1440")
+        # The page sends the choice; wait until the helper has it.
+        for _ in range(100):
+            if engine.call("update.status")["interval_minutes"] == 1440:
+                break
+            await asyncio.sleep(0.1)
         assert engine.call("update.status")["automatic"] is False
         assert engine.call("update.status")["interval_minutes"] == 1440
         await page.reload()
