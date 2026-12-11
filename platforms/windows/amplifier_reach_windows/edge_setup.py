@@ -7,10 +7,14 @@ English name is only a second way to the same control.
 """
 
 BUTTON = "ControlType.Button"
+DOCUMENT = "ControlType.Document"
 EDIT = "ControlType.Edit"
 
-# Edge's own shortcut for closing the window that has the keyboard, in every display language.
+# Edge's own shortcuts, the same in every display language: close the window that has the
+# keyboard, show the page smaller, and show it at its normal size again.
 CLOSE_WINDOW = "ctrl+shift+w"
+ZOOM_OUT = "ctrl+minus"
+ZOOM_RESET = "ctrl+0"
 
 
 def is_edge(target):
@@ -31,6 +35,14 @@ def address_field(nodes, marker):
     return next(
         (n for n in nodes if n.get("control_type") == EDIT and marker in str(n.get("value") or "")), None
     )
+
+
+def page_name(nodes):
+    """The name of the page the window shows, which for a page of ours is the title we gave it."""
+    document = next(
+        (n for n in nodes if n.get("control_type") == DOCUMENT and n.get("automation_id") == "RootWebArea"), None
+    )
+    return str(document.get("name") or "") if document else ""
 
 
 def developer_switch(nodes):

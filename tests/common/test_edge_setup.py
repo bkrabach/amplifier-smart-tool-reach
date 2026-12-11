@@ -17,7 +17,9 @@ from amplifier_reach_windows import edge_setup as windows_edge
 
 INVOKE, VALUE, TOGGLE = (name + "PatternIdentifiers.Pattern" for name in ("Invoke", "Value", "Toggle"))
 ENGLISH = {"switch": "Developer mode", "load": "Load unpacked", "pack": "Pack extension", "update": "Update"}
-TRANSLATED = {"switch": "Entwicklermodus", "load": "Entpackte laden", "pack": "Packen", "update": "Aktualisieren"}
+ENGLISH["page"] = "Extensions"
+TRANSLATED = {"switch": "Entwicklermodus", "load": "Entpackte laden", "pack": "Packen", "update": "Aktualisieren",
+              "page": "Erweiterungen"}
 PROFILE = {
     "discovery_id": "d1",
     "label": "Work",
@@ -42,8 +44,10 @@ class Desk:
 
     edge_setup = windows_edge
 
-    def __init__(self, *, developer_mode=True, names=ENGLISH, has_buttons=True, slow=0, ready=True):
+    def __init__(self, *, developer_mode=True, names=ENGLISH, has_buttons=True, slow=0, ready=True, narrow=0):
         self.developer_mode, self.names, self.has_buttons, self.slow, self.ready = developer_mode, names, has_buttons, slow, ready
+        # A narrow window folds the switch away until the page is shown this many steps smaller.
+        self.narrow, self.zoom = narrow, 0
         self.windows = {"other": {"kind": "browser", "app": "msedge.exe", "title": "Somebody's tab", "page": "theirs",
                                   "address": "https://example.test/", "focus": "page", "loading": 0}}
         self.generation = 0
@@ -105,6 +109,10 @@ class Desk:
             self.windows["picker"] = {"kind": "picker", "app": "msedge.exe", "title": "Select the extension directory."}
         elif action == "key" and params["keys"] == "ctrl+shift+w":
             del self.windows[target["id"]]
+        elif action == "key" and params["keys"] == "ctrl+minus" and window["page"] == "extensions":
+            self.zoom += 1  # Edge remembers this for the page, beyond this window
+        elif action == "key" and params["keys"] == "ctrl+0" and window["page"] == "extensions":
+            self.zoom = 0
         else:
             self.wrong.append((action, chosen))
         return {"status": "delivered", "effect_verified": False}
@@ -120,10 +128,15 @@ class Desk:
             return [control("p-folder", "Edit", "Folder:", "1152", [VALUE], value=window.get("folder", "")),
                     control("p-confirm", "Button", "Select Folder", "1", [INVOKE]),
                     control("p-cancel", "Button", "Cancel", "2", [INVOKE])]
+        loading = window["page"] == "extensions" and window["loading"]
+        shown = {"ours": edge_setup.PAGE_TITLE, "theirs": "Somebody's tab", "extensions": "" if loading else self.names["page"]}
         nodes = [control("w-close", "Button", "Close", "view_7", [INVOKE]),
-                 control("w-address", "Edit", "Address and search bar", "view_1017", [VALUE], value=window["address"])]
-        if window["page"] == "extensions" and window["loading"]:
+                 control("w-address", "Edit", "Address and search bar", "view_1017", [VALUE], value=window["address"]),
+                 control("w-page", "Document", shown[window["page"]], "RootWebArea", [VALUE])]
+        if loading:
             window["loading"] -= 1
+        elif window["page"] == "extensions" and self.zoom < self.narrow:
+            nodes.append(control("x-menu", "Button", "Extensions menu", "", [INVOKE]))
         elif window["page"] == "extensions":
             nodes += [control("x-switch", "Button", self.names["switch"], "dev-switch", [VALUE, TOGGLE]),
                       control("x-heading", "Text", "Installed extensions")]
@@ -263,6 +276,25 @@ def test_the_person_gets_the_steps_when_edge_looks_different(tmp_path, monkeypat
         assert [step[1] for step in desk.log].count("ui.toggle") == 2 and not desk.wrong and not desk.loaded
 
 
+def test_a_narrow_window_is_handled_by_showing_the_page_smaller_for_a_moment(tmp_path, monkeypatch):
+    desk = Desk(narrow=2, developer_mode=False)
+    with helper(tmp_path, monkeypatch, desk) as (engine, folder):
+        assert load(engine)["status"] == "connected"
+        keys = [step[2] for step in desk.log if step[1] == "key"]
+        assert keys == ["enter", "ctrl+minus", "ctrl+minus", "ctrl+0", "ctrl+shift+w"]
+        # Edge remembers a page's size, so it is back to normal before the window closes.
+        assert desk.zoom == 0 and desk.loaded == [str(folder)] and not desk.wrong
+
+
+def test_a_page_that_never_shows_its_switch_is_left_at_its_normal_size(tmp_path, monkeypatch):
+    desk = Desk(narrow=99)
+    with helper(tmp_path, monkeypatch, desk) as (engine, _):
+        result = load(engine)
+        assert (result["status"], result["reason"], result["window_open"]) == ("not_finished", "control_not_found", True)
+        assert [step[2] for step in desk.log if step[1] == "key"].count("ctrl+minus") == 5
+        assert desk.zoom == 0 and not desk.wrong and not desk.loaded
+
+
 def test_a_profile_that_does_not_connect_is_not_called_connected(tmp_path, monkeypatch):
     desk = Desk()
     with helper(tmp_path, monkeypatch, desk, connects=False) as (engine, folder):
@@ -331,8 +363,10 @@ def test_the_windows_controls_are_known_without_their_names():
     ours = desk.windows["ours"]
     assert windows_edge.address_field(desk.nodes(ours), "mark-1")["id"] == "w-address"
     assert windows_edge.address_field(desk.nodes(desk.windows["other"]), "mark-1") is None
+    assert windows_edge.page_name(desk.nodes(ours)) == edge_setup.PAGE_TITLE
     ours["page"] = "extensions"
     on = desk.nodes(ours)
+    assert windows_edge.page_name(on) == "Erweiterungen"
     assert windows_edge.developer_switch(on)["id"] == "x-switch" and windows_edge.load_button(on) is None
     desk.developer_mode = False
     off = desk.nodes(ours)

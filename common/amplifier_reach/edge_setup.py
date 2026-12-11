@@ -15,19 +15,20 @@ import subprocess
 import time
 
 EXTENSIONS_PAGE = "edge://extensions"
+PAGE_TITLE = "Amplifier Reach is setting up Edge"
 
 # The window this flow opens shows this page first: Edge accepts a file here, not its own pages.
 PAGE = """<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>Amplifier Reach is setting up Edge</title>
+<title>{title}</title>
 <body style="font: 18px system-ui, sans-serif; margin: 12vh auto; max-width: 34em; padding: 0 1.5em">
 <h1 style="font-size: 1.4em">Amplifier Reach is setting up this Edge profile</h1>
 <p>Please leave the mouse and keyboard alone for a few seconds. This window closes by itself.</p>
 <p style="color: #666">If it stays open, setup stopped part of the way and you can close it.</p>
 </body>
 </html>
-"""
+""".replace("{title}", PAGE_TITLE)
 
 BY_HAND = (
     "To finish by hand: in that Edge profile open edge://extensions, turn on Developer mode, "
@@ -84,6 +85,7 @@ class _Setup:
         self.deadline = now() + budget
         self.work = {}
         self.yielded = False
+        self.zoomed = 0
 
     def late(self):
         return now() >= self.deadline
@@ -159,6 +161,7 @@ class _Setup:
         navigations = toggles = presses = 0
         address = learned = None
         navigate_after = 0.0
+        self.zoomed = 0
         while not self.late():
             found = await self.picker(known, window)
             if found:
@@ -170,10 +173,24 @@ class _Setup:
                 await pause(0.5)
                 continue
             switch = self.look.developer_switch(nodes)
-            if switch is None:  # not on the extensions page yet
+            if switch is None:
                 field = self.look.address_field(nodes, self.marker) or next(
                     (n for n in nodes if address and n.get("id") == address), None
                 )
+                shown = self.look.page_name(nodes)
+                if (
+                    field is not None
+                    and str(field.get("value") or "").startswith(EXTENSIONS_PAGE)
+                    and shown not in ("", PAGE_TITLE)
+                ):
+                    # The Extensions page is there without its switch: in a narrow window Edge folds
+                    # the switch away. Shown smaller, the page has room for it again.
+                    if self.zoomed == 5:
+                        return "control_not_found"
+                    self.zoomed += bool(await self.act(window, "key", {"keys": self.look.ZOOM_OUT}))
+                    await pause(0.7)
+                    continue
+                # Not on the Extensions page yet.
                 if field is None or now() < navigate_after:
                     await pause(0.5)
                     continue
@@ -253,6 +270,16 @@ class _Setup:
                 return changed
             await pause(0.5)
 
+    async def normal_size(self, window):
+        """Show the Extensions page at its normal size again; Edge would remember the smaller one."""
+        for _ in range(3):
+            if not self.zoomed or await self.nodes(window) is None:
+                return
+            if await self.act(window, "key", {"keys": self.look.ZOOM_RESET}):
+                self.zoomed = 0
+            else:
+                await pause(0.8)
+
     async def close(self, window):
         for _ in range(3):
             if not await self.exists(window):
@@ -272,8 +299,10 @@ class _Setup:
             return not_finished("edge_did_not_open")
         picker = await self.open_picker(window, known)
         if isinstance(picker, str):
+            await self.normal_size(window)
             return not_finished(picker, window_open=picker != "window_closed")
         problem = await self.choose_folder(picker)
+        await self.normal_size(window)  # the picker is gone, or still holds the window; then this does nothing
         if problem:
             return not_finished(problem, window_open=True)
         changed = await self.connection(before)
