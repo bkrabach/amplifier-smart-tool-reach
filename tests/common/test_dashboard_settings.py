@@ -96,3 +96,47 @@ async def test_the_page_is_one_panel_that_names_the_computer_and_the_version(tmp
             await expect(page.locator(part)).to_be_visible()
         # Once connected there is no line that only says so.
         await expect(page.locator("#status")).to_be_hidden()
+
+
+@pytest.mark.asyncio
+async def test_the_panel_shows_updates_and_lets_the_person_choose(tmp_path, monkeypatch):
+    from amplifier_reach import __version__, updates
+    from test_updates import NEXT, releases
+
+    async with dashboard(tmp_path) as (page, engine, native, link):
+        await expect(page.locator("#updates")).to_be_visible()
+        await expect(page.locator("#updateLine")).to_have_text("Not checked yet.")
+        await expect(page.locator("#updateNow")).to_be_hidden()
+        assert await page.locator("#updateAutomatic").is_checked()
+        assert await page.locator("#updateEvery").input_value() == "60"
+        # Up to date.
+        with releases(monkeypatch, {}, version=__version__):
+            await page.locator("#updateCheck").click()
+            await expect(page.locator("#updateLine")).to_contain_text("Up to date. Last checked at ")
+        # A newer release: said in the card and in the header. This test's helper runs from source,
+        # so the card says why it cannot replace itself and offers no button that would fail.
+        with releases(monkeypatch, {}):
+            await page.locator("#updateCheck").click()
+            await expect(page.locator("#updateLine")).to_contain_text(f"Version {NEXT} is available. This is a source installation")
+            await expect(page.locator("#updateLine")).to_contain_text("Releases are read from http://127.0.0.1")
+            await expect(page.locator("#updateNow")).to_be_hidden()
+            assert "has-update" in await page.locator("#device").get_attribute("class")
+        # A packaged installation gets the button; what stops an installation is said beside it.
+        monkeypatch.setattr(updates.Updater, "_why_not", lambda self: None)
+        await page.reload()
+        await expect(page.locator("#updateNow")).to_be_visible()
+        await expect(page.locator("#updateLine")).to_contain_text("It installs by itself once no assistant is working.")
+        await page.locator("#updateNow").click()
+        await expect(page.locator("#updateNote")).to_contain_text("Only a running helper installs an update")
+        # The address stops answering: the card says so, with what was tried.
+        await page.locator("#updateCheck").click()
+        await expect(page.locator("#updateLine")).to_contain_text(f"Version {NEXT} is available")
+        # The person's choices are kept by the helper.
+        await page.locator("#updateAutomatic").uncheck()
+        await expect(page.locator("#updateNote")).to_contain_text("waits for you to press Update now")
+        await page.locator("#updateEvery").select_option("1440")
+        assert engine.call("update.status")["automatic"] is False
+        assert engine.call("update.status")["interval_minutes"] == 1440
+        await page.reload()
+        await expect(page.locator("#updateEvery")).to_have_value("1440")
+        assert not await page.locator("#updateAutomatic").is_checked()

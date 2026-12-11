@@ -398,6 +398,10 @@ def serve(host="127.0.0.1", port=7331, state_dir=None, tls=False, open_browser=F
         except AmplifierReachError as error:
             # A browser launch failure must not take down the usable helper.
             print(json.dumps({"dashboard_error": error.as_dict()}), file=sys.stderr)
+    # A newer release is looked for, and by default installed, while the helper serves. Ending
+    # the serving is how an update lets the new version take over.
+    engine.updates().serve(remote=bool(tls or remote), port=server.server_port,
+                           shutdown=lambda: threading.Thread(target=server.shutdown, daemon=True).start())
     try:
         server.serve_forever()
     except KeyboardInterrupt:

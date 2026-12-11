@@ -1,0 +1,236 @@
+"""Finding a newer release and installing it, against a local stand-in for the release address."""
+
+import hashlib
+import http.server
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from contextlib import contextmanager
+
+import pytest
+from amplifier_reach import __version__, updates
+from amplifier_reach.client import AmplifierReach
+from amplifier_reach.errors import AmplifierReachError
+from test_caller_setup import endpoint
+
+NEXT = ".".join(str(n) for n in (*updates.numbers(__version__)[:2], updates.numbers(__version__)[2] + 1))
+
+
+def sums(files, version=NEXT):
+    """A release's checksum list: its files, and the wheel whose name carries the version."""
+    lines = [f"{hashlib.sha256(data).hexdigest()}  {name}" for name, data in files.items()]
+    lines.append(f"{'0' * 64}  amplifier_smart_tool_reach-{version}-py3-none-any.whl")
+    return "\n".join(lines) + "\n"
+
+
+@contextmanager
+def releases(monkeypatch, files, version=NEXT, listed=None):
+    """Serve a release the way the project's download address does: latest/download and download/vX."""
+    served = {f"/latest/download/{updates.SUMS}": (listed or sums(files, version)).encode()}
+    served.update({f"/download/v{version}/{name}": data for name, data in files.items()})
+    asked = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path, self.headers.get("Authorization"), self.headers.get("User-Agent")))
+            body = served.get(self.path)
+            self.send_response(200 if body is not None else 404)
+            self.end_headers()
+            self.wfile.write(body or b"")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("AMPLIFIER_REACH_RELEASES", f"http://127.0.0.1:{server.server_port}")
+    try:
+        yield asked
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_release_is_read_from_its_public_checksum_list():
+    listed = sums({"amplifier-reach-linux-x86_64.tar.gz": b"x"}, "1.4.2") + "not a checksum line\n"
+    found = updates.read_sums(listed)
+    assert found["version"] == "1.4.2" and len(found["sums"]["amplifier-reach-linux-x86_64.tar.gz"]) == 64
+    with pytest.raises(AmplifierReachError, match="does not name a version"):
+        updates.read_sums("abc  file.zip\n")
+    assert updates.newer("1.4.2", "1.4.1") and updates.newer("1.10.0", "1.9.9")
+    assert not updates.newer("1.4.1", "1.4.1") and not updates.newer("1.4.0", "1.4.1")
+    # Only a plain release number is ever taken for an update.
+    assert not updates.newer("1.5.0rc1", "1.4.1") and not updates.newer("latest", "1.4.1")
+    assert updates.package_name("1.4.2", "Linux", "aarch64") == "amplifier-reach-linux-aarch64.tar.gz"
+    assert updates.package_name("1.4.2", "Windows", "AMD64") == "amplifier-reach-windows-x86_64.zip"
+    assert updates.package_name("1.4.2", "Darwin", "arm64") == "amplifier-reach-1.4.2-macos-arm64.zip"
+    assert updates.package_name("1.4.2", "Linux", "riscv64") is None
+
+
+def test_the_helper_checks_without_an_account_and_says_what_it_found(tmp_path, monkeypatch):
+    with endpoint(tmp_path) as (engine, link, client):
+        first = client.call("update.status")
+        assert first["current"] == __version__ and first["latest"] is None and first["checked"] is None
+        assert (first["automatic"], first["interval_minutes"]) == (True, 60)
+        # A source installation says why it cannot replace itself.
+        assert first["can_install"] is False and "source installation" in first["why_not"]
+        with releases(monkeypatch, {}) as asked:
+            status = client.call("update.check")
+            assert status["latest"] == NEXT and status["available"] is True and status["problem"] is None
+            assert time.time() - status["checked"] < 30 and status["source"].startswith("http://127.0.0.1")
+            # One request for one small file, with no credential and nothing about the person.
+            assert [path for path, _, _ in asked] == [f"/latest/download/{updates.SUMS}"]
+            assert asked[0][1] is None and asked[0][2] == "amplifier-reach/" + __version__
+        # The address no longer answers: the status keeps what was found and says what went wrong.
+        status = client.call("update.check")
+        assert status["latest"] == NEXT and "did not answer" in status["problem"]
+        with pytest.raises(AmplifierReachError) as refused:
+            client.call("update.install")
+        assert refused.value.code == "update_unavailable"
+        # A release that is not newer is not an update.
+        with releases(monkeypatch, {}, version=__version__):
+            assert client.call("update.check")["available"] is False
+
+
+def test_the_person_chooses_how_often_and_whether_by_itself(tmp_path):
+    with endpoint(tmp_path) as (engine, link, client):
+        chosen = client.call("update.settings", {"automatic": False, "interval_minutes": 15})
+        assert (chosen["automatic"], chosen["interval_minutes"]) == (False, 15)
+        assert client.call("update.settings", {"interval_minutes": 1440})["interval_minutes"] == 1440
+        assert client.call("update.status")["automatic"] is False  # kept
+        for wrong in ({"interval_minutes": 14}, {"interval_minutes": 1441}, {"interval_minutes": "60"},
+                      {"interval_minutes": True}, {"automatic": "yes"}):
+            with pytest.raises(AmplifierReachError) as refused:
+                client.call("update.settings", wrong)
+            assert refused.value.code == "invalid_request"
+        narrow = AmplifierReach(client.url, token=client.enroll("narrow", access_mode="browser-only")["token"],
+                                state_dir=tmp_path)
+        for method in ("update.status", "update.check", "update.settings", "update.install"):
+            with pytest.raises(AmplifierReachError) as denied:
+                narrow.call(method)
+            assert denied.value.code == "access_denied"
+
+
+PROGRAM = """#!/bin/sh
+# Stands in for the packaged program: it knows its version and whether it is able to start.
+here=$(dirname "$0")
+case "$*" in
+  --version) cat "$here/VERSION" ;;
+  *"installation ensure"*) [ -e "$here/BROKEN" ] || echo started >> "$here/../starts-$(cat "$here/VERSION")" ;;
+  *"installation inspect"*) echo '{}' ;;
+  *"system.info"*) [ -e "$here/BROKEN" ] && exit 1; printf '{"version": "%s"}' "$(cat "$here/VERSION")" ;;
+esac
+"""
+
+
+def package(folder, version, broken=False):
+    folder.mkdir(parents=True)
+    (folder / "VERSION").write_text(version)
+    (folder / "amplifier-reach").write_text(PROGRAM)
+    (folder / "amplifier-reach").chmod(0o755)
+    if broken:
+        (folder / "BROKEN").write_text("")
+    return folder
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The stand-in program is a shell script")
+def test_the_new_folder_takes_the_place_of_the_installed_one_and_the_old_one_is_kept(tmp_path):
+    installed = package(tmp_path / "apps/amplifier-reach", "1.0.0")
+    (installed.parent / "amplifier-reach.rollback-0.9.0").mkdir()  # the way back of the update before
+    staged = package(tmp_path / "state/updates/1.1.0/unpacked/amplifier-reach", "1.1.0")
+    ended = subprocess.Popen([sys.executable, "-c", "pass"])
+    ended.wait()
+    outcome = updates.apply(installed=installed, staged=staged, state_dir=tmp_path / "state", old_pids=[ended.pid],
+                            from_version="1.0.0", to_version="1.1.0", remote=True, port=7331, log=lambda *a: None,
+                            patience=20)
+    assert outcome["status"] == "installed"
+    assert (installed / "VERSION").read_text() == "1.1.0"
+    assert (installed.parent / "starts-1.1.0").read_text() == "started\n"
+    # One way back is kept: the version that just ran.
+    kept = sorted(p.name for p in installed.parent.iterdir() if "rollback" in p.name)
+    assert kept == ["amplifier-reach.rollback-1.0.0"]
+    assert (installed.parent / kept[0] / "VERSION").read_text() == "1.0.0"
+    assert json.loads((tmp_path / "state/updates/result.json").read_text())["status"] == "installed"
+    assert staged.exists()  # the exchange runs from there, so it is left for the new helper to clear
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The stand-in program is a shell script")
+def test_a_new_version_that_does_not_start_is_taken_back_out(tmp_path):
+    installed = package(tmp_path / "apps/amplifier-reach", "1.0.0")
+    staged = package(tmp_path / "state/updates/1.1.0/unpacked/amplifier-reach", "1.1.0", broken=True)
+    outcome = updates.apply(installed=installed, staged=staged, state_dir=tmp_path / "state", old_pids=[],
+                            from_version="1.0.0", to_version="1.1.0", remote=False, port=7331, log=lambda *a: None,
+                            patience=4)
+    assert outcome["status"] == "rolled_back" and outcome["runs"] is True
+    assert (installed / "VERSION").read_text() == "1.0.0"
+    assert (installed.parent / "starts-1.0.0").read_text() == "started\n"  # the old version was started again
+    assert sorted(p.name for p in installed.parent.iterdir() if p.is_dir()) == ["amplifier-reach"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The stand-in program is a shell script")
+def test_nothing_is_changed_while_the_old_helper_still_runs(tmp_path):
+    installed = package(tmp_path / "apps/amplifier-reach", "1.0.0")
+    staged = package(tmp_path / "state/updates/1.1.0/unpacked/amplifier-reach", "1.1.0")
+    running = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        outcome = updates.apply(installed=installed, staged=staged, state_dir=tmp_path / "state",
+                                old_pids=[running.pid], from_version="1.0.0", to_version="1.1.0", remote=False,
+                                port=7331, log=lambda *a: None, patience=2)
+    finally:
+        running.kill()
+        running.wait()
+    assert outcome["status"] == "not_installed" and "did not end" in outcome["reason"]
+    assert (installed / "VERSION").read_text() == "1.0.0" and not list(installed.parent.glob("*rollback*"))
+
+
+def archive_of(folder):
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as bundle:
+        bundle.add(folder, arcname="amplifier-reach")
+    return data.getvalue()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Uses the Linux package's file name and form")
+def test_a_download_is_installed_only_when_it_matches_the_release_and_runs_as_its_version(tmp_path, monkeypatch):
+    name = "amplifier-reach-linux-x86_64.tar.gz"
+    monkeypatch.setattr(updates, "package_name", lambda version, system=None, architecture=None: name)
+    monkeypatch.setattr(updates, "installed_folder", lambda: tmp_path / "apps/amplifier-reach")
+    good = archive_of(package(tmp_path / "build/good", NEXT))
+    with endpoint(tmp_path / "state") as (engine, link, client):
+        updater = engine.updates()
+        with releases(monkeypatch, {name: good}):
+            unpacked = updater.stage(updates.latest())
+            assert (unpacked / "VERSION").read_text() == NEXT and unpacked.parent.parent.name == NEXT
+            assert not list(unpacked.parent.parent.glob("*.tar.gz"))  # the archive is not kept
+        # Not the bytes the release lists.
+        with releases(monkeypatch, {name: good}, listed=sums({name: b"something else"})):
+            with pytest.raises(AmplifierReachError, match="does not match the release's checksum"):
+                updater.stage(updates.latest())
+            assert not (updater.folder / NEXT).exists()
+        # Published as one version, runs as another.
+        other = archive_of(package(tmp_path / "build/other", "0.0.1"))
+        with releases(monkeypatch, {name: other}):
+            with pytest.raises(AmplifierReachError, match="does not run as the version"):
+                updater.stage(updates.latest())
+            assert not (updater.folder / NEXT).exists()
+        # A release without a package for this system.
+        with releases(monkeypatch, {}):
+            with pytest.raises(AmplifierReachError, match="no package for this system"):
+                updater.stage(updates.latest())
+
+
+def test_a_package_cannot_write_outside_its_own_folder(tmp_path):
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as bundle:
+        entry = tarfile.TarInfo("../outside.txt")
+        entry.size = 1
+        bundle.addfile(entry, io.BytesIO(b"x"))
+    (tmp_path / "bad.tar.gz").write_bytes(data.getvalue())
+    with pytest.raises(Exception):  # noqa: B017, PT011 - the tar library names its own error
+        updates.unpack(tmp_path / "bad.tar.gz", tmp_path / "out")
+    assert not (tmp_path / "outside.txt").exists()

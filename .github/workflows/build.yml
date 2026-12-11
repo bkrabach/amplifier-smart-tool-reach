@@ -82,6 +82,8 @@ jobs:
           if [ -f dist/amplifier-reach/amplifier-reach.exe ]; then binary=dist/amplifier-reach/amplifier-reach.exe; else binary=dist/amplifier-reach/amplifier-reach; fi
           "$binary" manifest
           uv run python scripts/smoke_binary.py "$binary" --revision "${{ github.sha }}"
+      - name: Installed package updates itself
+        run: uv run python scripts/update_trial.py dist/amplifier-reach --evidence output/update-trial/result.json
       - name: Installed private Linux desktop check
         if: runner.os == 'Linux'
         run: uv run python tests/linux/package_smoke.py dist/amplifier-reach/amplifier-reach output/native-package-smoke
