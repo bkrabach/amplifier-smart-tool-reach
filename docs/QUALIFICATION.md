@@ -1,5 +1,158 @@
 # Qualification
 
+## Release 0.6.0
+
+[Amplifier Reach 0.6.0](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.6.0)
+was published from `0df58c18478bbd0a0cb35bdaec79aad3ab08594e`.
+Its [qualification receipt](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.6.0/QUALIFICATION.json)
+and [checksums](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.6.0/SHA256SUMS.txt)
+record the final artifacts and what was run on them. From this release on, an
+installation keeps itself current.
+
+What is new:
+
+- A running helper looks for a newer release at this project's public download
+  address, hourly by default, and a packaged installation installs it once no
+  assistant has worked for a minute. The check is one request for the release's
+  checksum list: no GitHub API and no account.
+- The control panel is one page, with the version in its header. A message
+  appears beside the control it is about. The cards for starting a separate
+  browser and for watching a window are gone; nothing in the API was removed.
+- **Connect an assistant** also covers an assistant on another computer, with
+  one message that says where to get Amplifier Reach and gives one command:
+  `amplifier-reach connect --name NAME --to ADDRESS… --code CODE --fingerprint FP`.
+- Every row of `browser.profiles` has a `name`: Edge's own name for the profile
+  where the helper can find which profile holds a companion, else the account
+  that the profile's browser reports.
+- The extension has an icon, and the Mac menu shows its extras only while they
+  apply.
+- On Linux, programs started through the packaged helper use the system's
+  libraries, and programs started for an X display get an X11-only environment.
+
+What was run before publication:
+
+- All six native CI builds passed on the
+  [final source](https://github.com/bkrabach/amplifier-smart-tool-reach/actions/runs/48866513399):
+  Linux, Windows and macOS on x64 and ARM64. The Apple silicon job was started a
+  second time, because GitHub cancelled its first attempt when no runner picked
+  it up; the other five passed at the first attempt. Both Mac architectures were
+  signed and notarized. The apps extracted from the ZIPs and both DMGs passed
+  signature, Gatekeeper and notarization-ticket checks.
+- In that run every built package read the real release address. Each Linux and
+  Windows package was then started as if it were an older version, with a local
+  stand-in for the release address that offered the same package, and replaced
+  itself: 4.5 seconds on Linux x64 and ARM64, 10.5 on Windows x64 and 12.0 on
+  Windows ARM64. The new helper answered on the same state and link, and the
+  folder set aside was there. On macOS a build job has a plain folder, not an
+  application; there the helper says that it cannot replace itself.
+- In that run the packaged Windows program also set up Edge for real, as
+  described under 0.5.0, in 13.9 seconds on x64 and 32.4 on ARM64.
+- Browser tests drive the panel that a helper serves, on all six CI platforms:
+  the one page, messages beside their controls, the message for another
+  computer, and the update block. Tests with a real browser and the real
+  companion find the companion's identity in the profile's storage.
+- A check of what the release adds ran on every machine named below, against
+  the helper there (16 each). The panel is one page without tabs, viewer or
+  browser card. The update status names the version and the defaults, the
+  release address answers with the newest published version, and an interval
+  longer than a day is refused. Every profile row has a name. The message for
+  another computer carries where to get the program and one command;
+  `connect --to` skips an address that does not answer, gives the assistant a
+  link named after it and the computer it runs on, and its code works once. A
+  browser-only link is refused the update methods and that message.
+- The signed Apple silicon app replaced, on a Mac, an earlier signed build of
+  this release that was never published; that build had replaced the published
+  0.5.0 by the steps in [Update Amplifier Reach](UPDATING.md). State, pairing,
+  links, the macOS grants and the sign-in entry carried over both times.
+  Through the existing paired caller, run one after another, it passed
+  information, file and process checks (21), background jobs, the boot
+  identity, `wait` and `diagnose` (21), MCP (20), a separate browser (32) and
+  CDP attach, scoped links, handoff, activity yield and interruption (18), the
+  listener check (10), the cleanup check with the installed app's own runner
+  (9), and the connect check on the Mac (18). The companions in two existing
+  Edge profiles were reloaded through Amplifier Reach, reported the release's
+  build, and were named by their accounts.
+- That Mac's application was then started as if it were an older version, with
+  a stand-in release address on the same Mac, and left alone. It checked the
+  new application's signature and notarization, replaced itself and answered
+  again after about 81 seconds, with the same identity, links and grants.
+- The staged Windows x64 package replaced the published 0.5.0 on two Windows 11
+  x64 machines. It was swapped into the folder each helper already ran from, so
+  the program path, its firewall rules and its sign-in entry stayed the same,
+  and identity and links carried over. On each, through the existing paired
+  caller, the same five suites passed (21, 21, 20, 32, 18), the listener check
+  passed (10), and the connect check passed on the machine (18).
+- On one of those machines Edge setup then connected a profile that had no
+  companion, in 37 seconds. The profile list matched the profile to its
+  companion and named it as Edge names it. Edge had not been running in that
+  profile, so Edge brought back the profile's previous windows, as it does
+  whenever the profile starts; the operation closed only the window it had
+  opened. Left alone with a stand-in release address, that machine's helper
+  replaced itself after about 110 seconds, and the companion reconnected. On
+  the other machine the companion in a profile that had been loaded by hand
+  earlier was reloaded, reported the release's build, and was matched and named
+  as Edge names it.
+- The staged Linux x64 package replaced, on a workstation running Ubuntu 26.04
+  desktop whose user has a remote Wayland session, an earlier build of this
+  release that was never published; that build had replaced the published
+  0.5.0. Through a paired caller the five suites passed (20, 21, 20, 32, 18)
+  and the listener check passed (10). On the machine the connect check passed
+  (18), and the private desktop check passed (30): a browser window opened
+  inside the private desktop although the helper runs under Wayland, and
+  programs started through the helper loaded the system's libraries. Left alone
+  with a stand-in release address, the helper replaced itself after about 81
+  seconds.
+- The Linux ARM64 package and the wheel each ran with the helper started in a C
+  locale: information, file and process checks (20), background jobs, the boot
+  identity, `wait` and `diagnose` (21), the connect check (18), a separate
+  browser (32), a private desktop (30) and MCP over stdio. The package also
+  passed the cleanup check (9), the listener check (10), recovered a running
+  job after its helper was killed (8), and replaced itself against a stand-in
+  release address in 3.5 seconds. The wheel ran with the locked dependencies,
+  and the wheel rebuilt from the source package is identical.
+- The Linux ARM64 package passed the restart and sign-in check described under
+  0.5.0 in a new disposable virtual machine, and the listener check from an
+  outside caller there (10).
+- The Windows ZIPs hold exactly the files of the final CI packages, and the
+  companion files inside them are byte for byte those of the companion ZIP.
+- A 0.6.0 caller was answered by a 0.5.0 helper, which refuses the new methods
+  as `unknown_method`, and a 0.5.0 caller was answered by a 0.6.0 helper.
+
+Not covered by this release's evidence:
+
+- No update has yet arrived from the real release address; the first one will
+  be the release after this. Every trial used a stand-in address that offered
+  the same build.
+- Windows and Linux packages are not signed. An update is checked against the
+  release's checksum list, which shows it is the file the release holds.
+- Putting the version before back after a new one fails to start ran with
+  stand-in programs in the tests only.
+- The companion's files were the same before and after each trial, so reloading
+  it after an update was not seen.
+- On macOS the helper cannot read Edge's folders. A connected profile is named
+  by its account there, not by the name it has in Edge, and Edge setup stays by
+  hand on macOS and Linux.
+- On Linux the helper lists a window only when the window names its process.
+  Small X programs that do not were left out of `desktop.targets` on the
+  workstation and counted among its omissions. This is not new.
+- The panel was not looked at on a device's display by the release's checks.
+- Native control and the existing Edge profile suite were not run on a device.
+- The Intel Mac app was signed, notarized and inspected but not run on Intel
+  hardware, and no Windows ARM64 machine ran the package outside CI.
+- No real sign-in was observed for this release on Windows or macOS. The
+  sign-in entries and their code are unchanged since 0.4.4.
+- An installation that is only used as a caller, with no helper running, does
+  not look for releases.
+- The Amplifier host checks and the image-only model task recorded for 0.3.0 were
+  not repeated, and no reuse is claimed for them.
+
+After publication, all 13 assets were downloaded anonymously and matched the
+staged hashes and checksum manifest, so the published packages are
+byte-identical to the ones exercised above. The address that the update check
+reads served the release's checksum list, and the helpers on the Mac, both
+Windows machines and the workstation each read it and reported 0.6.0 as the
+newest release.
+
 ## Release 0.5.0
 
 [Amplifier Reach 0.5.0](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.5.0)
@@ -144,8 +297,10 @@ x86_64 machine outside CI for the first time: a workstation running Ubuntu 26.04
 desktop, reached over SSH, with no one signed in at its screen. By the steps in
 [Agent setup](AGENT_SETUP.md) it downloaded the package from the release,
 checked it against the checksum manifest and unpacked it in the user's home
-folder. `installation autostart --enable --remote` found no desktop session and
-wrote a systemd user unit, and the helper was started through that unit. A link
+folder. `installation autostart --enable --remote` wrote a systemd user unit,
+and the helper was started through that unit. The machine's user did have a
+desktop session; the packaged 0.5.0 helper could not ask the system about
+sessions there, which 0.6.0 corrects. A link
 made with `installation link` let an outside caller reach the helper's TLS
 listener. Through that caller, run one after another:
 
@@ -160,8 +315,11 @@ listener. Through that caller, run one after another:
 That machine's only desktop session type is Wayland. The helper there reports
 native input and capture as unavailable and names a private desktop or the
 browser route instead. The optional packages for a private desktop were not
-installed, so no native control ran on it. A restart, a desktop sign-in and the
-Edge companion were not exercised on that machine.
+installed at that time, so no native control ran on it. They were installed
+later the same day. With 0.5.0 a browser window for a private desktop then did
+not open on that machine, and some programs started through the helper failed
+to load; 0.6.0 corrects both, as recorded above. A restart, a desktop sign-in
+and the Edge companion were not exercised on that machine.
 
 After publication, the published Windows x64 package also replaced 0.4.4 on a
 second Windows 11 x64 machine. That machine downloaded the package from the
