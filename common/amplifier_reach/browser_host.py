@@ -20,6 +20,9 @@ from amplifier_reach.state import write_durable
 HOST_NAME = "com.amplifier.reach.browser"
 ASSETS = Path(__file__).with_name("extension")
 ASSET_FILES = ("manifest.json", "background.js", "page.js", "options.html", "options.js")
+# The mark the browser shows for the extension. Pictures are staged with the text files and are
+# not part of the build stamp, which the companion computes from text.
+ICON_FILES = ("icon-16.png", "icon-32.png", "icon-48.png", "icon-128.png")
 
 
 def asset_stamp(folder=ASSETS):
@@ -142,17 +145,18 @@ def configure(state_dir, endpoint, executable, *, register=True, user_data_dir=N
     candidate.mkdir()
     before = (
         asset_stamp(assets)
-        if assets.exists() and all((assets / name).is_file() for name in ASSET_FILES)
+        if assets.exists() and all((assets / name).is_file() for name in (*ASSET_FILES, *ICON_FILES))
         else None
     )
     try:
-        for name in ASSET_FILES:
+        for name in (*ASSET_FILES, *ICON_FILES):
             shutil.copy2(ASSETS / name, candidate / name)
         manifest_data = json.loads((candidate / "manifest.json").read_text())
         for name in (
             manifest_data["background"]["service_worker"],
             manifest_data["options_ui"]["page"],
             "page.js",
+            *manifest_data["icons"].values(),
         ):
             if not (candidate / name).is_file():
                 raise ValueError("Incomplete browser extension bundle")

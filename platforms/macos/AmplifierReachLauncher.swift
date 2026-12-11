@@ -4,7 +4,7 @@ import ScreenCaptureKit
 
 // Finder launches this small native app. The bundled runner owns the server;
 // the launcher only starts/stops its own child and opens its local interface.
-final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
+final class AmplifierReachLauncher: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var server: Process?
     var status: NSStatusItem?
     var closing = false
@@ -17,19 +17,26 @@ final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
     var dashboardOpener: Process?
     var activityTimer: Timer?
     var activityItem: NSMenuItem?
+    var interruptItem: NSMenuItem?
+    var accessItem: NSMenuItem?
     var interruptProcess: Process?
     var shownState: String?
     let port = 7331
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
+        // Open and Quit are always there. The rest appears only while it applies: what an assistant is
+        // doing and Interrupt while one works, and Mac access while a permission is still missing.
         menu.addItem(withTitle:"Open Amplifier Reach",action:#selector(openReach),keyEquivalent:"")
-        menu.addItem(withTitle:"Set Up Mac Access…",action:#selector(setUpAccess),keyEquivalent:"")
+        accessItem = menu.addItem(withTitle:"Set Up Mac Access…",action:#selector(setUpAccess),keyEquivalent:"")
         activityItem = menu.addItem(withTitle:"Ready",action:nil,keyEquivalent:"")
         activityItem?.isEnabled = false
-        menu.addItem(withTitle:"Interrupt current work",action:#selector(interruptWork),keyEquivalent:"")
+        activityItem?.isHidden = true
+        interruptItem = menu.addItem(withTitle:"Interrupt",action:#selector(interruptWork),keyEquivalent:"")
+        interruptItem?.isHidden = true
         menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle:"Quit Amplifier Reach",action:#selector(quitReach),keyEquivalent:"q")
         for item in menu.items { item.target = self }
+        menu.delegate = self
         status = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
         showMark(state:"idle",description:"Ready")
         status?.menu = menu
@@ -180,8 +187,10 @@ final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
            let data = try? Data(contentsOf:root.appendingPathComponent("activity.json")),
            let object = (try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
            let current = object["state"] as? String { state = current }
-        let descriptions = ["working":"Agent working", "waiting":"Waiting while you use this device", "cancelling":"Interrupting current work…", "idle":"Ready"]
+        let descriptions = ["working":"An assistant is working", "waiting":"An assistant is waiting while you use this Mac", "cancelling":"Interrupting current work…", "idle":"Ready"]
         activityItem?.title = descriptions[state] ?? "Ready"
+        activityItem?.isHidden = state == "idle"
+        interruptItem?.isHidden = state == "idle"
         // A menu-bar indicator cannot cover the selected window's captured content.
         showMark(state:state,description:descriptions[state] ?? "Ready")
     }
@@ -259,6 +268,8 @@ final class AmplifierReachLauncher: NSObject, NSApplicationDelegate {
             }
         }
     }
+    // Asked each time the menu opens, so the entry goes away once access is complete.
+    func menuNeedsUpdate(_ menu: NSMenu) { accessItem?.isHidden = nextMissingPermission() == nil }
     @objc func quitReach() { NSApplication.shared.terminate(nil) }
     func applicationWillTerminate(_ notification:Notification) {
         closing = true

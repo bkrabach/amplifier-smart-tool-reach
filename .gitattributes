@@ -2,3 +2,4 @@
 # carries the same bytes as one built elsewhere, and the companion reports the same
 # build stamp everywhere.
 * text=auto eol=lf
+*.png binary
