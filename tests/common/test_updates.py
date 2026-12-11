@@ -189,6 +189,73 @@ def test_a_new_version_that_does_not_start_is_taken_back_out(tmp_path):
     assert sorted(p.name for p in installed.parent.iterdir() if p.is_dir()) == ["amplifier-reach"]
 
 
+def held(monkeypatch, refuse):
+    """Folders that Windows will not rename for a while: `refuse(name)` says how often a folder of that name is refused."""
+    from pathlib import Path
+
+    real, refused = Path.rename, {}
+
+    def rename(self, target):
+        refused[self.name] = refused.get(self.name, 0) + 1
+        if refused[self.name] <= refuse(self.name):
+            raise PermissionError(5, "Access is denied", str(self))
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    return refused
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The stand-in program is a shell script")
+def test_a_folder_that_something_still_holds_is_waited_for(tmp_path, monkeypatch):
+    installed = package(tmp_path / "apps/amplifier-reach", "1.0.0")
+    staged = package(tmp_path / "state/updates/1.1.0/unpacked/amplifier-reach", "1.1.0")
+    # As on Windows right after the copy: a scanner has the new files open, and a connector has the old ones.
+    refused = held(monkeypatch, lambda name: 3 if name.endswith(".new-1.1.0") else 2 if name == "amplifier-reach" else 0)
+    outcome = updates.apply(installed=installed, staged=staged, state_dir=tmp_path / "state", old_pids=[],
+                            from_version="1.0.0", to_version="1.1.0", remote=False, port=7331, log=lambda *a: None,
+                            patience=20)
+    assert outcome["status"] == "installed" and (installed / "VERSION").read_text() == "1.1.0"
+    assert refused == {"amplifier-reach": 3, "amplifier-reach.new-1.1.0": 4}
+    assert (installed.parent / "amplifier-reach.rollback-1.0.0" / "VERSION").read_text() == "1.0.0"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The stand-in program is a shell script")
+def test_when_the_new_folder_stays_held_the_old_one_is_put_back_and_started(tmp_path, monkeypatch):
+    installed = package(tmp_path / "apps/amplifier-reach", "1.0.0")
+    staged = package(tmp_path / "state/updates/1.1.0/unpacked/amplifier-reach", "1.1.0")
+    said = []
+    # The new folder is never let go of; the folder set aside is held for a moment too.
+    held(monkeypatch, lambda name: 10**6 if name.endswith(".new-1.1.0") else 3 if name.endswith(".rollback-1.0.0") else 0)
+    monkeypatch.setattr(updates, "move_folder", lambda source, target, seconds, between=None, real=updates.move_folder:
+                        real(source, target, min(seconds, 3), between))
+    outcome = updates.apply(installed=installed, staged=staged, state_dir=tmp_path / "state", old_pids=[],
+                            from_version="1.0.0", to_version="1.1.0", remote=False, port=7331, log=said.append, patience=4)
+    assert outcome["status"] == "not_installed" and "could not be put in place" in outcome["reason"]
+    assert (installed / "VERSION").read_text() == "1.0.0"
+    assert (installed.parent / "starts-1.0.0").read_text() == "started\n"  # the version before runs again
+    assert sorted(p.name for p in installed.parent.iterdir() if p.is_dir()) == ["amplifier-reach"]
+    assert "the version before is back under its name: renamed" in said
+    assert json.loads((tmp_path / "state/updates/result.json").read_text())["status"] == "not_installed"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The stand-in program is a shell script")
+def test_an_old_folder_that_cannot_be_renamed_back_is_copied_back(tmp_path, monkeypatch):
+    installed = package(tmp_path / "apps/amplifier-reach", "1.0.0")
+    staged = package(tmp_path / "state/updates/1.1.0/unpacked/amplifier-reach", "1.1.0")
+    said = []
+    held(monkeypatch, lambda name: 10**6 if name.endswith((".new-1.1.0", ".rollback-1.0.0")) else 0)
+    monkeypatch.setattr(updates, "move_folder", lambda source, target, seconds, between=None, real=updates.move_folder:
+                        real(source, target, min(seconds, 2), between))
+    outcome = updates.apply(installed=installed, staged=staged, state_dir=tmp_path / "state", old_pids=[],
+                            from_version="1.0.0", to_version="1.1.0", remote=False, port=7331, log=said.append, patience=4)
+    assert outcome["status"] == "not_installed"
+    # Nothing could be renamed any more, so the program was copied back to where it runs from, and started.
+    assert (installed / "VERSION").read_text() == "1.0.0" and (installed / "amplifier-reach").is_file()
+    assert (installed.parent / "starts-1.0.0").read_text() == "started\n"
+    assert "the version before is back under its name: copied" in said
+    assert (installed.parent / "amplifier-reach.rollback-1.0.0" / "VERSION").read_text() == "1.0.0"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="The stand-in program is a shell script")
 def test_nothing_is_changed_while_the_old_helper_still_runs(tmp_path):
     installed = package(tmp_path / "apps/amplifier-reach", "1.0.0")

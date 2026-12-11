@@ -236,6 +236,42 @@ def copy_folder(source_folder, destination):
         shutil.copytree(source_folder, destination, symlinks=True)
 
 
+def move_folder(source, target, seconds, between=None):
+    """Give a folder another name, trying again while something still holds its files.
+
+    Windows refuses to rename a folder while a file in it is open. A virus scanner and the search
+    index open files that were just copied or moved, and a program's files stay held for a moment
+    after it ends, so a refusal usually passes within seconds. `between` runs before each further
+    try; the exchange uses it to end a connector that a connected browser started in the meantime.
+    """
+    until = time.monotonic() + seconds
+    while True:
+        try:
+            source.rename(target)
+            return
+        except OSError:
+            if time.monotonic() >= until:
+                raise
+            if between:
+                between()
+            time.sleep(0.5)
+
+
+def put_back(aside, installed, seconds):
+    """The version that ran must stand under its name again, whatever holds its folder.
+
+    It is renamed back. If that stays refused it is copied back, which needs only to read it, and
+    the folder set aside stays where it is. Returns how it was done.
+    """
+    try:
+        move_folder(aside, installed, seconds)
+        return "renamed"
+    except OSError:
+        shutil.rmtree(installed, ignore_errors=True)  # what an earlier try may have left under the name
+        copy_folder(aside, installed)
+        return "copied"
+
+
 def _alive(pid):
     if not pid:
         return False
@@ -374,27 +410,25 @@ def apply(*, installed, staged, state_dir, old_pids, from_version, to_version, r
     if any(_alive(pid) for pid in old_pids):
         return finish("not_installed", reason="The running helper did not end, so nothing was changed.")
     stop_programs(installed)
+    hold = max(20, patience)  # how long a folder that something still holds is waited for
     try:
         if arriving.exists():
             shutil.rmtree(arriving)
         copy_folder(staged, arriving)
         for older in installed.parent.glob(installed.name + ".rollback-*"):
             shutil.rmtree(older, ignore_errors=True)
-        last = None
-        for _ in range(40):  # Windows lets go of a program's files a moment after it ends
-            try:
-                installed.rename(aside)
-                last = None
-                break
-            except OSError as error:
-                last = error
-                time.sleep(0.5)
-        if last:
-            raise last
-        arriving.rename(installed)
+        # A connected browser starts its connector again as soon as it ends; it is ended again between tries.
+        move_folder(installed, aside, 20, between=lambda: stop_programs(installed, seconds=5))
+        # The copy is new to a virus scanner and the search index. They let go of it within seconds.
+        move_folder(arriving, installed, hold)
     except Exception as error:  # noqa: BLE001 - whatever stopped the exchange, the old folder must run again
-        if not installed.exists() and aside.exists():
-            aside.rename(installed)
+        log(f"the new files could not be put in place: {error}")
+        try:
+            if not installed.exists() and aside.exists():
+                log(f"the version before is back under its name: {put_back(aside, installed, hold)}")
+        except Exception as second:  # noqa: BLE001 - nothing more can be done from here; say what is where
+            return finish("failed", reason=f"The new files could not be put in place ({error}), and the version before "
+                                           f"could not be put back ({second}). It is in {aside.name}, beside where the program was.")
         shutil.rmtree(arriving, ignore_errors=True)
         _start(installed, state_dir, remote=remote, port=port)
         return finish("not_installed", reason=f"The new files could not be put in place: {error}")
@@ -406,10 +440,10 @@ def apply(*, installed, staged, state_dir, old_pids, from_version, to_version, r
     failed = installed.with_name(installed.name + f".failed-{to_version}")
     shutil.rmtree(failed, ignore_errors=True)
     try:
-        installed.rename(failed)
-        aside.rename(installed)
+        move_folder(installed, failed, hold, between=lambda: stop_programs(installed, seconds=5))
+        log(f"the version before is back under its name: {put_back(aside, installed, hold)}")
         shutil.rmtree(failed, ignore_errors=True)
-    except OSError as error:
+    except Exception as error:  # noqa: BLE001 - said in the result; the next helper start reads it
         return finish("failed", reason=f"The new version did not start and the old one could not be put back: {error}")
     _start(installed, state_dir, remote=remote, port=port)
     return finish("rolled_back", reason="The new version did not start; the version before it runs again.",
