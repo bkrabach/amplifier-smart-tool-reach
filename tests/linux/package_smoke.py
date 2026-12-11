@@ -121,9 +121,9 @@ def main():
         report["checks"]["browser_only_scope"] = True
         # A program started through the packaged helper looks for its libraries where the
         # system keeps them, not in the helper's bundled folder.
-        started = call("process.run", {"argv": ["/bin/sh", "-c", "printf %s \"${LD_LIBRARY_PATH-unset}\""]})
-        started = started.get("result", started)
-        assert started["stdout"] == "unset", started
+        child = call("process.run", {"argv": ["/bin/sh", "-c", "printf %s \"${LD_LIBRARY_PATH-unset}\""]})
+        child = child.get("result", child)
+        assert child["stdout"] == "unset", child
         report["checks"]["started_programs_do_not_get_the_bundled_library_folder"] = True
         desktop = call("environment.create", {"name": "package-proof", "width": 1440, "height": 1000})[
             "result"
