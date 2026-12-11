@@ -41,6 +41,8 @@ class Engine:
         self._browser_stop_snapshot = ContextVar("reach_browser_stop_snapshot", default=None)
         # Which link a request came through, so that activity and jobs can say who started them.
         self._caller = ContextVar("reach_caller", default=None)
+        # The operation whose own steps are running, so that status lists it once, not step by step.
+        self._part_of = ContextVar("reach_part_of", default=None)
         seen = self.store.get("link_seen", {})
         self._link_seen = dict(seen) if isinstance(seen, dict) else {}
         self._link_seen_saved = 0.0
@@ -186,7 +188,9 @@ class Engine:
         validate_access_mode(mode)
         if mode == "full-computer":
             return
-        allowed = (method.startswith("browser.") and method != "browser.extension.setup") or method in {
+        allowed = (
+            method.startswith("browser.") and method not in {"browser.extension.setup", "browser.extension.load"}
+        ) or method in {
             "system.info",
             "system.capabilities",
             "system.connection",
@@ -342,9 +346,10 @@ class Engine:
         params = dict(params or {})
         self._authorize(method, params, access_mode)
         request_id = request_id or uuid.uuid4().hex
-        active = method.endswith(".action") or method in {"process.run", "control.wait_ready", "browser.open"}
+        active = method.endswith(".action") or method in {
+            "process.run", "control.wait_ready", "browser.open", "browser.extension.load"}
         if active:
-            target = params.get("target", {})
+            target = {"title": "Edge setup"} if method == "browser.extension.load" else params.get("target", {})
             target = target if isinstance(target, dict) else {"id": target}
             scopes = [str(target.get("id", "device"))]
             if method.startswith("browser.") or params.get("route") == "browser":
@@ -360,6 +365,8 @@ class Engine:
                 "started": time.time(),
                 "link": link,
             }
+            if self._part_of.get():
+                self._running[request_id]["part_of"] = self._part_of.get()
             self._indicate("begin", target, request_id)
         try:
             return await self._execute(method, params, request_id=request_id, access_mode=access_mode)
@@ -468,7 +475,8 @@ class Engine:
                 "activity": [
                     {key: item for key, item in value.items() if key != "link" or access_mode == "full-computer"}
                     for value in self._running.values()
-                    if scope == "device" or scope in value["scopes"]
+                    # A step of a listed operation is not listed beside it.
+                    if (scope == "device" and not value.get("part_of")) or scope in value["scopes"]
                 ],
             }
             if access_mode == "full-computer":
@@ -486,6 +494,8 @@ class Engine:
             return await self.acall(route + ".observe", params, access_mode=access_mode)
         if method == "operations.batch":
             return await self._batch(params, request_id, access_mode, entry_snapshot)
+        if method == "browser.extension.load":
+            return await self._load_extension(params, request_id, access_mode)
         if method == "control.wait_ready":
             route = params.get("route")
             if route not in {"desktop", "browser"}:
@@ -1049,6 +1059,86 @@ class Engine:
         }
         self.store.finish_operation(request_id, receipt)
         return receipt
+
+    async def _load_extension(self, params, request_id, mode):
+        """Stage the companion, then put it into one Edge profile with this helper's own desktop operations."""
+        from amplifier_reach import edge_setup
+        from amplifier_reach.browser import installed_edge
+        from amplifier_reach.browser_host import discover_profiles
+        from amplifier_reach.setup import setup_extension
+
+        budget = params.get("wait_seconds", 75)
+        if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not 10 <= budget <= 300:
+            raise AmplifierReachError(
+                "invalid_request", "wait_seconds is a number from 10 to 300.", details={"effect": "none"}
+            )
+        replay = self.store.begin_operation(request_id, "browser.extension.load", params, mode)
+        if replay is not None:
+            return replay
+        part = self._part_of.set(request_id)
+        try:
+            staged = await self._invoke(setup_extension, self.store.path)
+            folder = Path(staged["extension_directory"])
+            try:
+                backend = self.native()
+            except Exception:  # no native control on this system
+                backend = None
+            look = getattr(backend, "edge_setup", None)
+            program = installed_edge()
+            found = discover_profiles()
+            wanted = params.get("profile_directory", found[0]["profile_directory"] if len(found) == 1 else None)
+            profile = next((item for item in found if item["profile_directory"] == wanted), None)
+            if look is None:
+                result = edge_setup.not_finished("unsupported")
+            elif program is None:
+                result = edge_setup.not_finished("edge_missing")
+            elif profile is None:
+                raise AmplifierReachError(
+                    "invalid_request",
+                    "Name one Edge profile by the profile_directory that browser.profiles lists for it.",
+                    details={"effect": "none", "profile_directories": [item["profile_directory"] for item in found]},
+                )
+            elif not (await self._invoke(backend.capabilities)).get("ready", True):
+                result = edge_setup.not_finished("screen_locked")
+            else:
+                broker = self.browsers().extension
+                self._running[request_id]["state"] = "working"
+
+                async def call(method, arguments):
+                    return await self.acall(method, arguments, access_mode=mode)
+
+                result = await edge_setup.load(
+                    call,
+                    look,
+                    profile_directory=profile["profile_directory"],
+                    folder=folder,
+                    program=program,
+                    page=folder.parent / "edge-setup.html",
+                    connected=broker.connections,
+                    budget=float(budget),
+                )
+                if len(result.get("profile_ids") or []) == 1:
+                    # Which of Edge's profiles this companion identity lives in is known from here on.
+                    broker.associate(result["profile_ids"][0], profile)
+            if profile is not None:
+                result |= {"profile_directory": profile["profile_directory"], "label": profile["label"]}
+            receipt = {
+                "request_id": request_id,
+                "device_id": self.store.get("device_id"),
+                "result": result | {"extension_directory": str(folder)},
+            }
+            self.store.finish_operation(request_id, receipt)
+            return receipt
+        except BaseException as error:
+            failure = (
+                error.as_dict()
+                if isinstance(error, AmplifierReachError)
+                else {"code": "operation_failed", "message": str(error)}
+            )
+            self.store.finish_operation(request_id, {"error": failure}, "uncertain")
+            raise
+        finally:
+            self._part_of.reset(part)
 
     def close(self):
         """Close the caller loop. Retained desktop processes remain available."""

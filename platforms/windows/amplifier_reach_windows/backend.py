@@ -311,6 +311,13 @@ class WindowsBackend:
         sig(self.k, "GlobalUnlock", W.BOOL, [W.HGLOBAL])
         sig(self.k, "GlobalFree", W.HGLOBAL, [W.HGLOBAL])
 
+    @property
+    def edge_setup(self):
+        """How Edge's setup controls are recognised here; used by amplifier_reach.edge_setup."""
+        from . import edge_setup
+
+        return edge_setup
+
     def set_cancel_event(self, event: threading.Event):
         self._cancel = event
 

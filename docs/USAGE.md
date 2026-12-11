@@ -251,7 +251,18 @@ does not come back after sign-in although the status says `enabled`, look there.
 
 ## Existing Edge profiles and browser investigation
 
-Run `amplifier-reach setup extension` on the target. It stages the bundled
+On Windows, `browser.extension.load` connects one Edge profile without anyone
+clicking through Edge: give it the `profile_directory` of a profile that
+`browser.profiles` lists as discovered, or press **Set up** beside that profile
+on the first screen. It uses the device's screen for a few seconds, yields to
+the person and stops on Interrupt. Its result is `connected`, or `not_finished`
+with what remains to be done by hand.
+
+```bash
+amplifier-reach --device desk call browser.extension.load --params '{"profile_directory":"Default"}'
+```
+
+Elsewhere, run `amplifier-reach setup extension` on the target. It stages the bundled
 companion and registers its native messaging host. Load that folder in each
 chosen Edge profile using the supported **Extensions → Developer mode → Load
 unpacked** flow. An authorized native agent can operate those visible controls.
@@ -260,7 +271,10 @@ Verify the profile handshake with `browser.profiles`; files on disk alone do not
 mean it is connected. See [agent setup](AGENT_SETUP.md).
 
 `browser.profiles` distinguishes discovered installation metadata from connected
-runtime profiles. `browser.targets` includes connected tabs. The extension uses
+runtime profiles. A profile that `browser.extension.load` set up is matched: its
+discovered row carries `companion` and its connected row carries `edge_profile`.
+The companion cannot tell which Edge profile it is in, so one loaded by hand
+stays unmatched. `browser.targets` includes connected tabs. The extension uses
 background browser APIs where possible and attaches the debugger only for
 capabilities that need it. The browser may show its own debugging indication while
 attached. One operation interface reports the route, document and available data.

@@ -259,7 +259,22 @@ both the dialog's disappearance and a successful capture. A failed application
 window lookup does not by itself mean a person must intervene. If the available
 OS controls genuinely require the person, ask only for that remaining action.
 
-For existing Edge profiles:
+For existing Edge profiles, on Windows let Amplifier Reach do it. A person presses
+**Set up** beside a profile on the first screen; an assistant with full computer
+access calls `browser.extension.load` with the `profile_directory` that
+`browser.profiles` lists for the profile. The helper then stages the companion,
+opens one new Edge window in that profile, turns on Developer mode when it is
+off, loads the staged folder through Edge's own Extensions page, waits for the
+profile to connect and closes its window. It does this with its ordinary desktop
+operations and no model: it waits while the person is using the computer, and an
+Interrupt ends it. The screen must be unlocked. The result says `connected`, or
+`not_finished` with the reason, the steps that remain and the folder; a window
+left on the Extensions page is there for the person to finish in. The helper recognises
+the page's switch and the folder picker by identifiers that do not depend on the
+display language. "Load unpacked" has no such identifier, so with another display
+language the helper switches Developer mode to see which buttons it adds.
+
+On macOS and Linux, and wherever the result is `not_finished`, the steps are by hand:
 
 1. Start the helper and run `amplifier-reach setup extension` on the target. It
    returns the stable extension folder and registers the per-user native host.

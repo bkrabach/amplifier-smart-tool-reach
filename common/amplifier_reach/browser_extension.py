@@ -77,12 +77,44 @@ class ExtensionBroker:
     def authorize(self, token):
         return isinstance(token, str) and bool(token) and hmac.compare_digest(token, self._token)
 
+    def connections(self):
+        """Each connected companion identity with its current connection."""
+        with self._lock:
+            return {
+                p["profile_id"]: p["connection_id"]
+                for p in self._profiles.values()
+                if time.monotonic() - p["seen"] < 15
+            }
+
+    def _edge_profiles(self):
+        try:
+            known = json.loads((self.path / "edge-profiles.json").read_text())
+        except (OSError, ValueError):
+            return {}
+        return known if isinstance(known, dict) else {}
+
+    def associate(self, profile_id, discovered):
+        """Remember which of Edge's profiles a companion identity lives in.
+
+        Only this helper's own setup knows that: the companion cannot tell which profile it is in.
+        """
+        place = {key: discovered[key] for key in ("user_data_dir", "profile_directory", "label")}
+        known = {
+            identity: other
+            for identity, other in self._edge_profiles().items()
+            if (other.get("user_data_dir"), other.get("profile_directory"))
+            != (place["user_data_dir"], place["profile_directory"])
+        }
+        write_durable(self.path / "edge-profiles.json", json.dumps(known | {profile_id: place}))
+
     def profiles(self):
         from .browser_host import discover_profiles
 
+        known = self._edge_profiles()
         with self._lock:
             connected = [
                 {k: v for k, v in p.items() if k not in {"tabs", "seen"}}
+                | ({"edge_profile": known[p["profile_id"]]} if p["profile_id"] in known else {})
                 | {
                     "connected": time.monotonic() - p["seen"] < 15,
                     "status": "connected" if time.monotonic() - p["seen"] < 15 else "disconnected",
@@ -96,7 +128,15 @@ class ExtensionBroker:
                 }
                 for p in self._profiles.values()
             ]
-        return connected + discover_profiles()
+        live = {row["profile_id"]: row["connected"] for row in connected}
+        places = {(e.get("user_data_dir"), e.get("profile_directory")): identity for identity, e in known.items()}
+        discovered = discover_profiles()
+        for row in discovered:
+            identity = places.get((row["user_data_dir"], row["profile_directory"]))
+            if identity in live:
+                row["companion"] = {"profile_id": identity, "connected": live[identity]}
+                row["association"] = "Set up by Amplifier Reach; its companion identity is in companion."
+        return connected + discovered
 
     def targets(self):
         with self._lock:

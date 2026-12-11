@@ -52,6 +52,12 @@ def main():
     )
     parser.add_argument("--wsl-host", help="Also call the native helper over this address from installed WSL")
     parser.add_argument(
+        "--edge-setup",
+        action="store_true",
+        help="Also let the helper put its companion into this machine's own default Edge profile. "
+        "For a disposable machine only: it changes that profile.",
+    )
+    parser.add_argument(
         "--remote-hold-seconds", type=float, default=0, help="Bounded window for a second caller's acceptance"
     )
     args = parser.parse_args()
@@ -524,6 +530,64 @@ def main():
             asked_again=asked_again,
         )
         key("Ctrl+0")
+        if args.edge_setup:
+            # Edge as a person has it: its own default profile, already running, and never set up.
+            subprocess.run(
+                ["reg.exe", "add", r"HKLM\SOFTWARE\Policies\Microsoft\Edge", "/v", "HideFirstRunExperience",
+                 "/t", "REG_DWORD", "/d", "1", "/f"],
+                capture_output=True,
+                check=False,
+            )
+            own_edge = subprocess.Popen(
+                [str(edge_path), "--no-first-run", "--no-default-browser-check", "--new-window", "about:blank"]
+            )
+            with edge_pid_path.open("a") as stream:
+                stream.write(json.dumps({"pid": own_edge.pid}) + "\n")
+            listed = wait_for(
+                lambda: [p for p in call("browser.profiles") if p.get("status") == "discovered"],
+                "Edge's own profile in the profile list",
+                timeout=90,
+            )
+            directory = listed[0]["profile_directory"]
+            began = time.monotonic()
+            setup = call("browser.extension.load", {"profile_directory": directory})["result"]
+            report["edge_setup"] = {
+                **{key: value for key, value in setup.items() if key != "extension_directory"},
+                "seconds": round(time.monotonic() - began, 1),
+                "profiles_listed": len(listed),
+            }
+            if setup["status"] != "connected":
+                # What Edge showed, so that the recognition can be corrected from this one run.
+                shown = []
+                for number, window in enumerate(
+                    t for t in call("desktop.targets") if str(t.get("app", "")).lower() == "msedge.exe"
+                ):
+                    seen = call("desktop.observe", {"target": window})
+                    (root / f"edge-setup-{number}.png").write_bytes(base64.b64decode(seen["screenshot"]["base64"]))
+                    shown.append(
+                        {
+                            "title": window.get("title"),
+                            "truncated": seen["accessibility"].get("truncated"),
+                            "controls": [
+                                [n.get("depth"), str(n.get("control_type"))[12:], n.get("automation_id"),
+                                 str(n.get("name"))[:40], [str(x)[:6] for x in n.get("patterns") or []]]
+                                for n in seen["accessibility"].get("nodes", [])
+                            ],
+                        }
+                    )
+                report["edge_setup"]["windows"] = shown
+                raise AssertionError(f"Edge setup did not finish: {setup['reason']}: {setup['message']}")
+            rows = call("browser.profiles")
+            connected = [p for p in rows if p.get("connected")]
+            assert len(connected) == 1, rows
+            assert connected[0]["edge_profile"]["profile_directory"] == directory, connected
+            assert [p["companion"]["connected"] for p in rows if p.get("companion")] == [True], rows
+            assert setup["window_closed"], setup
+            passed(
+                "installed binary puts its companion into Edge's own profile and that profile connects",
+                profile_directory=directory,
+                seconds=report["edge_setup"]["seconds"],
+            )
         report["passed"] = True
     except Exception as error:
         report["passed"] = False

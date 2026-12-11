@@ -42,7 +42,8 @@ observations from intended contracts.
 
 The first screen shows which assistant is working and lets you interrupt it,
 connects an assistant on this computer (**Connect an assistant** gives you a
-short message to hand to it), and lists the Edge profiles found here.
+short message to hand to it), and lists the Edge profiles found here. On
+Windows, **Set up** beside a profile connects it for you.
 **Settings** holds the pairing code for another computer. An installing agent
 can prepare the device using its existing SSH/native access and drive visible
 setup controls. macOS exposes its required native grants; browser-only work can

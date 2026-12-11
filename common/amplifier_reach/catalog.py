@@ -33,8 +33,25 @@ METHODS = {
             "viewer_activity": "optional activity value from control.activity for that direct viewer gesture; native activity and Stop still apply",
         },
     ),
-    "browser.profiles": ("List connected Edge profiles and separately discovered installations without waking tabs", {}),
+    "browser.profiles": (
+        "List connected Edge profiles and, separately, the profiles Edge itself lists (status discovered), without waking tabs. "
+        "A discovered profile that browser.extension.load set up carries companion, with its identity and whether it is connected; "
+        "that connected row carries edge_profile",
+        {},
+    ),
     "browser.extension.setup": ("Stage the companion extension and register its native host for the current user", {}),
+    "browser.extension.load": (
+        "Put the companion into one of the person's Edge profiles for them, so that nobody has to click through Edge's "
+        "Extensions page: stages it as browser.extension.setup does, opens one new Edge window in that profile, turns on "
+        "Developer mode when needed, loads the staged folder, waits for the profile to connect and closes its window. "
+        "It uses this device's screen with ordinary desktop operations and no model, yields to the person and stops on "
+        "Interrupt. Windows only for now. The result has status connected, or not_finished with reason, message and next "
+        "(the steps to finish by hand) plus extension_directory; on other systems reason is unsupported",
+        {
+            "profile_directory": "profile_directory of a discovered row from browser.profiles; optional when Edge has one profile",
+            "wait_seconds": "time allowed for the clicks, 10 to 300, default 75",
+        },
+    ),
     "browser.targets": ("List connected browser pages", {}),
     "browser.open": (
         "Open a separate browser and page; prefer installed Microsoft Edge, otherwise Playwright Chromium",
@@ -228,7 +245,8 @@ def assistant_guide(*, name, access_mode, program, connection_file, device, wind
         "   - browser.targets holds the browsers you opened and the tabs of the person's connected Edge profiles.",
         "     An empty list means there are none of either yet; it says nothing about other browsers they have open.",
         "   - For web work open your own browser with browser.open, unless the person asked for their own signed-in",
-        "     Edge. browser.profiles lists their Edge profiles and says which are connected; only those can be used.",
+        "     Edge. browser.profiles lists their Edge profiles and says which are connected; only those can be used."
+        + (" On Windows browser.extension.load connects one for them." if full else ""),
         "   - Observe, act, observe again" + (" (browser.observe, desktop.observe)." if full else " (browser.observe).")
         + " An action reported as dispatched is not yet a result.",
         "   - The person's keyboard and mouse come first. When an action is refused because they are active, wait,",

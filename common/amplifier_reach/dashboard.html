@@ -597,7 +597,8 @@
           <div id="profileList"></div>
           <button id="connectProfile">Connect an Edge profile</button>
           <div id="profileSetup" class="hidden">
-            <p>Amplifier Reach prepared the extension. In the Edge profile you want to connect, open Extensions, turn on Developer mode, then choose Load unpacked and select this folder. An agent with full computer access can do these steps for you.</p>
+            <p id="profileSetupWhy"></p>
+            <p>To finish by hand: in the Edge profile you want to connect, open Extensions, turn on Developer mode, then choose Load unpacked and select this folder.</p>
             <code id="extensionFolder"></code>
             <p id="profileState" role="status">Waiting for the profile to connect…</p>
           </div>
@@ -1048,10 +1049,12 @@
       async function profiles() {
         const answer = await call("browser.profiles");
         const list = Array.isArray(answer) ? answer : answer.profiles || [];
-        const connected = list.filter((x) => x.connected), names = new Set(connected.map((x) => x.label));
-        // A profile Edge lists is not yet matched to a connected one, so one with a connected one's name is left out.
-        const found = list.filter((x) => !x.connected && !names.has(x.label));
-        const key = JSON.stringify([connected.map((x) => x.label), found.map((x) => x.label)]);
+        // A connected profile that Amplifier Reach set up itself is known by Edge's own name for it.
+        const named = (x) => x.edge_profile?.label || x.label || "Edge profile";
+        const connected = list.filter((x) => x.connected), names = new Set(connected.map(named));
+        // One that Edge lists is left out when its own companion is connected, or when a connected one has its name.
+        const found = list.filter((x) => !x.connected && !x.companion?.connected && !names.has(x.label));
+        const key = JSON.stringify([connected.map(named), found.map((x) => x.label)]);
         if (!$("profileSetup").classList.contains("hidden") && connected.length)
           $("profileState").textContent = connected.length + " Edge profile(s) connected.";
         if (key === profileKey) return;
@@ -1059,14 +1062,14 @@
         const rows = [...connected, ...found].map((item) => {
           const row = document.createElement("div"), label = document.createElement("span");
           row.className = "link-row";
-          label.textContent = (item.label || "Edge profile") + (item.connected ? " · connected" : "");
+          label.textContent = named(item) + (item.connected ? " · connected" : "");
           row.append(label);
           if (!item.connected) {
             const button = document.createElement("button");
             button.textContent = "Set up";
-            button.setAttribute("aria-label", "Set up " + (item.label || "Edge profile"));
+            button.setAttribute("aria-label", "Set up " + named(item));
             button.disabled = accessMode !== "full-computer";
-            button.onclick = () => $("connectProfile").click();
+            button.onclick = () => run(() => withButton(button, () => setUpProfile(item, label)));
             row.append(button);
           }
           return row;
@@ -1074,6 +1077,32 @@
         $("profileList").replaceChildren(...rows);
         // The general button stays for a computer whose profiles could not be listed.
         show("connectProfile", found.length === 0);
+      }
+      function byHand(why, folder) {
+        $("profileSetupWhy").textContent = why;
+        $("extensionFolder").textContent = folder;
+        $("profileState").textContent = "Waiting for the profile to connect…";
+        show("profileSetup", true);
+      }
+      // Amplifier Reach makes Edge's clicks itself where it can; otherwise the person gets the steps.
+      async function setUpProfile(item, label) {
+        const name = item.label || "Edge profile";
+        show("profileSetup", false);
+        label.textContent = name + " · setting up. Please leave the mouse and keyboard alone for a few seconds.";
+        let result;
+        try {
+          const receipt = await call("browser.extension.load", { profile_directory: item.profile_directory });
+          result = receipt.result || receipt;
+        } finally {
+          label.textContent = name;
+        }
+        if (result.status === "connected") {
+          status(name + " is connected.");
+          await profiles();
+          return;
+        }
+        byHand(result.message, result.extension_directory);
+        status("Edge setup did not finish. The steps to finish by hand are shown.");
       }
       async function refresh() {
         const picked = $("targets").value,
@@ -1336,9 +1365,7 @@
         );
       $("connectProfile").onclick = () => run(() => withButton($("connectProfile"), async () => {
         const receipt = await call("browser.extension.setup");
-        const result = receipt.result || receipt;
-        $("extensionFolder").textContent = result.extension_directory;
-        show("profileSetup", true);
+        byHand("Amplifier Reach prepared the extension.", (receipt.result || receipt).extension_directory);
         status("Extension prepared. Connect the selected Edge profile.");
       }));
       $("refresh").onclick = () => run(() => withButton($("refresh"), refresh));

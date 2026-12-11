@@ -209,7 +209,7 @@ def configure(state_dir, endpoint, executable, *, register=True, user_data_dir=N
         "native_host_manifest": str(manifest_path),
         "native_host_manifests": [str(path) for path in locations],
         "registered": register,
-        "next": "In each chosen Edge profile open edge://extensions, enable Developer mode, and Load unpacked using the extension directory. Existing pages do not need reloading.",
+        "next": "On Windows call browser.extension.load for each chosen Edge profile. Elsewhere open edge://extensions in the profile, enable Developer mode, and Load unpacked using the extension directory. Existing pages do not need reloading.",
     }
 
 

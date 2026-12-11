@@ -83,6 +83,47 @@ async def test_connected_links_show_on_the_first_screen_with_when_each_was_last_
         assert "Idle helper" not in [link["name"] for link in engine.store.links()]
 
 
+@pytest.mark.asyncio
+async def test_set_up_on_an_edge_profile_does_it_for_the_person_or_shows_the_steps(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    from amplifier_reach import edge_setup
+
+    profile = {"discovery_id": "d1", "label": "Work", "profile_directory": "Profile 1", "user_data_dir": "/edge",
+               "status": "discovered", "connected": False}
+    monkeypatch.setattr("amplifier_reach.browser_host.discover_profiles", lambda user_data_dir=None: [dict(profile)])
+    async with dashboard(tmp_path) as (page, engine, _, _):
+        asked, gate = [], threading.Event()
+
+        async def load(params, request_id, mode):
+            asked.append(params)
+            if len(asked) == 1:  # a system where Amplifier Reach cannot make the clicks
+                return {"result": edge_setup.not_finished("unsupported") | {"extension_directory": "/state/extension"}}
+            await asyncio.to_thread(gate.wait, 20)
+            broker = engine.browsers().extension
+            broker.exchange({"profile_id": "companion-1", "connection_id": "c1", "label": "Edge profile"})
+            broker.associate("companion-1", profile)
+            return {"result": {"status": "connected", "profile_ids": ["companion-1"], "window_closed": True}}
+
+        engine._load_extension = load
+        row = page.locator("#profileList .link-row").filter(has_text="Work")
+        button = row.get_by_role("button", name="Set up Work")
+        await expect(page.locator("#profileSetup")).to_be_hidden()
+        await button.click()
+        await expect(page.locator("#profileSetupWhy")).to_have_text(edge_setup.MESSAGES["unsupported"])
+        await expect(page.locator("#profileSetup")).to_contain_text("Load unpacked")
+        await expect(page.locator("#extensionFolder")).to_have_text("/state/extension")
+        # Where it can, the person is told to keep their hands off, and the profile ends up connected under Edge's name.
+        await button.click()
+        await expect(row).to_contain_text("setting up. Please leave the mouse and keyboard alone")
+        await expect(page.locator("#profileSetup")).to_be_hidden()
+        gate.set()
+        await expect(row).to_have_text("Work · connected", timeout=10000)
+        await expect(page.locator("#status")).to_have_text("Work is connected.")
+        assert asked == [{"profile_directory": "Profile 1"}] * 2
+
+
 def test_the_message_for_an_assistant_needs_full_computer_access(tmp_path):
     from amplifier_reach.engine import Engine
     from test_caller_setup import Native
