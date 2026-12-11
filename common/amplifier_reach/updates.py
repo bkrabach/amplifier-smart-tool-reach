@@ -1,0 +1,657 @@
+"""Find a newer release of this program and install it.
+
+Plain code. Nothing here calls a model, the GitHub API or anything that needs an account: the
+check reads the checksum list that every release publishes at a public download address, and
+an update is the release's own package for this system, checked against that list.
+
+A packaged installation replaces itself. The new package is unpacked beside the state, and its
+own program then does the exchange from there: it waits for the running helper to end, sets
+the installed folder aside, puts the new one in its place and starts it. If the new helper
+does not answer, the folder that was set aside goes back and is started again.
+"""
+
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+from amplifier_reach import __version__
+from amplifier_reach.errors import AmplifierReachError
+from amplifier_reach.state import write_durable
+
+RELEASES = "https://github.com/bkrabach/amplifier-smart-tool-reach/releases"
+SUMS = "SHA256SUMS.txt"
+DEFAULTS = {"automatic": True, "interval_minutes": 60}
+INTERVAL_MINUTES = (15, 24 * 60)  # daily is the longest a person can choose
+PACKAGE_BYTES = 600 * 1024 * 1024
+QUIET_SECONDS = 60  # no assistant work for this long before an update installs by itself
+WHEEL = re.compile(r"^amplifier_smart_tool_reach-(\d+\.\d+\.\d+)-py3-none-any\.whl$")
+
+
+def source():
+    """Where releases are read from. Another address is for trying an update before it is published."""
+    return (os.environ.get("AMPLIFIER_REACH_RELEASES") or RELEASES).rstrip("/")
+
+
+def current():
+    """The version an update is measured against. A trial can pose as an older one to update to itself."""
+    return os.environ.get("AMPLIFIER_REACH_UPDATE_AS") or __version__
+
+
+def _plain_environment():
+    """The environment for the version that takes over: without what only a trial sets for the old one."""
+    return {name: value for name, value in os.environ.items() if name != "AMPLIFIER_REACH_UPDATE_AS"}
+
+
+def numbers(version):
+    """A release version as numbers that compare, or None for anything that is not X.Y.Z."""
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(version or "").strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def newer(candidate, than=None):
+    a, b = numbers(candidate), numbers(than or current())
+    return bool(a and b and a > b)
+
+
+def build():
+    """What this package says it was built for, or None for a source installation."""
+    try:
+        return json.loads(Path(__file__).with_name("build-info.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def package_name(version, system=None, architecture=None):
+    """The release file that holds this program for this system, or None where there is none."""
+    system = system or platform.system()
+    machine = (architecture or (build() or {}).get("architecture") or platform.machine()).lower()
+    arm = machine in {"arm64", "aarch64"}
+    if machine not in {"arm64", "aarch64", "x86_64", "amd64"}:
+        return None
+    if system == "Linux":
+        return f"amplifier-reach-linux-{'aarch64' if arm else 'x86_64'}.tar.gz"
+    if system == "Windows":
+        return f"amplifier-reach-windows-{'arm64' if arm else 'x86_64'}.zip"
+    if system == "Darwin":
+        return f"amplifier-reach-{version}-macos-{'arm64' if arm else 'x86_64'}.zip"
+    return None
+
+
+def installed_folder():
+    """The folder a packaged installation runs from and an update replaces, or None.
+
+    On macOS that is the application; elsewhere it is the folder that holds the program.
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    program = Path(sys.executable).absolute()
+    if sys.platform == "darwin":
+        bundles = [parent for parent in program.parents if parent.suffix == ".app"]
+        return bundles[-1] if bundles else None
+    return program.parent
+
+
+def program_in(folder):
+    """The command-line program inside an installed or unpacked folder."""
+    folder = Path(folder)
+    if folder.suffix == ".app":
+        return folder / "Contents/Resources/runner/amplifier-reach"
+    return folder / ("amplifier-reach.exe" if os.name == "nt" else "amplifier-reach")
+
+
+def fetch(url, limit, *, to=None):
+    """Read a public file. With ``to`` it is written there and its SHA-256 is returned."""
+    request = Request(url, headers={"User-Agent": "amplifier-reach/" + __version__, "Accept": "*/*"})
+    digest, size = hashlib.sha256(), 0
+    try:
+        with urlopen(request, timeout=60) as response:  # noqa: S310 - the address is this project's releases
+            sink = open(to, "wb") if to else None
+            chunks = []
+            try:
+                while block := response.read(1024 * 1024):
+                    size += len(block)
+                    if size > limit:
+                        raise AmplifierReachError("update_failed", "The download is larger than a release file can be.")
+                    digest.update(block)
+                    (sink.write(block) if sink else chunks.append(block))
+            finally:
+                if sink:
+                    sink.close()
+    except AmplifierReachError:
+        raise
+    except Exception as error:  # noqa: BLE001 - every network failure reads the same to a person
+        raise AmplifierReachError(
+            "update_unreachable",
+            "The release address did not answer. This computer may be offline; the next check tries again.",
+            details={"cause": str(error)[:200]},
+        ) from error
+    return digest.hexdigest() if to else b"".join(chunks)
+
+
+def read_sums(text):
+    """The names and SHA-256 values of a release's checksum list, and the version it belongs to."""
+    sums = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+            sums[parts[1].lstrip("*")] = parts[0]
+    version = next((m.group(1) for name in sums if (m := WHEEL.match(name))), None)
+    if not version:
+        raise AmplifierReachError("update_failed", "The release's checksum list does not name a version.")
+    return {"version": version, "sums": sums}
+
+
+def latest():
+    """The newest published release: its version and checksums. One request, no account."""
+    return read_sums(fetch(f"{source()}/latest/download/{SUMS}", 1024 * 1024).decode("utf-8", "replace"))
+
+
+def _safe_members(names, folder):
+    root = Path(folder).resolve()
+    for name in names:
+        target = (root / name).resolve()
+        if target != root and root not in target.parents:
+            raise AmplifierReachError("update_failed", "The release package holds a path outside its own folder.")
+
+
+def unpack(archive, folder):
+    """Unpack a release package into an empty folder and return the installable folder inside it."""
+    archive, folder = Path(archive), Path(folder)
+    folder.mkdir(parents=True, exist_ok=False)
+    if archive.name.endswith(".tar.gz"):
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(folder, filter="data")
+    elif sys.platform == "darwin":
+        # ditto keeps what an application needs to stay validly signed.
+        done = subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), str(folder)], capture_output=True, text=True)
+        if done.returncode:
+            raise AmplifierReachError("update_failed", "The release package could not be unpacked.",
+                                      details={"cause": done.stderr[-300:]})
+    else:
+        with zipfile.ZipFile(archive) as bundle:
+            _safe_members(bundle.namelist(), folder)
+            bundle.extractall(folder)
+    found = [item for item in folder.iterdir() if item.is_dir() and program_in(item).is_file()]
+    if len(found) != 1:
+        raise AmplifierReachError("update_failed", "The release package does not hold the program where it is expected.")
+    return found[0]
+
+
+def _team(application):
+    done = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=4", str(application)], capture_output=True, text=True)
+    match = re.search(r"^TeamIdentifier=(\S+)$", done.stderr, re.M)
+    return match.group(1) if done.returncode == 0 and match else None
+
+
+def same_maker(new, installed):
+    """On macOS: the new application is validly signed by the developer of the installed one and notarized."""
+    if sys.platform != "darwin":
+        return True
+    valid = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(new)], capture_output=True)
+    accepted = subprocess.run(["/usr/sbin/spctl", "--assess", "--type", "execute", str(new)], capture_output=True)
+    ours, theirs = _team(installed), _team(new)
+    return valid.returncode == 0 and accepted.returncode == 0 and bool(ours) and ours == theirs and ours != "not"
+
+
+def copy_folder(source_folder, destination):
+    if sys.platform == "darwin":
+        subprocess.run(["/usr/bin/ditto", str(source_folder), str(destination)], check=True)
+    else:
+        shutil.copytree(source_folder, destination, symlinks=True)
+
+
+def _alive(pid):
+    if not pid:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))  # query limited information
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return code.value == 259  # still active
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # A finished child that nobody collected still answers; its state says it has ended.
+    try:
+        return Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
+
+
+def _start(folder, state_dir, *, remote, port):
+    """Start the helper of an installed folder the way a quiet start does."""
+    if Path(folder).suffix == ".app":
+        arguments = ["--quiet", *(["--remote"] if remote else []), "--state-dir", str(state_dir)]
+        subprocess.run(["/usr/bin/open", "-g", str(folder), "--args", *arguments], check=False)
+        return
+    command = [str(program_in(folder)), "--state-dir", str(state_dir), "installation", "ensure",
+               *(["--remote"] if remote else []), "--port", str(port)]
+    subprocess.run(command, cwd=str(Path.home()), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=False, timeout=150, env=_plain_environment())
+
+
+def _answers(folder, state_dir, version, seconds=90):
+    """Whether the helper on this state answers as ``version`` within the time."""
+    until = time.monotonic() + seconds
+    command = [str(program_in(folder)), "--state-dir", str(state_dir), "--local", "call", "system.info"]
+    while time.monotonic() < until:
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+                                  cwd=str(Path.home()))
+            if done.returncode == 0 and json.loads(done.stdout).get("version") == version:
+                return True
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        time.sleep(1)
+    return False
+
+
+def running_from(folder):
+    """The processes whose program lives in this folder, other than this one."""
+    root = str(Path(folder).resolve())
+    found = []
+    try:
+        if os.name == "nt":
+            script = ("Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and "
+                      "$_.ExecutablePath.StartsWith($env:AMPLIFIER_REACH_FOLDER + '\\', [StringComparison]::OrdinalIgnoreCase) } "
+                      "| ForEach-Object { $_.ProcessId }")
+            done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                                  capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
+                                  env={**os.environ, "AMPLIFIER_REACH_FOLDER": root})
+            found = [int(word) for word in done.stdout.split() if word.isdigit()]
+        elif sys.platform == "darwin":
+            done = subprocess.run(["/bin/ps", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=30)
+            for line in done.stdout.splitlines():
+                pid, _, program = line.strip().partition(" ")
+                if pid.isdigit() and program.strip().startswith(root + "/"):
+                    found.append(int(pid))
+        else:
+            for entry in Path("/proc").iterdir():
+                if entry.name.isdigit():
+                    try:
+                        if os.readlink(entry / "exe").startswith(root + "/"):
+                            found.append(int(entry.name))
+                    except OSError:
+                        continue
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return [pid for pid in found if pid != os.getpid()]
+
+
+def stop_programs(folder, seconds=15):
+    """End what still runs from a folder: the browser's connectors, the native helper, a helper that hangs.
+
+    A folder cannot be set aside on Windows while a program runs from it, and what ran from the
+    old version should not go on beside the new one. Connected browsers start their connector again.
+    """
+    pids = running_from(folder)
+    for pid in pids:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+        else:
+            try:
+                os.kill(pid, 15)
+            except OSError:
+                pass
+    until = time.monotonic() + seconds
+    while time.monotonic() < until and any(_alive(pid) for pid in pids):
+        time.sleep(0.25)
+    for pid in pids:
+        if os.name != "nt" and _alive(pid):
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
+    return len(pids)
+
+
+def apply(*, installed, staged, state_dir, old_pids, from_version, to_version, remote, port, log=print, patience=90):
+    """Exchange the installed folder for the staged one. Runs in the staged program, not in the old helper.
+
+    Returns what happened as a dictionary and writes the same to the state's ``updates/result.json``,
+    where the helper that runs afterwards finds it.
+    """
+    installed, staged, state_dir = Path(installed), Path(staged), Path(state_dir)
+    result = {"from": from_version, "to": to_version, "at": time.time()}
+    arriving = installed.with_name(installed.name + f".new-{to_version}")
+    aside = installed.with_name(installed.name + f".rollback-{from_version}")
+
+    def finish(status, **more):
+        result.update(status=status, **more)
+        folder = state_dir / "updates"
+        folder.mkdir(parents=True, exist_ok=True)
+        write_durable(folder / "result.json", json.dumps(result))
+        log(f"update {from_version} -> {to_version}: {status} {more.get('reason', '')}".strip())
+        return result
+
+    until = time.monotonic() + patience
+    while any(_alive(pid) for pid in old_pids) and time.monotonic() < until:
+        time.sleep(0.25)
+    if any(_alive(pid) for pid in old_pids):
+        return finish("not_installed", reason="The running helper did not end, so nothing was changed.")
+    stop_programs(installed)
+    try:
+        if arriving.exists():
+            shutil.rmtree(arriving)
+        copy_folder(staged, arriving)
+        for older in installed.parent.glob(installed.name + ".rollback-*"):
+            shutil.rmtree(older, ignore_errors=True)
+        last = None
+        for _ in range(40):  # Windows lets go of a program's files a moment after it ends
+            try:
+                installed.rename(aside)
+                last = None
+                break
+            except OSError as error:
+                last = error
+                time.sleep(0.5)
+        if last:
+            raise last
+        arriving.rename(installed)
+    except Exception as error:  # noqa: BLE001 - whatever stopped the exchange, the old folder must run again
+        if not installed.exists() and aside.exists():
+            aside.rename(installed)
+        shutil.rmtree(arriving, ignore_errors=True)
+        _start(installed, state_dir, remote=remote, port=port)
+        return finish("not_installed", reason=f"The new files could not be put in place: {error}")
+    _start(installed, state_dir, remote=remote, port=port)
+    if _answers(installed, state_dir, to_version, seconds=patience):
+        return finish("installed")
+    # The new helper did not come up: back to the one that worked.
+    stop_programs(installed)
+    failed = installed.with_name(installed.name + f".failed-{to_version}")
+    shutil.rmtree(failed, ignore_errors=True)
+    try:
+        installed.rename(failed)
+        aside.rename(installed)
+        shutil.rmtree(failed, ignore_errors=True)
+    except OSError as error:
+        return finish("failed", reason=f"The new version did not start and the old one could not be put back: {error}")
+    _start(installed, state_dir, remote=remote, port=port)
+    return finish("rolled_back", reason="The new version did not start; the version before it runs again.",
+                  runs=_answers(installed, state_dir, from_version, seconds=min(60, patience)))
+
+
+class Updater:
+    """One helper's view of updates: what it found, what the person chose, and the installing."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.folder = Path(engine.store.path) / "updates"
+        self._lock = threading.Lock()
+        self._state = "idle"
+        self._quiet_since = time.monotonic()
+        self._serving = None  # how this helper was started, when it serves: {"remote", "port", "shutdown"}
+        self._reloaded = set()  # companions reloaded after the update that installed this version
+        self._stop = threading.Event()
+
+    # What the person chose.
+    def settings(self):
+        saved = self.engine.store.get("updates.settings", {}) or {}
+        chosen = {**DEFAULTS, **{key: saved[key] for key in DEFAULTS if key in saved}}
+        low, high = INTERVAL_MINUTES
+        chosen["interval_minutes"] = min(high, max(low, int(chosen["interval_minutes"])))
+        chosen["automatic"] = bool(chosen["automatic"])
+        return chosen
+
+    def choose(self, automatic=None, interval_minutes=None):
+        chosen = self.settings()
+        if automatic is not None:
+            if not isinstance(automatic, bool):
+                raise AmplifierReachError("invalid_request", "automatic is true or false.")
+            chosen["automatic"] = automatic
+        if interval_minutes is not None:
+            low, high = INTERVAL_MINUTES
+            if isinstance(interval_minutes, bool) or not isinstance(interval_minutes, int) or not low <= interval_minutes <= high:
+                raise AmplifierReachError(
+                    "invalid_request", f"interval_minutes is a whole number from {low} to {high}: a day is the longest.")
+            chosen["interval_minutes"] = interval_minutes
+        self.engine.store.set("updates.settings", chosen)
+        return self.status()
+
+    # What is known.
+    def _why_not(self):
+        if not getattr(sys, "frozen", False):
+            return "This is a source installation. Update it the way it was installed."
+        if installed_folder() is None or package_name(__version__) is None:
+            return "No release package exists for this system."
+        if not os.access(installed_folder().parent, os.W_OK):
+            return "This account cannot replace the installed folder. Update by hand, or install it in your own folder."
+        return None
+
+    def result(self):
+        try:
+            return json.loads((self.folder / "result.json").read_text())
+        except (OSError, ValueError):
+            return None
+
+    def status(self):
+        last = self.engine.store.get("updates.last", {}) or {}
+        why_not = self._why_not()
+        latest_version = last.get("latest")
+        return {
+            **self.settings(),
+            "current": current(),
+            "latest": latest_version,
+            "available": newer(latest_version),
+            "checked": last.get("checked"),
+            "problem": last.get("problem"),  # not "error": a result with that name reads as a refusal
+            "state": self._state,
+            "can_install": why_not is None,
+            "why_not": why_not,
+            "install_problem": self.engine.store.get("updates.install_problem"),
+            "last_result": self.result(),
+            "source": source() if source() != RELEASES else None,
+        }
+
+    def check(self):
+        """Ask the release address once and remember the answer."""
+        self._state = "checking" if self._state == "idle" else self._state
+        try:
+            found = latest()
+            self.engine.store.set("updates.last", {"checked": time.time(), "latest": found["version"], "problem": None})
+            return found
+        except AmplifierReachError as error:
+            last = self.engine.store.get("updates.last", {}) or {}
+            self.engine.store.set("updates.last", {**last, "checked": time.time(), "problem": str(error)})
+            raise
+        finally:
+            if self._state == "checking":
+                self._state = "idle"
+
+    # Installing.
+    def busy(self):
+        """Whether an assistant has work or a background program running on this computer."""
+        from amplifier_reach import jobs
+
+        if self.engine._running:
+            return True
+        return any(job["status"] not in jobs.ENDED for job in jobs.retained(self.engine.store.path))
+
+    def stage(self, found):
+        """Download this system's package of a release, check it and unpack it. Returns the unpacked folder."""
+        version, name = found["version"], package_name(found["version"])
+        expected = found["sums"].get(name)
+        if not expected:
+            raise AmplifierReachError("update_failed", f"Release {version} has no package for this system.")
+        place = self.folder / version
+        shutil.rmtree(place, ignore_errors=True)
+        place.mkdir(parents=True, mode=0o700)
+        archive = place / name
+        got = fetch(f"{source()}/download/v{version}/{name}", PACKAGE_BYTES, to=archive)
+        if got != expected:
+            shutil.rmtree(place, ignore_errors=True)
+            raise AmplifierReachError("update_failed", "The downloaded package does not match the release's checksum. Nothing was changed.")
+        unpacked = unpack(archive, place / "unpacked")
+        archive.unlink()
+        if not same_maker(unpacked, installed_folder()):
+            shutil.rmtree(place, ignore_errors=True)
+            raise AmplifierReachError("update_failed", "The downloaded application is not signed by the developer of the installed one. Nothing was changed.")
+        try:
+            says = subprocess.run([str(program_in(unpacked)), "--version"], capture_output=True, text=True, timeout=120,
+                                  stdin=subprocess.DEVNULL).stdout.strip().splitlines()[-1:]
+        except (OSError, subprocess.SubprocessError):
+            says = []
+        if says != [version]:
+            shutil.rmtree(place, ignore_errors=True)
+            raise AmplifierReachError("update_failed", "The downloaded program does not run as the version it is published as. Nothing was changed.")
+        return unpacked
+
+    def install(self, *, force=False):
+        """Install the newest release now. The helper ends in the course of it and the new one takes over.
+
+        What can be refused is refused at once. The download, the checks and the exchange then run
+        beside the helper's other work; ``status`` says how far they are and what stopped them.
+        """
+        why_not = self._why_not()
+        if why_not:
+            raise AmplifierReachError("update_unavailable", why_not)
+        if self._serving is None:
+            raise AmplifierReachError("update_unavailable", "Only a running helper installs an update.")
+        if not force and self.busy():
+            raise AmplifierReachError("update_busy", "An assistant is working on this computer. The update installs when it has finished; Interrupt ends its work now.")
+        with self._lock:
+            if self._state in {"downloading", "installing"}:
+                raise AmplifierReachError("update_in_progress", "An update is already being installed.")
+            self._state = "downloading"
+        self.engine.store.set("updates.install_problem", None)
+        threading.Thread(target=self._install, daemon=True).start()
+        return {"status": "installing", "version": (self.engine.store.get("updates.last", {}) or {}).get("latest")}
+
+    def _install(self):
+        try:
+            found = self.check()
+            if not newer(found["version"]):
+                return
+            unpacked = self.stage(found)
+            self._state = "installing"
+            pids = [os.getpid()]
+            if sys.platform == "darwin" and os.getppid() > 1:
+                pids.append(os.getppid())  # the application that keeps this helper and sits in the menu bar
+            command = [str(program_in(unpacked)), "update-apply", "--state-dir", str(self.engine.store.path),
+                       "--installed", str(installed_folder()), "--staged", str(unpacked),
+                       "--from-version", current(), "--to-version", found["version"],
+                       "--port", str(self._serving["port"]), *(["--remote"] if self._serving["remote"] else []),
+                       *sum((["--old-pid", str(pid)] for pid in pids), [])]
+            self.folder.mkdir(parents=True, exist_ok=True)
+            log = open(self.folder / "update.log", "ab")
+            options = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": log, "cwd": str(Path.home()),
+                       "env": _plain_environment()}
+            if os.name == "nt":
+                options["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # detached, own group, no window
+            else:
+                options["start_new_session"] = True
+            subprocess.Popen(command, **options)  # noqa: S603 - the program just checked against its release
+            self._leave(pids)
+        except Exception as error:  # noqa: BLE001 - said in the status; the installed version keeps running
+            self.engine.store.set("updates.install_problem", str(error)[:500])
+            self._state = "idle"
+        else:
+            if self._state == "downloading":
+                self._state = "idle"  # nothing newer after all
+
+    def _leave(self, pids):
+        """End this helper so that the exchange can happen."""
+        time.sleep(1)
+        if len(pids) > 1:
+            try:
+                os.kill(pids[1], 15)  # the Mac application ends its helper with it
+            except OSError:
+                pass
+        self._serving["shutdown"]()
+
+    # After an update: the companions in connected profiles take the new files too.
+    async def refresh_companions(self):
+        from amplifier_reach.browser_host import asset_stamp
+        from amplifier_reach.setup import setup_extension
+
+        setup_extension(self.engine.store.path)
+        want, broker = asset_stamp(), self.engine.browsers().extension
+        reloaded = []
+        for row in broker.profiles():
+            if row.get("connected") and (row.get("build") or {}).get("sha256") not in (None, want):
+                try:
+                    await broker.command("extension_reload", row["target"])
+                except Exception:  # noqa: BLE001, S110 - the reload itself ends the connection it was sent on
+                    pass
+                reloaded.append(row["profile_id"])
+        return reloaded
+
+    def _settle(self):
+        """As the version that an update installed: clear the download and bring the companions along.
+
+        The program that did the exchange writes its result once this helper has answered, so the
+        result appears a moment after this helper starts. It is looked for at every round until the
+        update is three minutes old; a browser that opens in that time still gets its companion reloaded.
+        """
+        import asyncio
+
+        outcome = self.result()
+        if (not outcome or outcome.get("settled") or outcome.get("status") != "installed"
+                or outcome.get("to") != __version__):
+            return
+        age = time.time() - outcome.get("at", 0)
+        if age > 10 and self.folder.is_dir():  # the program that did the exchange has ended by now
+            for item in self.folder.iterdir():
+                if item.is_dir():
+                    shutil.rmtree(item, ignore_errors=True)
+        try:
+            self._reloaded.update(asyncio.run(self.refresh_companions()))
+        except Exception:  # noqa: BLE001, S110 - a browser that is not running has nothing to reload
+            pass
+        if age > 180:
+            write_durable(self.folder / "result.json",
+                          json.dumps({**outcome, "settled": True, "companions_reloaded": len(self._reloaded)}))
+
+    def serve(self, *, remote, port, shutdown):
+        """Start looking for updates on the helper's schedule. ``shutdown`` ends the helper's serving."""
+        self._serving = {"remote": bool(remote), "port": int(port), "shutdown": shutdown}
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _run(self):
+        self._stop.wait(20)  # let the helper finish starting
+        while not self._stop.is_set():
+            try:
+                self._settle()
+            except Exception:  # noqa: BLE001, S110 - tidying after an update must not stop the checks
+                pass
+            chosen = self.settings()
+            last = self.engine.store.get("updates.last", {}) or {}
+            due = (last.get("checked") or 0) + chosen["interval_minutes"] * 60
+            if time.time() >= due:
+                try:
+                    self.check()
+                except Exception:  # noqa: BLE001, S110 - said in the status; the next check tries again
+                    pass
+            try:
+                if self.busy():
+                    self._quiet_since = time.monotonic()
+                status = self.status()
+                if (status["available"] and status["automatic"] and status["can_install"] and self._state == "idle"
+                        and time.monotonic() - self._quiet_since >= QUIET_SECONDS):
+                    self.install()
+            except Exception:  # noqa: BLE001, S110 - the next round tries again
+                pass
+            self._stop.wait(30)

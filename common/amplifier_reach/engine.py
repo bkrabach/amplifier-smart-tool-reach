@@ -31,6 +31,7 @@ class Engine:
         self.idle_seconds = idle_seconds
         self.backend = backend
         self.browser = None
+        self._updates = None
         self.environments = None
         self._locks = {}
         self._activity = {}
@@ -66,6 +67,13 @@ class Engine:
         if hasattr(self.backend, "set_cancel_event"):
             self.backend.set_cancel_event(self._cancel)
         return self.backend
+
+    def updates(self):
+        if self._updates is None:
+            from amplifier_reach.updates import Updater
+
+            self._updates = Updater(self)
+        return self._updates
 
     def browsers(self):
         if self.browser is None:
@@ -467,6 +475,18 @@ class Engine:
             from amplifier_reach.installation import assistant_prompt
 
             return assistant_prompt(self.store.path)
+        if method == "update.status":
+            return self.updates().status()
+        if method == "update.check":
+            try:
+                await self._invoke(self.updates().check)  # a network request: beside the helper's other work
+            except AmplifierReachError:
+                pass  # why it failed is in the status, beside when it was last tried
+            return self.updates().status()
+        if method == "update.settings":
+            return self.updates().choose(params.get("automatic"), params.get("interval_minutes"))
+        if method == "update.install":
+            return self.updates().install(force=params.get("force") is True)
         if method == "system.remote_prompt":
             from amplifier_reach.installation import remote_prompt
 
@@ -1146,6 +1166,8 @@ class Engine:
 
     def close(self):
         """Close the caller loop. Retained desktop processes remain available."""
+        if self._updates is not None:
+            self._updates.stop()
         if self.backend:
             self.backend.release_inputs()
             if hasattr(self.backend, "close"):

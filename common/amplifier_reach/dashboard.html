@@ -128,6 +128,11 @@
         gap: 12px;
         align-items: center;
       }
+      .device-line.has-update::after {
+        content: " · update available";
+        color: var(--accent);
+        font-weight: 600;
+      }
       .device-line {
         font-size: 13px;
         margin: 2px 0 0;
@@ -411,10 +416,14 @@
         font-size: 13px;
         color: var(--muted);
       }
-      fieldset.choice label {
+      fieldset.choice label,
+      .choice-line {
         display: flex;
         align-items: center;
         gap: 6px;
+      }
+      .choice-line {
+        margin: 14px 0 4px;
       }
     </style>
   </head>
@@ -523,6 +532,23 @@
         <h2>This computer</h2>
         <p id="deviceDetails"></p>
         <p id="version" class="quiet"></p>
+        <div id="updates" class="hidden">
+          <h3>Updates</h3>
+          <p id="updateLine">Looking for updates…</p>
+          <div class="row">
+            <button id="updateNow" class="primary hidden">Update now</button>
+            <button id="updateCheck">Check now</button>
+          </div>
+          <p id="updateNote" class="note hidden" role="status"></p>
+          <label class="choice-line"><input type="checkbox" id="updateAutomatic" /> Update automatically</label>
+          <label class="field-label" for="updateEvery">Look for a new version</label>
+          <select id="updateEvery">
+            <option value="15">Every 15 minutes</option>
+            <option value="60">Every hour</option>
+            <option value="240">Every 4 hours</option>
+            <option value="1440">Once a day</option>
+          </select>
+        </div>
         <div id="macAccess" class="hidden">
           <h3>Mac access</h3>
           <p id="accessState" class="quiet"></p>
@@ -633,6 +659,8 @@
         controlTimer = null;
         clearInterval(expiryTimer);
         expiryTimer = null;
+        clearInterval(updateTimer);
+        updateTimer = null;
         if ($("assistantDialog").open) $("assistantDialog").close();
         $("assistantPrompt").value = "";
         show("main", false);
@@ -934,6 +962,44 @@
         note("edgeNote", "Edge setup did not finish. The steps to finish by hand are shown.");
         byHand(result.message + (result.window_open ? " Edge's Extensions page is open for you." : ""), result.extension_directory);
       }
+      // Updates: what the helper found, what the person chose, and installing now.
+      let loadedVersion = null,
+        updateTimer = null;
+      function showUpdates(status) {
+        const busy = status.state === "downloading" || status.state === "installing";
+        let line;
+        if (busy) line = "Installing version " + status.latest + ". Amplifier Reach restarts by itself.";
+        else if (status.available)
+          line = "Version " + status.latest + " is available."
+            + (!status.can_install ? " " + status.why_not
+              : status.automatic ? " It installs by itself once no assistant is working." : "");
+        else if (status.problem) line = "Could not look for a new version" + (status.checked ? " at " + clock(status.checked) : "") + ". " + status.problem;
+        else if (status.checked) line = "Up to date. Last checked at " + clock(status.checked) + ".";
+        else line = "Not checked yet.";
+        if (status.install_problem && !busy) line += " It could not be installed: " + status.install_problem;
+        if (status.last_result?.status === "rolled_back" && status.last_result.to === status.latest)
+          line += " The last attempt to install it did not start and was taken back out.";
+        if (status.source) line += " Releases are read from " + status.source + ".";
+        $("updateLine").textContent = line;
+        show("updateNow", status.available && status.can_install && !busy);
+        $("updateCheck").disabled = busy;
+        $("updateAutomatic").checked = status.automatic;
+        const every = $("updateEvery"), minutes = String(status.interval_minutes);
+        if (![...every.options].some((o) => o.value === minutes)) {
+          const own = document.createElement("option");
+          own.value = minutes;
+          own.textContent = "Every " + minutes + " minutes";
+          every.append(own);
+        }
+        every.value = minutes;
+        $("device").classList.toggle("has-update", status.available);
+      }
+      async function updates() {
+        showUpdates(await call("update.status"));
+        // After an update this page is the old version's. It loads the new one's.
+        const info = await call("system.info");
+        if (loadedVersion && info.version !== loadedVersion) location.reload();
+      }
       async function links() {
         if (accessMode !== "full-computer") { $("links").textContent = "This connection has browser-only access."; return; }
         // This computer's own connection, which this page uses, is not an assistant and is not listed.
@@ -989,16 +1055,23 @@
         $("deviceDetails").textContent = info.hostname + " · " + os;
         const revision = info.build?.source_revision;
         $("version").textContent = "Amplifier Reach " + info.version + (revision ? " (" + revision.slice(0, 7) + ")" : "");
+        loadedVersion = info.version;
         show("login", false);
         show("main", true);
         $("connectAssistant").disabled = accessMode !== "full-computer";
         run(links, "assistantsNote");
         $("connectProfile").disabled = accessMode !== "full-computer";
         show("macAccess", platform === "Darwin" && accessMode === "full-computer");
+        show("updates", accessMode === "full-computer");
         if (platform === "Darwin" && accessMode === "full-computer") await permissions();
         await control();
         if (!token) return;
         if (!controlTimer) controlTimer = setInterval(() => run(() => control(false)), 3000);
+        if (accessMode === "full-computer") {
+          run(updates, "updateNote");
+          // While the helper restarts for an update its answers fail; that is not said as an error here.
+          if (!updateTimer) updateTimer = setInterval(() => updates().catch(() => {}), 20000);
+        }
         status("");
       }
       $("pairForm").onsubmit = (e) => {
@@ -1121,6 +1194,29 @@
           note("folderNote", "Press Ctrl+C, or ⌘C on a Mac, to copy the folder.");
         }
       }, "folderNote");
+      $("updateCheck").onclick = () =>
+        run(() => withButton($("updateCheck"), async () => {
+          note("updateNote", "");
+          showUpdates(await call("update.check"));
+        }), "updateNote");
+      $("updateNow").onclick = () =>
+        run(() => withButton($("updateNow"), async () => {
+          note("updateNote", "");
+          const started = await call("update.install");
+          note("updateNote", "Installing" + (started.version ? " version " + started.version : "") + ". Amplifier Reach restarts by itself; this page follows in a moment.");
+          show("updateNow", false);
+        }), "updateNote");
+      for (const id of ["updateAutomatic", "updateEvery"])
+        $(id).onchange = () =>
+          run(async () => {
+            showUpdates(await call("update.settings", {
+              automatic: $("updateAutomatic").checked,
+              interval_minutes: Number($("updateEvery").value),
+            }));
+            note("updateNote", $("updateAutomatic").checked
+              ? "A new version installs by itself once no assistant is working."
+              : "A new version waits for you to press Update now.");
+          }, "updateNote");
       $("stop").onclick = () =>
         run(async () => {
           await call("control.stop");

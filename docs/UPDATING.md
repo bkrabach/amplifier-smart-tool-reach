@@ -1,5 +1,42 @@
 # Update Amplifier Reach
 
+## By itself
+
+A packaged installation keeps itself current. While the helper runs it reads the
+newest release's checksum list from the project's public download address, every
+hour unless the person chooses otherwise. That is one small file; it needs no
+GitHub API, no account and no model. When the list names a newer version and no
+assistant has worked for a minute, the helper:
+
+1. downloads the package for its system and checks it against the checksum list.
+   On macOS the new application must also be validly signed by the developer of
+   the installed one and notarized;
+2. unpacks it in its state folder and runs it once to see that it reports the
+   version it was published as;
+3. ends. The new version's program sets the installed folder aside, puts the new
+   one in its place and starts it the way a quiet start does, with the same state,
+   links, settings, port and remote access;
+4. if the new helper does not answer within a minute and a half, puts the folder
+   that was set aside back and starts that again;
+5. as the new version, stages the companion's files and reloads the companion in
+   the Edge profiles that are connected.
+
+The folder that was set aside stays beside the installed one as
+`<name>.rollback-<version>`; only the latest is kept. The control panel's **This
+computer** card shows the version, what the last check found and what stopped an
+update. There the person can press **Update now**, switch **Update
+automatically** off, and choose how often to look, from every 15 minutes to once
+a day. The same is available to a full-computer caller as `update.status`,
+`update.check`, `update.settings` and `update.install`.
+
+An installation from source, or one in a folder its account cannot write, does
+not replace itself: its status says why, and it is updated the way it was
+installed. On Windows and Linux the download is checked against the release's
+checksum list only, which shows that it is the file the release holds; the
+packages for those systems are not signed.
+
+## By hand
+
 Get the new package from [GitHub Releases](https://github.com/bkrabach/amplifier-smart-tool-reach/releases).
 Keep the current app until the replacement works. Download/extract into a separate
 folder; do not overwrite a running executable or its supporting files.

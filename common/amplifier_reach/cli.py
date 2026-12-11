@@ -37,6 +37,23 @@ def main(argv=None):
     if argv and argv[0].startswith("chrome-extension://"):
         from amplifier_reach.browser_host import main as browser_host_main
         return browser_host_main()
+    if argv[0] == "update-apply":
+        # Started by the helper that is being replaced, from the unpacked new version. Not for a person to run.
+        import argparse as _argparse
+
+        from amplifier_reach.updates import apply
+
+        exchange = _argparse.ArgumentParser(prog="amplifier-reach update-apply", add_help=False)
+        for name in ("--state-dir", "--installed", "--staged", "--from-version", "--to-version"):
+            exchange.add_argument(name, required=True)
+        exchange.add_argument("--port", type=int, default=7331)
+        exchange.add_argument("--remote", action="store_true")
+        exchange.add_argument("--old-pid", type=int, action="append", default=[])
+        chosen = exchange.parse_args(argv[1:])
+        outcome = apply(installed=chosen.installed, staged=chosen.staged, state_dir=chosen.state_dir,
+                        old_pids=chosen.old_pid, from_version=chosen.from_version, to_version=chosen.to_version,
+                        remote=chosen.remote, port=chosen.port)
+        return 0 if outcome["status"] == "installed" else 1
     if argv[0] == "run-job":
         # Internal: the helper starts this once for each background job (process.start).
         from amplifier_reach.jobs import run_job

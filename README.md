@@ -44,7 +44,8 @@ Its control panel is one page. It shows which assistant is working and lets
 you interrupt it, lists the assistants that are connected, and lists the Edge
 profiles found here; on Windows, **Set up** beside a profile connects it for
 you. **Connect an assistant** gives you one short message to hand to an
-assistant, whether it runs on this computer or on another one. An installing agent
+assistant, whether it runs on this computer or on another one. A packaged
+installation [updates itself](docs/UPDATING.md) unless that is switched off. An installing agent
 can prepare the device using its existing SSH/native access and drive visible
 setup controls. macOS exposes its required native grants; browser-only work can
 proceed while native setup is unfinished. [Agent setup](docs/AGENT_SETUP.md) covers
