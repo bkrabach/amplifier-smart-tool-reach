@@ -548,7 +548,14 @@ class BrowserManager:
             from amplifier_reach_macos.browser_launch import owned_browser_launch_args
 
             options["args"] = owned_browser_launch_args()
-        if display or xauthority:
+        if (display or xauthority) and sys.platform.startswith("linux"):
+            from amplifier_reach_linux.desktop import X11_BROWSER_ARGS, x11_env
+
+            # A window for one X display. Without this a browser that prefers Wayland opens in
+            # the desktop session the helper was started in instead.
+            options["env"] = x11_env(display, xauthority)
+            options["args"] = [*options.get("args", []), *X11_BROWSER_ARGS]
+        elif display or xauthority:
             launch_env = dict(os.environ)
             if display:
                 launch_env["DISPLAY"] = display

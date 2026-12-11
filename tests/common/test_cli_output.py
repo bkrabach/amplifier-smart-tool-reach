@@ -111,3 +111,21 @@ def test_uncertain_effect_cannot_claim_completed(monkeypatch, capsys):
     monkeypatch.setattr(AmplifierReach, "call", lambda *_args, **_kwargs: receipt)
     assert main(["call", "browser.action"]) == 1
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "uncertain"
+
+
+def test_the_packaged_program_keeps_its_bundled_library_folder_to_itself():
+    from amplifier_reach import _keep_bundled_libraries_to_this_program as keep
+
+    # The launcher found no value: programs started from here get none either.
+    env = {"LD_LIBRARY_PATH": "/opt/amplifier-reach/_internal", "PATH": "/usr/bin"}
+    keep(env, frozen=True, platform="linux")
+    assert env == {"PATH": "/usr/bin"}
+    # The launcher found one and kept it: that one goes back.
+    env = {"LD_LIBRARY_PATH": "/opt/amplifier-reach/_internal", "LD_LIBRARY_PATH_ORIG": "/opt/site/lib"}
+    keep(env, frozen=True, platform="linux")
+    assert env == {"LD_LIBRARY_PATH": "/opt/site/lib"}
+    # A source installation and the other systems are left as they are.
+    for frozen, platform in ((False, "linux"), (True, "darwin"), (True, "win32")):
+        env = {"LD_LIBRARY_PATH": "/somewhere", "LD_LIBRARY_PATH_ORIG": "/else"}
+        keep(env, frozen=frozen, platform=platform)
+        assert env == {"LD_LIBRARY_PATH": "/somewhere", "LD_LIBRARY_PATH_ORIG": "/else"}

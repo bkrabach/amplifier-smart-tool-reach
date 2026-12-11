@@ -25,7 +25,7 @@ def compile_helper(source: Path, output: Path, *, gui=False) -> Path:
     )
     if framework is None:
         raise RuntimeError(
-            "The .NET helper compiler is unavailable; install a Amplifier Reach Windows artifact with its prebuilt UIA helper"
+            "The .NET helper compiler is unavailable; install an Amplifier Reach Windows artifact with its prebuilt UIA helper"
         )
     output.parent.mkdir(parents=True, exist_ok=True)
     references = [
