@@ -210,12 +210,14 @@ def test_a_folder_that_something_still_holds_is_waited_for(tmp_path, monkeypatch
     installed = package(tmp_path / "apps/amplifier-reach", "1.0.0")
     staged = package(tmp_path / "state/updates/1.1.0/unpacked/amplifier-reach", "1.1.0")
     # As on Windows right after the copy: a scanner has the new files open, and a connector has the old ones.
-    refused = held(monkeypatch, lambda name: 3 if name.endswith(".new-1.1.0") else 2 if name == "amplifier-reach" else 0)
+    refused, said = held(monkeypatch, lambda name: 3 if name.endswith(".new-1.1.0") else 2 if name == "amplifier-reach" else 0), []
     outcome = updates.apply(installed=installed, staged=staged, state_dir=tmp_path / "state", old_pids=[],
-                            from_version="1.0.0", to_version="1.1.0", remote=False, port=7331, log=lambda *a: None,
-                            patience=20)
+                            from_version="1.0.0", to_version="1.1.0", remote=False, port=7331, log=said.append, patience=20)
     assert outcome["status"] == "installed" and (installed / "VERSION").read_text() == "1.1.0"
     assert refused == {"amplifier-reach": 3, "amplifier-reach.new-1.1.0": 4}
+    # The log says how long each folder was held, for whoever looks into a slow update afterwards.
+    assert [line.split(" s until ")[1] for line in said if line.startswith("waited ")] == [
+        "amplifier-reach could be renamed", "amplifier-reach.new-1.1.0 could be renamed"]
     assert (installed.parent / "amplifier-reach.rollback-1.0.0" / "VERSION").read_text() == "1.0.0"
 
 

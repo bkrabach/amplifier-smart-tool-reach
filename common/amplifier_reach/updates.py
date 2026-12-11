@@ -411,6 +411,13 @@ def apply(*, installed, staged, state_dir, old_pids, from_version, to_version, r
         return finish("not_installed", reason="The running helper did not end, so nothing was changed.")
     stop_programs(installed)
     hold = max(20, patience)  # how long a folder that something still holds is waited for
+
+    def moved(source, target, seconds, between=None):
+        began = time.monotonic()
+        move_folder(source, target, seconds, between)
+        if time.monotonic() - began >= 1:  # worth knowing afterwards: how long something held it
+            log(f"waited {time.monotonic() - began:.0f} s until {source.name} could be renamed")
+
     try:
         if arriving.exists():
             shutil.rmtree(arriving)
@@ -418,9 +425,9 @@ def apply(*, installed, staged, state_dir, old_pids, from_version, to_version, r
         for older in installed.parent.glob(installed.name + ".rollback-*"):
             shutil.rmtree(older, ignore_errors=True)
         # A connected browser starts its connector again as soon as it ends; it is ended again between tries.
-        move_folder(installed, aside, 20, between=lambda: stop_programs(installed, seconds=5))
+        moved(installed, aside, 20, between=lambda: stop_programs(installed, seconds=5))
         # The copy is new to a virus scanner and the search index. They let go of it within seconds.
-        move_folder(arriving, installed, hold)
+        moved(arriving, installed, hold)
     except Exception as error:  # noqa: BLE001 - whatever stopped the exchange, the old folder must run again
         log(f"the new files could not be put in place: {error}")
         try:
