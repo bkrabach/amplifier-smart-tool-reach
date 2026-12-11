@@ -25,6 +25,31 @@ ASSET_FILES = ("manifest.json", "background.js", "page.js", "options.html", "opt
 ICON_FILES = ("icon-16.png", "icon-32.png", "icon-48.png", "icon-128.png")
 
 
+def profile_holding(identity, profiles=None):
+    """Which of the browser's profiles keeps this companion identity, or None.
+
+    The companion stores its identity with chrome.storage.local. The browser keeps that as a
+    small database in the profile, under "Local Extension Settings" and the extension's ID, and
+    the identity, a random UUID, stands in it as plain text.
+    """
+    needle = str(identity or "").encode()
+    if len(needle) < 16:
+        return None
+    for profile in discover_profiles() if profiles is None else profiles:
+        folder = Path(profile["user_data_dir"]) / profile["profile_directory"] / "Local Extension Settings" / extension_id()
+        try:
+            files = [item for item in folder.iterdir() if item.suffix in {".log", ".ldb"}]
+        except OSError:
+            continue
+        for item in files:
+            try:
+                if item.stat().st_size <= 16 * 1024 * 1024 and needle in item.read_bytes():
+                    return profile
+            except OSError:
+                continue
+    return None
+
+
 def asset_stamp(folder=ASSETS):
     # The companion reports the SHA-256 of these files' UTF-8 text in its handshake.
     # Hash their bytes, so this value equals it whatever the platform's default
@@ -297,6 +322,7 @@ def main(state_dir=None, origin=None):
                             profile_id=message["profile_id"],
                             connection_id=message["connection_id"],
                             label=message.get("label"),
+                            account=message.get("account"),
                         )
                     else:
                         incoming.append(message)

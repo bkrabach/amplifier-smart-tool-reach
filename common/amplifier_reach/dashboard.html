@@ -872,12 +872,12 @@
       async function profiles() {
         const answer = await call("browser.profiles");
         const list = Array.isArray(answer) ? answer : answer.profiles || [];
-        // A connected profile that Amplifier Reach set up itself is known by Edge's own name for it.
-        const named = (x) => x.edge_profile?.label || x.label || "Edge profile";
+        // The helper names each profile: the person's own label, else Edge's name and account for it.
+        const named = (x) => x.name || x.edge_profile?.label || x.label || "Edge profile";
         const connected = list.filter((x) => x.connected), names = new Set(connected.map(named));
         // One that Edge lists is left out when its own companion is connected, or when a connected one has its name.
-        const found = list.filter((x) => !x.connected && !x.companion?.connected && !names.has(x.label));
-        const key = JSON.stringify([connected.map(named), found.map((x) => x.label)]);
+        const found = list.filter((x) => !x.connected && !x.companion?.connected && !names.has(named(x)));
+        const key = JSON.stringify([connected.map(named), found.map(named)]);
         if (!$("profileSetup").classList.contains("hidden") && connected.length)
           $("profileState").textContent = connected.length + " Edge profile(s) connected.";
         if (key === profileKey) return;
@@ -911,7 +911,7 @@
       }
       // Amplifier Reach makes Edge's clicks itself where it can; otherwise the person gets the steps.
       async function setUpProfile(item, label) {
-        const name = item.label || "Edge profile";
+        const name = item.name || item.label || "Edge profile";
         show("profileSetup", false);
         note("edgeNote", "");
         label.textContent = name + " · setting up. Please leave the mouse and keyboard alone for a few seconds.";

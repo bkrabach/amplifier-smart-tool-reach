@@ -77,6 +77,7 @@ let port = null,
   profileId = null,
   connectionId = null,
   label = "",
+  account = "",
   connectionError = null;
 const cancelled = new Set(),
   seen = new Set(),
@@ -1302,6 +1303,18 @@ async function receive(message, from) {
     });
   }
 }
+// The account the browser itself is signed in to in this profile, where it tells an extension.
+// It goes to the helper on this computer only, which shows it beside the profile.
+async function profileAccount() {
+  try {
+    const info = await chrome.identity.getProfileUserInfo({
+      accountStatus: "ANY",
+    });
+    return info?.email || "";
+  } catch {
+    return "";
+  }
+}
 export async function connect() {
   if (port || connecting) return;
   connecting = true;
@@ -1314,6 +1327,7 @@ export async function connect() {
     if (!config.profile_id)
       await chrome.storage.local.set({ profile_id: profileId });
     label = config.profile_label || "Edge profile";
+    account = await profileAccount();
     setConnection(crypto.randomUUID());
     const current = chrome.runtime.connectNative(HOST);
     port = current;
@@ -1330,6 +1344,7 @@ export async function connect() {
       profile_id: profileId,
       connection_id: connectionId,
       label,
+      account,
     });
     await pushInventory();
     connectionError = null;
@@ -1405,6 +1420,7 @@ if (globalThis.chrome?.runtime && !globalThis.__REACH_EXTENSION_TEST__) {
         profile_id: profileId,
         connection_id: connectionId,
         label,
+        account,
       });
     }
   });

@@ -275,10 +275,17 @@ Verify the profile handshake with `browser.profiles`; files on disk alone do not
 mean it is connected. See [agent setup](AGENT_SETUP.md).
 
 `browser.profiles` distinguishes discovered installation metadata from connected
-runtime profiles. A profile that `browser.extension.load` set up is matched: its
-discovered row carries `companion` and its connected row carries `edge_profile`.
-The companion cannot tell which Edge profile it is in, so one loaded by hand
-stays unmatched. `browser.targets` includes connected tabs. The extension uses
+runtime profiles, and gives every row a `name`: what a person calls the profile.
+A listed profile goes by Edge's name for it. A connected one goes by the label
+the person gave it in the extension's options, else by Edge's name, else by the
+account its own browser reports, and connected profiles that nothing tells apart
+are numbered. The companion cannot tell which Edge profile it is in. Where the
+helper can read Edge's profile folders it finds the profile that holds each
+connected companion, however it was loaded: the discovered row then carries
+`companion` and the connected row carries `edge_profile`. macOS does not let the
+helper read those folders, so there a connected profile is named by its account
+or by the person's label. The accounts of profiles that are only listed are not
+read. `browser.targets` includes connected tabs. The extension uses
 background browser APIs where possible and attaches the debugger only for
 capabilities that need it. The browser may show its own debugging indication while
 attached. One operation interface reports the route, document and available data.

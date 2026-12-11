@@ -10,6 +10,8 @@
   },
   "permissions": [
     "nativeMessaging",
+    "identity",
+    "identity.email",
     "storage",
     "alarms",
     "tabs",
