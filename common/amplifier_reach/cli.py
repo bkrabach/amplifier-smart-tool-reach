@@ -55,9 +55,12 @@ def main(argv=None):
         return _help(sub.add_parser(name, add_help=False, **kwargs), name)
     connect = command_parser("connect", help=CAPABILITIES["connect"].split(".")[0])
     connect.add_argument("--name")
-    connect.add_argument("--access-mode", choices=["browser-only", "full-computer"], default="full-computer")
+    connect.add_argument("--access-mode", choices=["browser-only", "full-computer"])
     connect.add_argument("--json", action="store_true")
     connect.add_argument("--prompt", action="store_true")
+    connect.add_argument("--to", nargs="+", metavar="ADDRESS")
+    connect.add_argument("--code")
+    connect.add_argument("--fingerprint")
     for name in ["manifest", "methods", "open", "connections", "readiness"]:
         command_parser(name, help=CAPABILITIES[name].split(".")[0])
     command_parser("diagnose", help=CAPABILITIES["diagnose"].split(".")[0])
@@ -148,10 +151,15 @@ def main(argv=None):
             )
             result = client.call("system.info")
         elif args.command == "connect":
-            from amplifier_reach.installation import assistant_prompt, connect
+            from amplifier_reach.installation import assistant_prompt, connect, connect_remote
 
-            result = assistant_prompt(args.state_dir) if args.prompt else connect(
-                args.name, state_dir=args.state_dir, access_mode=args.access_mode)
+            if args.prompt:
+                result = assistant_prompt(args.state_dir)
+            elif args.to or args.code or args.fingerprint:
+                result = connect_remote(args.name, args.to, args.code, fingerprint=args.fingerprint,
+                                        state_dir=args.state_dir, access_mode=args.access_mode)
+            else:
+                result = connect(args.name, state_dir=args.state_dir, access_mode=args.access_mode or "full-computer")
             if not args.json:
                 # This command's reader is an assistant or a person, so it prints prose. --json is for programs.
                 print(result["prompt" if args.prompt else "guide"])

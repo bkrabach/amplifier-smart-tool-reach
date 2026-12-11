@@ -40,11 +40,11 @@ observations from intended contracts.
 | Windows x64 / ARM64 | `amplifier-reach-windows-x86_64.zip` / `amplifier-reach-windows-arm64.zip` | Extract the whole folder, then open `amplifier-reach.exe`. WSL is optional. |
 | Linux x64 / ARM64 | `amplifier-reach-linux-x86_64.tar.gz` / `amplifier-reach-linux-aarch64.tar.gz` | Extract the whole folder, then run `amplifier-reach`. |
 
-The first screen shows which assistant is working and lets you interrupt it,
-connects an assistant on this computer (**Connect an assistant** gives you a
-short message to hand to it), and lists the Edge profiles found here. On
-Windows, **Set up** beside a profile connects it for you.
-**Settings** holds the pairing code for another computer. An installing agent
+Its control panel is one page. It shows which assistant is working and lets
+you interrupt it, lists the assistants that are connected, and lists the Edge
+profiles found here; on Windows, **Set up** beside a profile connects it for
+you. **Connect an assistant** gives you one short message to hand to an
+assistant, whether it runs on this computer or on another one. An installing agent
 can prepare the device using its existing SSH/native access and drive visible
 setup controls. macOS exposes its required native grants; browser-only work can
 proceed while native setup is unfinished. [Agent setup](docs/AGENT_SETUP.md) covers

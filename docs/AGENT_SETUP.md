@@ -40,13 +40,35 @@ A person who would rather hand this to the assistant can copy a ready message:
 copied, and `amplifier-reach connect --prompt` prints it. It names this
 installation's program.
 
+### An assistant on another computer
+
+On the computer to be used, the person chooses **Connect an assistant → On
+another computer**, picks what the assistant may use (the browser only, or
+everything), and hands over the message it shows. The message says where to get
+Amplifier Reach when it is not installed where the assistant runs, and carries
+one command:
+
+```sh
+amplifier-reach connect --name "Codex CLI" --to https://ADDRESS:7332 --code CODE --fingerprint FINGERPRINT
+```
+
+`--to` takes one or more addresses of that computer and uses the first that
+answers. The code works once and for fifteen minutes; a new message ends the
+code of the one before. The command gives the assistant its own link on that
+computer, named after the assistant and the computer it runs on, writes the
+credential to a private file in this installation's state folder, and prints
+the same guide as for a local assistant. No helper needs to run where the
+assistant is. `system.remote_prompt` returns the same message to a
+full-computer caller. It is refused with `remote_access_off` while the computer
+accepts no connections from other computers.
+
 ### Another device or account
 
 Install the CLI or locked source checkout on the machine running your agent. A
 local caller under the same OS account can also use the running helper's saved
 local connection directly (`--local`). For another device or account, open
-**Settings → Get pairing code** on the target and use its copied connection
-details on the caller:
+**Connect an assistant → On another computer** on the target and use its
+connection details on the caller:
 
 ```sh
 amplifier-reach --device laptop pair https://HOST:7332 --code CODE --fingerprint FINGERPRINT
@@ -54,7 +76,7 @@ amplifier-reach --device laptop call system.info
 amplifier-reach --device laptop call system.capabilities
 ```
 
-Replace the address, code and fingerprint with the target's values. Select browser-only or full-computer access in the target Settings when issuing a code. Pairing cannot exceed that scope. Use the
+Replace the address, code and fingerprint with the target's values. Select browser-only or full-computer access in that dialog; each choice makes a new code. Pairing cannot exceed that scope. Use the
 reachable LAN or Tailscale address. Pairing saves the link on the **caller**; run
 the agent with that same OS account and Amplifier Reach state directory. Treat the pairing
 code and saved credentials as private. See [connection behavior](USAGE.md#connect-and-discover).

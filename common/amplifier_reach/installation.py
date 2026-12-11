@@ -2,14 +2,17 @@
 
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from amplifier_reach import __version__
 from amplifier_reach.client import AmplifierReach
@@ -353,6 +356,145 @@ def assistant_prompt(state_dir=None):
     }
 
 
+RELEASES = "https://github.com/bkrabach/amplifier-smart-tool-reach/releases/latest"
+REMOTE_CONNECT_SINCE = "0.6.0"  # the first version whose connect command takes --to
+REMOTE_CODE_SECONDS = 900  # long enough for an assistant that must first get the program
+
+
+def _assistant_name(name):
+    name = " ".join(str(name or "").split())[:60]
+    if not name or name.upper() == "YOUR NAME":
+        raise AmplifierReachError("invalid_request", "Give the name of the assistant you are with --name, for example "
+                                  '--name "Codex CLI". The person sees this name beside what you do.')
+    return name
+
+
+def network_addresses():
+    """This computer's own addresses as another computer could use them: private networks first, then its name.
+
+    Nothing is sent. A datagram socket is only asked which of this computer's addresses it would use
+    towards the range Tailscale uses and towards an address that stands for anywhere else.
+    """
+    found = []
+    for towards in ("100.100.100.100", "192.0.2.1"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect((towards, 9))
+                address = probe.getsockname()[0]
+        except OSError:
+            continue
+        if address and not address.startswith("127.") and address != "0.0.0.0" and address not in found:
+            found.append(address)
+    name = socket.gethostname()
+    if name and name not in found:
+        found.append(name)
+    return found
+
+
+def remote_prompt(store, access_mode="browser-only"):
+    """The message a person hands to an assistant on another computer, so that it connects itself to this one.
+
+    It carries a new one-use code. Whoever runs the command in it while the code is valid gets a link with
+    that access, so the message is for the person to hand over and for nobody else.
+    """
+    if access_mode not in {"browser-only", "full-computer"}:
+        raise AmplifierReachError("invalid_request", "Choose browser-only or full-computer access.")
+    connection = store.get("connection", {}) or {}
+    if not connection.get("remote") or not connection.get("url"):
+        raise AmplifierReachError(
+            "remote_access_off",
+            "This computer is not accepting connections from other computers right now. Open Amplifier Reach "
+            "from its application, or start it with --remote, and try again.")
+    route = urlsplit(connection["url"])
+    addresses = [f"{route.scheme}://{host}:{route.port}" for host in network_addresses()]
+    code = store.new_pairing_code(REMOTE_CODE_SECONDS, mode=access_mode)
+    arguments = ["connect", "--name", "YOUR NAME", "--to", *addresses, "--code", code]
+    if connection.get("fingerprint"):
+        arguments += ["--fingerprint", connection["fingerprint"]]
+    quoted = " ".join(f'"{value}"' if " " in value else value for value in arguments)
+    kind = {"Darwin": "a Mac", "Windows": "a Windows PC", "Linux": "a Linux computer"}.get(platform.system(), "a computer")
+    scope = "its browser, apps, files and programs" if access_mode == "full-computer" else "its browser"
+    return {
+        "arguments": arguments, "addresses": addresses, "code": code,
+        "fingerprint": connection.get("fingerprint"), "access_mode": access_mode,
+        "expires_in": REMOTE_CODE_SECONDS,
+        "prompt": (
+            f'Amplifier Reach lets you use my computer "{socket.gethostname()}" ({kind}) for me from where you run: '
+            f"{scope}.\n\n"
+            "If the amplifier-reach program is not installed where you run, get it first. Download the package for "
+            f"your system from {RELEASES} (Windows: amplifier-reach-windows-x86_64.zip or -arm64.zip. Linux: "
+            "amplifier-reach-linux-x86_64.tar.gz or -aarch64.tar.gz. macOS: the .dmg for Apple silicon or Intel.) "
+            "Unpack all of it and use the amplifier-reach program inside; in the Mac application it is at "
+            f"Contents/Resources/runner/amplifier-reach. It needs version {REMOTE_CONNECT_SINCE} or newer.\n\n"
+            "Run amplifier-reach with these arguments, replacing YOUR NAME with the name of the assistant you "
+            "are, and follow what it prints:\n\n"
+            f"{quoted}\n\n"
+            f"The code in it works once, for the next {REMOTE_CODE_SECONDS // 60} minutes. If none of the addresses "
+            "answers from where you run, tell me."
+        ),
+    }
+
+
+def connect_remote(name, addresses, code, *, fingerprint=None, state_dir=None, access_mode=None):
+    """Give one assistant its own named link to another computer, with the one-use code that computer made.
+
+    The credential is written only to a private file in this installation's state, and the guide that comes
+    back is the one a local assistant gets. No helper needs to run on this computer.
+    """
+    from amplifier_reach.catalog import assistant_guide
+    from amplifier_reach.transport import request
+
+    name = _assistant_name(name)
+    addresses = [str(address).rstrip("/") for address in addresses or [] if str(address).strip()]
+    code = re.sub(r"\s", "", str(code or ""))
+    if not addresses or not code:
+        raise AmplifierReachError("invalid_request", "Give the addresses after --to and the code after --code, "
+                                  "as the message from the other computer has them.")
+    if access_mode not in {None, "browser-only", "full-computer"}:
+        raise AmplifierReachError("invalid_request", "Use --access-mode browser-only or full-computer.")
+    # The person at the other computer sees this name, so it also says where this assistant runs.
+    here = socket.gethostname()
+    shown = name if not here or here.lower() in name.lower() else f"{name} on {here}"
+    body = {"code": code, "name": shown, **({"access_mode": access_mode} if access_mode else {})}
+    answer = reached = None
+    for address in addresses:
+        try:
+            # Only an address that does not answer leads to the next one. A refusal is final: the code
+            # allows a few attempts, and a second address would spend another on the same mistake.
+            answer = request(address, "/pair", body, fingerprint=fingerprint, timeout=20)
+        except AmplifierReachError as error:
+            if error.code != "connection_failed":
+                raise
+            continue
+        reached = address
+        break
+    if answer is None:
+        raise AmplifierReachError(
+            "connection_failed",
+            "None of the addresses answered from this computer: " + ", ".join(addresses) + ". Both computers "
+            "need a network that connects them, such as the same network or Tailscale. Tell the person.")
+    saved = {"url": reached, "fingerprint": fingerprint, "token": answer["token"], "device_id": answer["device_id"],
+             "link_id": answer["link_id"], "access_mode": answer.get("access_mode", "full-computer")}
+    info = request(reached, "/call", {"method": "system.info", "params": {}}, token=saved["token"],
+                   fingerprint=fingerprint, timeout=20)
+    device = info.get("hostname") or "the other computer"
+    root = Path(state_dir or state_directory()).expanduser().resolve()
+    slug = lambda text: re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")  # noqa: E731
+    path = root / "assistants" / f"{slug(name) or 'assistant'}-at-{slug(device) or saved['device_id'][:8]}.json"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_durable(path, json.dumps(saved))
+    program = this_command()
+    command = [*program, "--connection-file", str(path)]
+    return {
+        "status": "connected", "name": shown, "access_mode": saved["access_mode"], "device": device,
+        "link_id": saved["link_id"], "reused": False, "started": False, "address": reached,
+        "connection_file": str(path), "command": command,
+        "mcp": {"command": command[0], "args": [*command[1:], "mcp"]},
+        "guide": assistant_guide(name=shown, access_mode=saved["access_mode"], program=program,
+                                 connection_file=path, device=device, windows=os.name == "nt", here=False),
+    }
+
+
 def connect(name, *, state_dir=None, access_mode="full-computer", executable=None, timeout=30):
     """Give one assistant on this computer its own named link and the guide to use it; start the helper if needed.
 
@@ -361,10 +503,7 @@ def connect(name, *, state_dir=None, access_mode="full-computer", executable=Non
     """
     from amplifier_reach.catalog import assistant_guide
 
-    name = " ".join(str(name or "").split())[:60]
-    if not name or name.upper() == "YOUR NAME":
-        raise AmplifierReachError("invalid_request", "Give the name of the assistant you are with --name, for example "
-                                  '--name "Codex CLI". The person sees this name beside what you do.')
+    name = _assistant_name(name)
     if access_mode not in {"browser-only", "full-computer"}:
         raise AmplifierReachError("invalid_request", "Use --access-mode browser-only or full-computer.")
     root = Path(state_dir or state_directory()).expanduser().resolve()
