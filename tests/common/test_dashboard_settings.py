@@ -84,6 +84,20 @@ async def test_a_disconnected_page_returns_to_the_pairing_form_and_can_pair_agai
 
 
 @pytest.mark.asyncio
+async def test_the_reason_is_shown_whichever_request_notices_the_ended_connection(tmp_path):
+    async with dashboard(tmp_path) as (page, engine, native, link):
+        # The regular polls are stopped, so that the request below is the first to meet the ended link.
+        await page.evaluate("clearInterval(controlTimer); controlTimer = null; clearInterval(updateTimer); updateTimer = null")
+        await page.wait_for_timeout(300)
+        engine.store.revoke(link["link_id"])
+        # A request whose failure its caller looks past, as the profile list inside a poll is.
+        await page.evaluate("profiles().catch(() => {})")
+        await expect(page.locator("#pairForm")).to_be_visible()
+        await expect(page.locator("#main")).to_be_hidden()
+        await expect(page.locator("#status")).to_contain_text("This connection has ended")
+
+
+@pytest.mark.asyncio
 async def test_the_page_is_one_panel_that_names_the_computer_and_the_version(tmp_path):
     from amplifier_reach import __version__
 
