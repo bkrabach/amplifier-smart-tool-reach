@@ -103,10 +103,12 @@ async def test_the_page_is_one_panel_that_names_the_computer_and_the_version(tmp
 
     async with dashboard(tmp_path) as (page, engine, native, link):
         # No tabs, no window viewer and no card for starting a browser: assistants do that through their own calls.
-        for gone in ("nav", "#settingsTab", "#watch", "#viewer", "#browserForm", "#newCode"):
+        for gone in ("nav", "#settingsTab", "#watch", "#viewer", "#browserForm", "#newCode", "#deviceDetails"):
             await expect(page.locator(gone)).to_have_count(0)
         await expect(page.locator("#device")).to_contain_text("Linux · version " + __version__)
-        await expect(page.locator("#version")).to_contain_text("Amplifier Reach " + __version__)
+        # The computer is named once, at the top; the version and build stand at the foot of the page.
+        await expect(page.locator("footer #version")).to_contain_text("Amplifier Reach " + __version__)
+        await expect(page.get_by_text("Linux · version " + __version__)).to_have_count(1)
         for part in ("#assistants", "#edge", "#about"):
             await expect(page.locator(part)).to_be_visible()
         # Once connected there is no line that only says so.
@@ -127,7 +129,7 @@ async def test_the_panel_shows_updates_and_lets_the_person_choose(tmp_path, monk
         # Up to date.
         with releases(monkeypatch, {}, version=__version__):
             await page.locator("#updateCheck").click()
-            await expect(page.locator("#updateLine")).to_contain_text("Up to date. Last checked at ")
+            await expect(page.locator("#updateLine")).to_contain_text("Up to date · checked ")
         # A newer release: said in the card and in the header. This test's helper runs from source,
         # so the card says why it cannot replace itself and offers no button that would fail.
         with releases(monkeypatch, {}):
@@ -140,7 +142,7 @@ async def test_the_panel_shows_updates_and_lets_the_person_choose(tmp_path, monk
         monkeypatch.setattr(updates.Updater, "_why_not", lambda self: None)
         await page.reload()
         await expect(page.locator("#updateNow")).to_be_visible()
-        await expect(page.locator("#updateLine")).to_contain_text("It installs by itself once no assistant is working.")
+        await expect(page.locator("#updateLine")).to_contain_text("It installs by itself when no assistant is working.")
         await page.locator("#updateNow").click()
         await expect(page.locator("#updateNote")).to_contain_text("Only a running helper installs an update")
         # The address stops answering: the card says so, with what was tried.
