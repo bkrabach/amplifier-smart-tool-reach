@@ -1,4 +1,4 @@
-"""The first screen: who is working, connecting an assistant, the Edge profiles found, and the viewer out of the way."""
+"""The control panel: who is working, connecting an assistant here or elsewhere, and the Edge profiles found."""
 
 import time
 
@@ -11,14 +11,6 @@ from test_dashboard_settings import dashboard
 @pytest.mark.asyncio
 async def test_interrupt_and_the_activity_line_appear_only_while_something_runs(tmp_path):
     async with dashboard(tmp_path) as (page, engine, _, link):
-        # A freshly opened screen keeps the window viewer folded away. (The shared setup above opens it.)
-        fresh = await page.context.browser.new_page()
-        await fresh.goto(page.url.split("#")[0] + "#token=" + link["token"])
-        await expect(fresh.locator("#links .link-row").first).to_be_visible()
-        assert await fresh.locator("#watch").get_attribute("open") is None
-        await expect(fresh.locator("#view")).to_be_hidden()
-        await expect(fresh.locator("#stop")).to_be_hidden()
-        await fresh.close()
         await expect(page.locator("#stop")).to_be_hidden()
         await expect(page.locator("#controlCaption")).to_contain_text("No assistant is working right now")
         codex = engine.store.create_link("Codex CLI", mode="full-computer")
@@ -28,15 +20,10 @@ async def test_interrupt_and_the_activity_line_appear_only_while_something_runs(
         row = page.locator("#activityList li")
         await expect(row).to_contain_text("Codex CLI is working in Second document", timeout=10000)
         await expect(page.locator("#stop")).to_be_visible()
-        # Watch opens the folded viewer on that very window.
-        await row.get_by_role("button", name="Watch Second document").click()
-        await expect(page.locator("#viewer")).to_be_visible()
-        assert await page.locator("#targets").input_value() == "window-b"
+        # The line names who works and where, and offers nothing to press: Interrupt is the page's one control for it.
+        await expect(row.get_by_role("button")).to_have_count(0)
         del engine._running["shown"]
         await expect(row).to_have_count(0, timeout=10000)
-        # The person still has a window open from here, so Interrupt stays until that view is closed.
-        await expect(page.locator("#stop")).to_be_visible()
-        await page.locator("#detach").click()
         await expect(page.locator("#stop")).to_be_hidden()
 
 
@@ -68,18 +55,74 @@ async def test_connect_an_assistant_shows_the_message_copies_it_and_selects_it(t
 
 
 @pytest.mark.asyncio
+async def test_connect_an_assistant_on_another_computer_gives_one_message_that_works_once(tmp_path):
+    import asyncio
+    import re
+    import shlex
+    import socket
+    from urllib.parse import urlsplit
+
+    from amplifier_reach.cli import main
+
+    async with dashboard(tmp_path) as (page, engine, _, _):
+        await page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        await page.locator("#connectAssistant").click()
+        await expect(page.locator("#remoteAccess")).to_be_hidden()
+        # While this computer accepts no other computers, the choice says so, inside the dialog.
+        await page.locator("#assistantElsewhere").check()
+        await expect(page.locator("#assistantNote")).to_contain_text("not accepting connections from other computers")
+        assert await page.locator("#assistantPrompt").input_value() == ""
+        engine.store.set("connection", {"url": page.url.rstrip("/"), "fingerprint": None, "remote": True})
+        await page.locator("#assistantHere").check()
+        await expect(page.locator("#assistantPrompt")).to_have_value(re.compile("installed on this computer"))
+        await page.locator("#assistantElsewhere").check()
+        await expect(page.locator("#assistantPrompt")).to_have_value(re.compile("its browser\\."))
+        await expect(page.locator("#assistantNote")).to_be_hidden()
+        await expect(page.locator("#remoteAccess")).to_be_visible()
+        await expect(page.locator("#assistantExpiry")).to_contain_text("Works once, for the next 15 minutes")
+        narrow = await page.locator("#assistantPrompt").input_value()
+        assert "releases/latest" in narrow and "--code" in narrow and "YOUR NAME" in narrow
+        assert (await page.evaluate("navigator.clipboard.readText()")).replace("\r\n", "\n") == narrow
+        # Asking for everything makes a new message with a new code.
+        await page.locator("#accessMode").select_option("full-computer")
+        await expect(page.locator("#assistantPrompt")).to_have_value(re.compile("apps, files and programs"))
+        message = await page.locator("#assistantPrompt").input_value()
+        code = lambda text: re.search(r"--code (\d{8})", text)[1]  # noqa: E731
+        assert code(message) != code(narrow)
+        # The bare details are there for a host that takes them as fields, such as Amplifier's Computers screen.
+        await page.locator("#remoteDetails > summary").click()
+        await expect(page.locator("#remoteCode")).to_have_text(code(message))
+        await expect(page.locator("#remoteAddress")).to_contain_text("http")
+        # An assistant on the other computer runs what the message says, under its own name.
+        arguments = shlex.split(message.split("follow what it prints:\n\n")[1].split("\n\n")[0])
+        port = urlsplit(page.url).port
+        arguments = [f"http://127.0.0.1:{port}" if a.startswith("http") else a for a in arguments]
+        arguments[arguments.index("YOUR NAME")] = "Codex CLI"
+        assert await asyncio.to_thread(main, ["--state-dir", str(tmp_path / "elsewhere"), *arguments, "--json"]) == 0
+        await page.locator("#closeAssistantDialog").click()
+        row = page.locator("#links .link-row").filter(has_text=f"Codex CLI on {socket.gethostname()}")
+        await expect(row).to_contain_text("Full computer use")
+
+
+@pytest.mark.asyncio
 async def test_connected_links_show_on_the_first_screen_with_when_each_was_last_used(tmp_path):
     async with dashboard(tmp_path) as (page, engine, _, _):
         claude = engine.store.create_link("Claude Desktop", mode="full-computer")
         engine.store.create_link("Idle helper", mode="browser-only")
         engine._link_seen[claude["link_id"]] = time.time() - 60
-        await page.locator("#settingsTab").click()
-        await page.locator("#workTab").click()
+        await page.reload()
         rows = page.locator("#links .link-row")
         await expect(rows.filter(has_text="Claude Desktop")).to_contain_text("Full computer use · used ")
         await expect(rows.filter(has_text="Idle helper")).to_contain_text("Browser only · not used yet")
+        # This computer's own connection, which the page uses, is not listed among the assistants.
+        engine.store.create_link("This device", mode="full-computer")
+        await page.reload()
+        await expect(rows.filter(has_text="Claude Desktop")).to_have_count(1)
+        await expect(rows.filter(has_text="This device")).to_have_count(0)
         await rows.filter(has_text="Idle helper").get_by_role("button", name="Disconnect Idle helper").click()
         await expect(rows.filter(has_text="Idle helper")).to_have_count(0)
+        # What happened is said in the same card.
+        await expect(page.locator("#assistantsNote")).to_have_text("Idle helper disconnected.")
         assert "Idle helper" not in [link["name"] for link in engine.store.links()]
 
 
@@ -116,7 +159,7 @@ async def test_set_up_on_an_edge_profile_does_it_for_the_person_or_shows_the_ste
         await expect(page.locator("#extensionFolder")).to_have_text("/state/extension")
         await page.context.grant_permissions(["clipboard-read", "clipboard-write"])
         await page.locator("#copyExtensionFolder").click()
-        await expect(page.locator("#status")).to_contain_text("Folder copied")
+        await expect(page.locator("#folderNote")).to_contain_text("Folder copied")
         assert await page.evaluate("navigator.clipboard.readText()") == "/state/extension"
         # Where it can, the person is told to keep their hands off, and the profile ends up connected under Edge's name.
         await button.click()
@@ -124,7 +167,7 @@ async def test_set_up_on_an_edge_profile_does_it_for_the_person_or_shows_the_ste
         await expect(page.locator("#profileSetup")).to_be_hidden()
         gate.set()
         await expect(row).to_have_text("Work · connected", timeout=10000)
-        await expect(page.locator("#status")).to_have_text("Work is connected.")
+        await expect(page.locator("#edgeNote")).to_have_text("Work is connected.")
         assert asked == [{"profile_directory": "Profile 1"}] * 2
 
 

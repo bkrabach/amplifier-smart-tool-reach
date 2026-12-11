@@ -128,16 +128,6 @@
         gap: 12px;
         align-items: center;
       }
-      .brand-mark {
-        display: grid;
-        place-items: center;
-        background: var(--accent);
-        color: white;
-        width: 42px;
-        height: 42px;
-        border-radius: 12px;
-        font-size: 27px;
-      }
       .device-line {
         font-size: 13px;
         margin: 2px 0 0;
@@ -150,27 +140,8 @@
         color: var(--muted);
       }
       .hidden,
-      [hidden],
-      #screen.hidden {
+      [hidden] {
         display: none !important;
-      }
-      nav {
-        display: flex;
-        gap: 6px;
-        border-bottom: 1px solid var(--line);
-        margin-bottom: 18px;
-      }
-      nav button {
-        border: 0;
-        border-radius: 0;
-        background: transparent;
-        padding: 12px 18px;
-        color: var(--muted);
-        border-bottom: 3px solid transparent;
-      }
-      nav button[aria-current="page"] {
-        border-color: var(--accent);
-        color: var(--ink);
       }
       .control-bar {
         justify-content: space-between;
@@ -189,15 +160,6 @@
       .control-caption {
         font-size: 12px;
         margin: 1px 0 0;
-      }
-      #status {
-        min-height: 24px;
-        margin: 10px 2px 18px;
-        color: var(--muted);
-        overflow-wrap: anywhere;
-      }
-      #status.error {
-        color: var(--danger);
       }
       section.card {
         background: var(--card);
@@ -239,52 +201,9 @@
         font-size: 22px;
         width: 100%;
       }
-      .empty {
-        padding: 35px 16px;
-        text-align: center;
-        border: 1px dashed var(--line);
-        border-radius: 10px;
-        background: var(--page);
-      }
-      .empty p {
-        max-width: 390px;
-        margin: 8px auto;
-      }
-      #viewer {
-        margin-top: 18px;
-        border-top: 1px solid var(--line);
-        padding-top: 18px;
-      }
-      #viewTitle {
-        overflow-wrap: anywhere;
-        min-width: 0;
-        flex: 1;
-      }
       .section-head button {
         flex-shrink: 0;
         white-space: nowrap;
-      }
-      #screen {
-        display: block;
-        max-width: 100%;
-        max-height: 65vh;
-        margin: 16px auto;
-        background: #101820;
-        border: 1px solid var(--line);
-        border-radius: 6px;
-        outline-color: #8ab990;
-      }
-      .viewer-hint {
-        margin-bottom: 12px;
-      }
-      #windowStopped {
-        border-left: 3px solid var(--danger);
-        padding: 12px 16px;
-        margin: 12px 0;
-        background: var(--danger-soft);
-      }
-      .browser-form {
-        margin-top: 18px;
       }
       details {
         margin-top: 18px;
@@ -320,33 +239,6 @@
       .job-list code {
         flex: 1;
         overflow-wrap: anywhere;
-      }
-      .settings-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 18px;
-      }
-      .settings-grid .card {
-        margin: 0;
-      }
-      .wide {
-        grid-column: 1/-1;
-      }
-      .connection {
-        padding: 18px;
-        background: var(--soft);
-        border-radius: 10px;
-        margin-top: 16px;
-      }
-      .pair-code {
-        font:
-          600 32px ui-monospace,
-          SFMono-Regular,
-          Consolas,
-          monospace;
-        letter-spacing: 0.15em;
-        color: var(--ink);
-        margin: 6px 0;
       }
       code {
         font:
@@ -395,9 +287,6 @@
         .brand-mark {
           color: #14281d;
         }
-        #screen {
-          background: #101820;
-        }
       }
       @media (max-width: 620px) {
         body {
@@ -409,17 +298,9 @@
         h1 {
           font-size: 26px;
         }
-        .brand-mark {
-          width: 36px;
-          height: 36px;
-          font-size: 23px;
-        }
         .card,
         section.card {
           padding: 18px;
-        }
-        .settings-grid {
-          grid-template-columns: 1fr;
         }
         .control-bar {
           align-items: flex-start;
@@ -430,9 +311,6 @@
         #login {
           margin: 30px auto;
         }
-        .browser-form button {
-          width: 100%;
-        }
         .section-head {
           gap: 8px;
         }
@@ -442,12 +320,6 @@
         .row input,
         .row select {
           min-width: 120px;
-        }
-        #viewTitle {
-          font-size: 15px;
-        }
-        .pair-code {
-          font-size: 28px;
         }
         footer {
           flex-wrap: wrap;
@@ -474,13 +346,6 @@
         border: 1px solid currentColor;
         opacity: 0.7;
       }
-      details.card > summary {
-        cursor: pointer;
-        font-weight: 600;
-      }
-      details.card[open] > summary {
-        margin-bottom: 12px;
-      }
       dialog {
         border: 0;
         border-radius: 16px;
@@ -503,12 +368,63 @@
         border-radius: 8px;
         resize: vertical;
       }
+      .brand-mark {
+        width: 42px;
+        height: 42px;
+        flex: none;
+        color: var(--accent);
+      }
+      /* What concerns the whole page, such as a lost connection, stays in view while it is shown. */
+      #status {
+        position: sticky;
+        top: 8px;
+        z-index: 2;
+        margin: 0 0 16px;
+        padding: 10px 14px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--card);
+        color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+      #status.error,
+      .note.error {
+        color: var(--danger);
+      }
+      /* A message sits beside the control it is about. */
+      .note {
+        margin: 10px 0 0;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+      fieldset.choice {
+        border: 0;
+        margin: 14px 0 10px;
+        padding: 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 20px;
+      }
+      fieldset.choice legend {
+        padding: 0;
+        margin-bottom: 6px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      fieldset.choice label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
     </style>
   </head>
   <body>
     <header>
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">↗</span>
+        <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+          <rect width="64" height="64" rx="16" fill="currentColor" />
+          <path d="M18 46V18h13c15 0 15 18 0 18H18m14 0 13 10" fill="none" stroke="#f4f2ea" stroke-width="6" stroke-linejoin="round" />
+        </svg>
         <div>
           <h1>Amplifier Reach</h1>
           <p id="device" class="device-line">Connect to your device</p>
@@ -522,6 +438,7 @@
         Interrupt
       </button>
     </header>
+    <div id="status" role="status" aria-live="polite">Connecting…</div>
     <section id="login" class="card">
       <h2>Connect to Amplifier Reach</h2>
       <p>Enter the code from Amplifier Reach on the device you want to use.</p>
@@ -538,16 +455,12 @@
       </form>
     </section>
     <main id="main" class="hidden">
-      <nav aria-label="Amplifier Reach">
-        <button id="workTab" aria-current="page" aria-controls="work">
-          Home</button
-        ><button id="settingsTab" aria-controls="settings">Settings</button>
-      </nav>
       <div id="controlBar" class="control-bar">
         <div style="flex: 1">
           <div id="control">Connecting…</div>
           <p id="controlCaption" class="control-caption">Your input takes priority.</p>
           <ul id="activityList" class="activity-list"></ul>
+          <p id="controlNote" class="note hidden" role="status"></p>
         </div>
       </div>
       <section id="permissions" class="card setup-banner hidden">
@@ -558,182 +471,106 @@
         </p>
         <ul id="permissionList" class="permission-list"></ul>
         <button id="grant" class="primary">Continue Mac setup</button>
+        <p id="permissionNote" class="note hidden" role="status"></p>
         <p class="quiet">
-          This updates automatically after you allow access. You can use a
-          separate browser in the meantime.
+          This updates automatically after you allow access. Assistants can
+          use a separate browser in the meantime.
         </p>
       </section>
-    </main>
-    <div id="status" role="status" aria-live="polite">Connecting…</div>
-    <div id="content" class="hidden">
-      <div id="work">
-        <section id="jobs" class="card hidden">
-          <h2>Programs running in the background</h2>
-          <p class="quiet">
-            A connected agent started these. They keep running when the agent
-            disconnects; Interrupt stops them all.
-          </p>
-          <ul id="jobList" class="job-list"></ul>
-        </section>
-        <section id="assistants" class="card">
-          <div class="section-head">
-            <h2>Assistants and computers</h2>
-            <button id="connectAssistant" class="primary">Connect an assistant</button>
-          </div>
-          <p class="quiet">
-            Each one has its own connection. Disconnect one to remove its access.
-          </p>
-          <div id="links"></div>
-        </section>
-        <section class="card">
-          <div class="section-head">
-            <h2>Your signed-in Edge</h2>
-            <span class="tag">Optional</span>
-          </div>
-          <p>
-            Let assistants work in your own Edge, with your sign-ins and open tabs.
-            Without this they use a separate browser.
-          </p>
-          <div id="profileList"></div>
-          <button id="connectProfile">Connect an Edge profile</button>
-          <div id="profileSetup" class="hidden">
-            <p id="profileSetupWhy"></p>
-            <p>To finish by hand: in the Edge profile you want to connect, open Extensions, turn on Developer mode, then choose Load unpacked and select this folder.</p>
-            <code id="extensionFolder"></code>
-            <button id="copyExtensionFolder">Copy folder</button>
-            <p id="profileState" role="status">Waiting for the profile to connect…</p>
-          </div>
-        </section>
-        <section class="card">
-          <h2>Start a separate browser</h2>
-          <p>A browser for agent work, with its own profile.</p>
-          <form id="browserForm" class="row browser-form">
-            <input
-              id="url"
-              placeholder="Website address (optional)"
-              aria-label="Website address"
-            /><button id="browser" class="primary">Open browser</button>
-          </form>
-          <details id="desktopOption" class="hidden">
-            <summary>Need a full Linux desktop?</summary>
-            <p>
-              A separate screen for desktop apps. It shares this device’s files
-              and network.
-            </p>
-            <button id="desktop" type="button">Create private desktop</button>
-          </details>
-        </section>
-        <details id="watch" class="card">
-          <summary>Watch or take over a window</summary>
-          <div class="section-head">
-            <p class="quiet">See a window or browser on this computer and use it from here.</p>
-            <button id="refresh">Refresh</button>
-          </div>
-          <div id="empty" class="empty hidden">
-            <h3>Nothing to view yet</h3>
-            <p>
-              Open a browser below, or open an app on this device and refresh.
-            </p>
-          </div>
-          <div id="targetPicker" class="row">
-            <select id="targets" aria-label="Window or browser"></select
-            ><button id="view" class="primary">View</button>
-          </div>
-          <p id="targetNotice" class="quiet hidden"></p>
-          <div id="viewer" class="hidden">
-            <div class="section-head">
-              <h3 id="viewTitle">Selected window</h3>
-              <button
-                id="detach"
-                title="Close this view and leave the work running"
-              >
-                Close view
-              </button>
-            </div>
-            <img
-              id="screen"
-              class="hidden"
-              tabindex="0"
-              alt="Live view of the selected window or browser"
-            />
-            <p class="quiet viewer-hint">
-              Click the view to interact, then type or use keyboard shortcuts.
-              Closing the view leaves work running.
-            </p>
-            <div class="row">
-              <input
-                id="text"
-                placeholder="Text to send"
-                aria-label="Text to enter"
-              /><button id="type">Send text</button>
-            </div>
-          </div>
-        </details>
-      </div>
-      <div id="settings" class="hidden">
-        <div class="settings-grid">
-          <section class="card wide">
-            <h2>Use this computer from another one</h2>
-            <p>
-              Create a one-use code, then give the connection details to the
-              assistant or computer that should connect.
-            </p>
-            <label class="field-label" for="accessMode">Access for this connection</label>
-            <select id="accessMode">
-              <option value="browser-only">Browser only</option>
-              <option value="full-computer">Full computer use</option>
-            </select>
-            <p class="quiet">Browser only works in connected profiles. Full computer use also includes apps, files and programs.</p>
-            <button id="newCode" class="primary">Get pairing code</button>
-            <div id="pairing" class="connection hidden">
-              <p class="quiet">Pairing code</p>
-              <p id="pairCode" class="pair-code"></p>
-              <p id="pairExpiry" class="quiet"></p>
-              <button id="copyPairing">Copy connection details</button>
-              <p class="quiet">
-                Keep Amplifier Reach open. Both devices need a working connection, such as
-                the same network or Tailscale.
-              </p>
-              <details>
-                <summary>Command-line setup</summary>
-                <code id="pairCommand"></code>
-              </details>
-            </div>
-          </section>
-          <section class="card">
-            <h2>This device</h2>
-            <p id="deviceDetails"></p>
-            <div id="macAccess" class="hidden">
-              <h3>Mac access</h3>
-              <p id="accessState" class="quiet"></p>
-            </div>
-            <p class="quiet">
-              Your keyboard and mouse take priority. Interrupt cancels current
-              work; agents can try again when you’re idle.
-            </p>
-            <details>
-              <summary>About Amplifier Reach</summary>
-              <p id="version"></p>
-              <a
-                href="https://github.com/bkrabach/amplifier-smart-tool-reach#readme"
-                target="_blank"
-                rel="noreferrer"
-                >Help &amp; documentation ↗</a
-              >
-            </details>
-          </section>
+      <section id="jobs" class="card hidden">
+        <h2>Programs running in the background</h2>
+        <p class="quiet">
+          A connected assistant started these. They keep running when the assistant
+          disconnects; Interrupt stops them all.
+        </p>
+        <ul id="jobList" class="job-list"></ul>
+        <p id="jobsNote" class="note hidden" role="status"></p>
+      </section>
+      <section id="assistants" class="card">
+        <div class="section-head">
+          <h2>Assistants</h2>
+          <button id="connectAssistant" class="primary">Connect an assistant</button>
         </div>
-      </div>
-    </div>
+        <p class="quiet">
+          Each assistant has its own connection, on this computer or another one.
+          Disconnect one to remove its access.
+        </p>
+        <div id="links"></div>
+        <p id="assistantsNote" class="note hidden" role="status"></p>
+      </section>
+      <section id="edge" class="card">
+        <div class="section-head">
+          <h2>Your signed-in Edge</h2>
+          <span class="tag">Optional</span>
+        </div>
+        <p>
+          Let assistants work in your own Edge, with your sign-ins and open tabs.
+          Without this they use a separate browser of their own.
+        </p>
+        <div id="profileList"></div>
+        <button id="connectProfile">Connect an Edge profile</button>
+        <p id="edgeNote" class="note hidden" role="status"></p>
+        <div id="profileSetup" class="hidden">
+          <p id="profileSetupWhy"></p>
+          <p>To finish by hand: in the Edge profile you want to connect, open Extensions, turn on Developer mode, then choose Load unpacked and select this folder.</p>
+          <code id="extensionFolder"></code>
+          <button id="copyExtensionFolder">Copy folder</button>
+          <p id="folderNote" class="note hidden" role="status"></p>
+          <p id="profileState" role="status">Waiting for the profile to connect…</p>
+        </div>
+      </section>
+      <section id="about" class="card">
+        <h2>This computer</h2>
+        <p id="deviceDetails"></p>
+        <p id="version" class="quiet"></p>
+        <div id="macAccess" class="hidden">
+          <h3>Mac access</h3>
+          <p id="accessState" class="quiet"></p>
+        </div>
+        <p class="quiet">
+          Your keyboard and mouse take priority. Interrupt cancels current
+          work; assistants can try again when you’re idle.
+        </p>
+        <a
+          href="https://github.com/bkrabach/amplifier-smart-tool-reach#readme"
+          target="_blank"
+          rel="noreferrer"
+          >Help &amp; documentation ↗</a
+        >
+      </section>
+    </main>
     <dialog id="assistantDialog" aria-labelledby="assistantDialogTitle">
       <h2 id="assistantDialogTitle">Connect an assistant</h2>
+      <fieldset class="choice">
+        <legend>Where does the assistant run?</legend>
+        <label><input type="radio" name="assistantWhere" id="assistantHere" checked /> On this computer</label>
+        <label><input type="radio" name="assistantWhere" id="assistantElsewhere" /> On another computer</label>
+      </fieldset>
+      <div id="remoteAccess" class="hidden">
+        <label class="field-label" for="accessMode">What it may use on this computer</label>
+        <select id="accessMode">
+          <option value="browser-only">The browser only</option>
+          <option value="full-computer">Everything: browser, apps, files and programs</option>
+        </select>
+      </div>
       <p>Give this message to your assistant. It will connect itself.</p>
-      <textarea id="assistantPrompt" rows="9" readonly aria-label="Message for your assistant"></textarea>
+      <textarea id="assistantPrompt" rows="10" readonly aria-label="Message for your assistant"></textarea>
       <p id="assistantCopyState" class="quiet" role="status"></p>
+      <p id="assistantExpiry" class="quiet hidden" role="status"></p>
+      <p id="assistantNote" class="note hidden" role="alert"></p>
       <div class="row">
         <button id="copyAssistantPrompt" class="primary">Copy</button
         ><button id="closeAssistantDialog">Done</button>
       </div>
+      <details id="remoteDetails" class="hidden">
+        <summary>Connection details, for Amplifier or the pair command</summary>
+        <p class="quiet">Address</p>
+        <code id="remoteAddress"></code>
+        <p class="quiet">Pairing code</p>
+        <code id="remoteCode"></code>
+        <p class="quiet">Certificate fingerprint</p>
+        <code id="remoteFingerprint"></code>
+      </details>
       <p class="quiet">
         Using Amplifier? Connect from Amplifier itself: Settings, then Computers.
       </p>
@@ -754,29 +591,24 @@
         navigation.get("token") ||
         sessionStorage.getItem("reachToken");
       if (location.hash) history.replaceState(null, "", location.pathname);
-      let targets = [],
-        selected = null,
-        timer = null,
-        busy = false,
-        geometry = null,
-        platform = null,
+      let platform = null,
         accessMode = "full-computer",
-        inputQueue = Promise.resolve(),
-        inputGeneration = 0,
         permissionTimer = null,
         controlTimer = null,
-        pairTimer = null,
-        pairingDetails = "";
+        expiryTimer = null;
       const $ = (id) => document.getElementById(id);
       const show = (id, visible) => $(id).classList.toggle("hidden", !visible);
-      function status(text, error = false) {
-        $("status").textContent = text;
-        $("status").classList.toggle("error", error);
+      // A message is shown beside the control it is about, and brought into view. An empty text takes it away.
+      function note(id, text, error = false) {
+        const box = $(id);
+        box.textContent = text;
+        box.classList.toggle("error", error);
+        box.classList.toggle("hidden", !text);
+        if (text) box.scrollIntoView({ block: "nearest" });
       }
-      const observedTitles = new Map();
+      // What concerns the whole page, such as the connection, goes to the line that stays in view.
+      const status = (text, error = false) => note("status", text, error);
       function title(t) {
-        const known = observedTitles.get(t.id);
-        if (known && known.url === t.url && known.title) return known.title;
         if (t.title || t.name) return t.title || t.name;
         if (t.kind === "browser") {
           try {
@@ -784,43 +616,28 @@
             return url.hostname
               ? url.hostname + url.pathname.replace(/\/$/, "")
               : t.url === "about:blank"
-                ? "New browser"
-                : "Browser page";
+                ? "a new browser"
+                : "a browser page";
           } catch {
-            return "Browser page";
+            return "a browser page";
           }
         }
-        return "Untitled window";
-      }
-      function closeView() {
-        inputGeneration++;
-        clearInterval(timer);
-        timer = null;
-        selected = null;
-        geometry = null;
-        show("screen", false);
-        show("viewer", false);
-        $("screen").removeAttribute("src");
-        showInterrupt();
+        return "a window";
       }
       function disconnected() {
         token = null;
         sessionStorage.removeItem("reachToken");
-        closeView();
         clearInterval(permissionTimer);
         permissionTimer = null;
         clearInterval(controlTimer);
         controlTimer = null;
-        clearInterval(pairTimer);
-        pairTimer = null;
+        clearInterval(expiryTimer);
+        expiryTimer = null;
+        if ($("assistantDialog").open) $("assistantDialog").close();
+        $("assistantPrompt").value = "";
         show("main", false);
-        show("content", false);
         show("stop", false);
         show("login", true);
-        show("pairing", false);
-        pairingDetails = "";
-        $("pairCode").textContent = "";
-        $("pairCommand").textContent = "";
       }
       async function post(path, body) {
         const r = await fetch(path, {
@@ -835,9 +652,11 @@
         if (data.error) {
           if (data.error.code === "unauthorized") {
             disconnected();
-            throw Error(
+            const ended = Error(
               "This connection has ended. Enter a new pairing code to reconnect.",
             );
+            ended.page = true;
+            throw ended;
           }
           const e = Error(data.error.message);
           e.code = data.error.code;
@@ -852,11 +671,12 @@
           request_id: crypto.randomUUID(),
         });
       }
-      async function run(f) {
+      // What goes wrong is said where it went wrong: `where` names the message line beside the control.
+      async function run(f, where = "status") {
         try {
           await f();
         } catch (e) {
-          status(e.message, true);
+          note(e.page ? "status" : where, e.message, true);
         }
       }
       async function withButton(button, f) {
@@ -866,17 +686,6 @@
         } finally {
           button.disabled = false;
         }
-      }
-      function tab(name) {
-        const settings = name === "settings";
-        show("settings", settings);
-        show("work", !settings);
-        for (const id of ["workTab", "settingsTab"])
-          $(id).removeAttribute("aria-current");
-        $(settings ? "settingsTab" : "workTab").setAttribute(
-          "aria-current",
-          "page",
-        );
       }
       async function permissions() {
         const c = await call("system.capabilities");
@@ -906,29 +715,43 @@
           : "Ready to see and control windows.";
         if (missing.length) {
           if (!permissionTimer)
-            permissionTimer = setInterval(() => run(permissions), 3000);
+            permissionTimer = setInterval(() => run(permissions, "permissionNote"), 3000);
         } else if (permissionTimer) {
           clearInterval(permissionTimer);
           permissionTimer = null;
-          status("Mac access is ready.");
-          await refresh();
+          note("controlNote", "Mac access is ready.");
+          await control();
         }
       }
-      // Interrupt is offered only when there is something to interrupt: work an assistant runs, a
-      // background program, or the window this person is using from here.
+      // Interrupt is offered only when there is something to interrupt: work an assistant runs or a
+      // background program.
       let somethingRuns = false;
       function showInterrupt() {
-        show("stop", !!token && (somethingRuns || !!selected));
+        show("stop", !!token && somethingRuns);
       }
       const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       function elapsed(since) {
         const seconds = Math.max(0, Math.round(Date.now() / 1000 - since));
         return seconds < 90 ? seconds + " seconds" : Math.round(seconds / 60) + " minutes";
       }
+      // Where an assistant works is named by the window's or page's title. The titles are asked
+      // for only while something works in a place this page cannot name yet.
+      const places = new Map();
+      let placesAsked = 0;
+      async function learnPlaces(activity) {
+        const unknown = activity.some((item) => item.target?.id && item.target.id !== "device" && !item.target.title && !places.has(item.target.id));
+        if (!unknown || Date.now() - placesAsked < 5000) return;
+        placesAsked = Date.now();
+        const results = await Promise.allSettled([
+          accessMode === "full-computer" ? call("desktop.targets") : Promise.resolve([]),
+          call("browser.targets"),
+        ]);
+        for (const result of results)
+          if (result.status === "fulfilled") for (const t of result.value) places.set(t.id, title(t));
+      }
       function place(target) {
-        const known = targets.find((x) => x.id === target?.id);
-        if (known) return title(known);
         if (target?.title) return target.title;
+        if (places.has(target?.id)) return places.get(target.id);
         return target?.id && target.id !== "device" ? "a window" : "this computer";
       }
       function showActivity(activity, jobs) {
@@ -940,14 +763,6 @@
             || "is working in " + place(item.target);
           text.textContent = who + " " + doing + (item.started ? " · " + elapsed(item.started) : "");
           row.append(text);
-          const known = targets.find((x) => x.id === item.target?.id);
-          if (known) {
-            const watch = document.createElement("button");
-            watch.textContent = "Watch";
-            watch.setAttribute("aria-label", "Watch " + title(known));
-            watch.onclick = () => run(() => openView(known));
-            row.append(watch);
-          }
           return row;
         });
         $("activityList").replaceChildren(...rows);
@@ -998,12 +813,15 @@
           since.textContent = started;
           stop.textContent = "Stop";
           stop.onclick = () =>
-            run(() =>
-              withButton(stop, async () => {
-                await call("process.cancel", { job: job.job, timeout: 10 });
-                status("Stopped a background program.");
-                await control();
-              }),
+            run(
+              () =>
+                withButton(stop, async () => {
+                  await call("process.cancel", { job: job.job, timeout: 10 });
+                  // The row, and with the last one its card, goes away: the word stays in the line above.
+                  note("controlNote", "Stopped a background program.");
+                  await control();
+                }),
+              "jobsNote",
             );
           row.append(command, since, stop);
           jobRows.set(job.job, { row, since });
@@ -1038,10 +856,13 @@
         showJobs(jobs);
         const running = Array.isArray(device.activity) ? device.activity : [];
         const activity = (running.find(x => x.state === "cancelling") || running.find(x => x.state === "working") || running[0])?.state || "idle";
-        $("control").textContent = ({working: "Agent working", waiting: "Waiting while you use this device", cancelling: "Interrupting current work…", idle: "Ready"})[activity] || "Ready";
+        $("control").textContent = ({working: "An assistant is working", waiting: "Waiting while you use this computer", cancelling: "Interrupting current work…", idle: "Ready"})[activity] || "Ready";
         $("controlCaption").textContent = running.length || jobs.length
           ? "Your input takes priority."
           : "No assistant is working right now. Your input takes priority.";
+        try {
+          await learnPlaces(running);
+        } catch (_) { /* The place is then named in general words. */ }
         showActivity(running, jobs);
         try {
           await profiles();
@@ -1071,7 +892,7 @@
             button.textContent = "Set up";
             button.setAttribute("aria-label", "Set up " + named(item));
             button.disabled = accessMode !== "full-computer";
-            button.onclick = () => run(() => withButton(button, () => setUpProfile(item, label)));
+            button.onclick = () => run(() => withButton(button, () => setUpProfile(item, label)), "edgeNote");
             row.append(button);
           }
           return row;
@@ -1084,12 +905,15 @@
         $("profileSetupWhy").textContent = why;
         $("extensionFolder").textContent = folder;
         $("profileState").textContent = "Waiting for the profile to connect…";
+        note("folderNote", "");
         show("profileSetup", true);
+        $("profileSetup").scrollIntoView({ block: "nearest" });
       }
       // Amplifier Reach makes Edge's clicks itself where it can; otherwise the person gets the steps.
       async function setUpProfile(item, label) {
         const name = item.label || "Edge profile";
         show("profileSetup", false);
+        note("edgeNote", "");
         label.textContent = name + " · setting up. Please leave the mouse and keyboard alone for a few seconds.";
         let result;
         try {
@@ -1097,87 +921,46 @@
           result = receipt.result || receipt;
         } catch (e) {
           if (e.code !== "human_requested") throw e;
-          status("Edge setup was interrupted. Nothing more was sent to Edge.");
+          note("edgeNote", "Edge setup was interrupted. Nothing more was sent to Edge.");
           return;
         } finally {
           label.textContent = name;
         }
         await control(); // the activity line and the profile list, now rather than at the next poll
         if (result.status === "connected") {
-          status(name + " is connected.");
+          note("edgeNote", name + " is connected.");
           return;
         }
+        note("edgeNote", "Edge setup did not finish. The steps to finish by hand are shown.");
         byHand(result.message + (result.window_open ? " Edge's Extensions page is open for you." : ""), result.extension_directory);
-        status("Edge setup did not finish. The steps to finish by hand are shown.");
-      }
-      async function refresh() {
-        const picked = $("targets").value,
-          active = selected?.id;
-        const results = await Promise.allSettled([
-          accessMode === "full-computer" ? call("desktop.targets") : Promise.resolve([]),
-          call("browser.targets"),
-        ]);
-        if (!token) return;
-        targets = results.flatMap((r) =>
-          r.status === "fulfilled" ? r.value : [],
-        );
-        const errors = results.flatMap((r, i) =>
-          r.status === "rejected"
-            ? [
-                (i === 0 ? "Device windows" : "Browsers") +
-                  ": " +
-                  r.reason.message,
-              ]
-            : [],
-        );
-        $("targetNotice").textContent = errors.join(" ");
-        show("targetNotice", errors.length > 0);
-        $("targets").replaceChildren();
-        for (const t of targets) {
-          const o = document.createElement("option");
-          o.value = t.id;
-          o.textContent = title(t);
-          $("targets").append(o);
-        }
-        const missingActive = active && !targets.some((t) => t.id === active);
-        if (missingActive) {
-          closeView();
-          $("targets").selectedIndex = -1;
-          status("That window closed. Choose another window to view.");
-        } else if (targets.some((t) => t.id === (active || picked))) {
-          $("targets").value = active || picked;
-        }
-        show("empty", targets.length === 0);
-        show("targetPicker", targets.length > 0);
-        $("view").disabled = !$("targets").value;
-        await control();
       }
       async function links() {
         if (accessMode !== "full-computer") { $("links").textContent = "This connection has browser-only access."; return; }
-        const items = await call("links.list");
+        // This computer's own connection, which this page uses, is not an assistant and is not listed.
+        const items = (await call("links.list")).filter((item) => item.name !== "This device");
         $("links").replaceChildren();
         if (!items.length) {
-          $("links").textContent = "Nothing is connected yet.";
+          $("links").textContent = "No assistant is connected yet.";
           return;
         }
-        // This computer's own connection, which this screen uses, goes last and says what it is.
-        const own = (item) => item.name === "This device";
-        for (const item of [...items.filter((x) => !own(x)), ...items.filter(own)]) {
+        for (const item of items) {
           const row = document.createElement("div");
           row.className = "link-row";
           const label = document.createElement("span");
-          label.textContent = (own(item) ? "This computer (this screen and its own tools)" : item.name) + " · " + (item.access_mode === "browser-only" ? "Browser only" : "Full computer use")
+          label.textContent = item.name + " · " + (item.access_mode === "browser-only" ? "Browser only" : "Full computer use")
             + " · " + (item.last_used ? "used " + clock(item.last_used) : "not used yet");
           const button = document.createElement("button");
           button.textContent = "Disconnect";
           button.setAttribute("aria-label", "Disconnect " + item.name);
           button.onclick = () =>
-            run(() =>
-              withButton(button, async () => {
-                await call("links.revoke", { link_id: item.id });
-                await links();
-                status(item.name + " disconnected.");
-              }),
+            run(
+              () =>
+                withButton(button, async () => {
+                  await call("links.revoke", { link_id: item.id });
+                  await links();
+                  note("assistantsNote", item.name + " disconnected.");
+                }),
+              "assistantsNote",
             );
           row.append(label, button);
           $("links").append(row);
@@ -1202,119 +985,21 @@
         const os =
           { Darwin: "macOS", Windows: "Windows", Linux: "Linux" }[platform] ||
           platform;
-        $("device").textContent = info.hostname + " · " + os;
+        $("device").textContent = info.hostname + " · " + os + " · version " + info.version;
         $("deviceDetails").textContent = info.hostname + " · " + os;
-        $("version").textContent = "Amplifier Reach " + info.version;
+        const revision = info.build?.source_revision;
+        $("version").textContent = "Amplifier Reach " + info.version + (revision ? " (" + revision.slice(0, 7) + ")" : "");
         show("login", false);
         show("main", true);
-        show("content", true);
-        $("newCode").disabled = accessMode !== "full-computer";
         $("connectAssistant").disabled = accessMode !== "full-computer";
-        run(links);
-        $("accessMode").disabled = accessMode !== "full-computer";
+        run(links, "assistantsNote");
         $("connectProfile").disabled = accessMode !== "full-computer";
-        show("desktopOption", platform === "Linux" && accessMode === "full-computer");
         show("macAccess", platform === "Darwin" && accessMode === "full-computer");
         if (platform === "Darwin" && accessMode === "full-computer") await permissions();
-        await refresh();
+        await control();
         if (!token) return;
         if (!controlTimer) controlTimer = setInterval(() => run(() => control(false)), 3000);
-        status("Connected.");
-      }
-      async function capture() {
-        if (!selected || busy) return;
-        const target = selected;
-        busy = true;
-        try {
-          const o = await call(
-            target.kind === "browser" ? "browser.observe" : "desktop.observe",
-            { target, screenshot: true },
-          );
-          if (selected !== target) return;
-          if (o.title) {
-            observedTitles.set(target.id, {
-              url: o.target?.url || target.url,
-              title: o.title,
-            });
-            $("viewTitle").textContent = o.title;
-            const option = [...$("targets").options].find(
-              (x) => x.value === target.id,
-            );
-            if (option) option.textContent = o.title;
-          }
-          const s = o.screenshot;
-          if (s) {
-            const img = $("screen");
-            img.src =
-              "data:" + (s.mime_type || s.media_type) + ";base64," + s.base64;
-            await img.decode();
-            if (selected !== target) return;
-            geometry = o.geometry ||
-              s.geometry || { width: s.width, height: s.height };
-            img.classList.remove("hidden");
-          } else if (o.screenshot_error) {
-            // The view refreshes by itself; meanwhile say that the picture shown is not current.
-            status(o.screenshot_error.message, true);
-          }
-        } catch (e) {
-          if (
-            selected === target &&
-            [
-              "target_not_found",
-              "target_unavailable",
-              "target_missing",
-              "stale_target",
-              "window_not_found",
-            ].includes(e.code)
-          ) {
-            closeView();
-            await refresh();
-          }
-          throw e;
-        } finally {
-          busy = false;
-        }
-      }
-      async function openView(target) {
-        closeView();
-        selected = target;
-        if (!selected) return;
-        $("targets").value = target.id;
-        $("viewTitle").textContent = title(target);
-        $("watch").open = true;
-        show("viewer", true);
-        showInterrupt();
-        await control();
-        await capture();
-        timer = setInterval(() => run(capture), 1500);
-      }
-      async function human(action, params) {
-        if (!selected) throw Error("Choose a window and select View first.");
-        const target = selected,
-          generation = inputGeneration;
-        const reported = await call("control.activity", { scope: target.id });
-        if (selected !== target || generation !== inputGeneration) return;
-        const method =
-          target.kind === "browser" ? "browser.action" : "desktop.action";
-        const fresh = await call("control.begin", {
-          route: target.kind === "browser" ? "browser" : "desktop", target, screenshot: false
-        });
-        if (selected !== target || generation !== inputGeneration) return;
-        const receipt = await call(method, {
-          target,
-          work: fresh.work,
-          action,
-          params,
-          wait_seconds: 10,
-          viewer_activity: reported.activity,
-        });
-        if (receipt.result?.status === "not_started") {
-          inputGeneration++;
-          status(
-            "The view refreshed after activity. Choose your next action from the current view.",
-          );
-        }
-        await capture();
+        status("");
       }
       $("pairForm").onsubmit = (e) => {
         e.preventDefault();
@@ -1330,11 +1015,6 @@
           }),
         );
       };
-      $("workTab").onclick = () => {
-        tab("work");
-        run(links);
-      };
-      $("settingsTab").onclick = () => tab("settings");
       async function copyPrompt() {
         const box = $("assistantPrompt");
         // Selected in any case, so that Ctrl+C or ⌘C copies it where the browser refuses to copy for us.
@@ -1348,227 +1028,109 @@
           $("assistantCopyState").textContent = "Press Ctrl+C, or ⌘C on a Mac, to copy it.";
         }
       }
+      // One message either way. For another computer it carries a one-use code, so it is made
+      // anew whenever the choice changes and says how long it works.
+      async function assistantMessage() {
+        const elsewhere = $("assistantElsewhere").checked;
+        show("remoteAccess", elsewhere);
+        clearInterval(expiryTimer);
+        expiryTimer = null;
+        show("assistantExpiry", false);
+        show("remoteDetails", false);
+        note("assistantNote", "");
+        $("assistantPrompt").value = "";
+        $("assistantCopyState").textContent = "";
+        const message = elsewhere
+          ? await call("system.remote_prompt", { access_mode: $("accessMode").value })
+          : await call("system.assistant_prompt");
+        $("assistantPrompt").value = message.prompt;
+        show("remoteDetails", elsewhere);
+        if (elsewhere) {
+          $("remoteAddress").textContent = message.addresses.join("  ");
+          $("remoteCode").textContent = message.code;
+          $("remoteFingerprint").textContent = message.fingerprint || "none: this computer listens without a certificate";
+          const expires = Date.now() + message.expires_in * 1000;
+          const tick = () => {
+            const remaining = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
+            $("assistantExpiry").textContent = remaining
+              ? "Works once, for the next " + Math.ceil(remaining / 60) + " minutes. Only hand it to the assistant you mean."
+              : "This message no longer works. Choose again to make a new one.";
+            if (!remaining) {
+              clearInterval(expiryTimer);
+              expiryTimer = null;
+              $("assistantPrompt").value = "";
+              $("assistantCopyState").textContent = "";
+              show("remoteDetails", false);
+            }
+          };
+          tick();
+          show("assistantExpiry", true);
+          expiryTimer = setInterval(tick, 1000);
+        }
+        await copyPrompt();
+      }
       $("connectAssistant").onclick = () =>
-        run(() =>
-          withButton($("connectAssistant"), async () => {
-            const message = await call("system.assistant_prompt");
-            $("assistantPrompt").value = message.prompt;
-            $("assistantCopyState").textContent = "";
-            $("assistantDialog").showModal();
-            await copyPrompt();
-          }),
+        run(
+          () =>
+            withButton($("connectAssistant"), async () => {
+              $("assistantHere").checked = true;
+              note("assistantsNote", "");
+              const message = await call("system.assistant_prompt"); // a refusal is said beside the button, before a dialog opens
+              $("assistantDialog").showModal();
+              show("remoteAccess", false);
+              show("assistantExpiry", false);
+              show("remoteDetails", false);
+              note("assistantNote", "");
+              $("assistantPrompt").value = message.prompt;
+              $("assistantCopyState").textContent = "";
+              await copyPrompt();
+            }),
+          "assistantsNote",
         );
-      $("copyAssistantPrompt").onclick = () => run(copyPrompt);
+      for (const id of ["assistantHere", "assistantElsewhere", "accessMode"])
+        $(id).onchange = () => run(assistantMessage, "assistantNote");
+      $("copyAssistantPrompt").onclick = () => run(copyPrompt, "assistantNote");
       $("closeAssistantDialog").onclick = () => $("assistantDialog").close();
-      $("assistantDialog").onclose = () => run(links);
+      $("assistantDialog").onclose = () => {
+        clearInterval(expiryTimer);
+        expiryTimer = null;
+        run(links, "assistantsNote");
+      };
       $("grant").onclick = () =>
-        run(() =>
-          withButton($("grant"), async () => {
-            await call("native.request_permissions", { kind: "all" });
-            status("Allow Amplifier Reach access in the macOS window that opened.");
-            await permissions();
-          }),
+        run(
+          () =>
+            withButton($("grant"), async () => {
+              await call("native.request_permissions", { kind: "all" });
+              note("permissionNote", "Allow Amplifier Reach access in the macOS window that opened.");
+              await permissions();
+            }),
+          "permissionNote",
         );
       $("connectProfile").onclick = () => run(() => withButton($("connectProfile"), async () => {
+        note("edgeNote", "");
         const receipt = await call("browser.extension.setup");
         byHand("Amplifier Reach prepared the extension.", (receipt.result || receipt).extension_directory);
-        status("Extension prepared. Connect the selected Edge profile.");
-      }));
+      }), "edgeNote");
       $("copyExtensionFolder").onclick = () => run(async () => {
         const folder = $("extensionFolder").textContent;
         try {
           await navigator.clipboard.writeText(folder);
-          status("Folder copied. Paste it into Edge's folder picker.");
+          note("folderNote", "Folder copied. Paste it into Edge's folder picker.");
         } catch (_) {
           getSelection().selectAllChildren($("extensionFolder"));
-          status("Press Ctrl+C, or ⌘C on a Mac, to copy the folder.");
+          note("folderNote", "Press Ctrl+C, or ⌘C on a Mac, to copy the folder.");
         }
-      });
-      $("refresh").onclick = () => run(() => withButton($("refresh"), refresh));
-      $("stop").onclick = () => {
-        inputGeneration++;
+      }, "folderNote");
+      $("stop").onclick = () =>
         run(async () => {
           await call("control.stop");
           await control();
-          status(
-            "Current work interrupted. Agents can try again when you’re idle.",
-          );
-        });
-      };
-      $("targets").onchange = () => {
-        if (selected && selected.id !== $("targets").value) closeView();
-        $("view").disabled = !$("targets").value;
-      };
-      $("view").onclick = () =>
-        run(() => openView(targets.find((t) => t.id === $("targets").value)));
-      $("detach").onclick = () => {
-        closeView();
-        status("View closed. The window stays open.");
-      };
-      $("browserForm").onsubmit = (e) => {
-        e.preventDefault();
-        run(() =>
-          withButton($("browser"), async () => {
-            let url = $("url").value.trim() || "about:blank";
-            if (url !== "about:blank" && !/^[a-z][a-z0-9+.-]*:/i.test(url))
-              url = "https://" + url;
-            const opened = await call("browser.open", { url, headless: true });
-            await refresh();
-            await openView(opened.result.target);
-            status("Browser ready. Click its view to use it.");
-          }),
-        );
-      };
-      $("desktop").onclick = () =>
-        run(() =>
-          withButton($("desktop"), async () => {
-            await call("environment.create", { name: "private" });
-            await refresh();
-            status(
-              "Private desktop ready. Apps opened there appear in the window list.",
-            );
-          }),
-        );
-      function queueInput(f) {
-        const generation = inputGeneration;
-        inputQueue = inputQueue.then(() =>
-          generation === inputGeneration ? run(f) : undefined,
-        );
-      }
-      $("type").onclick = () => {
-        const text = $("text").value;
-        queueInput(() => human("type", { text }));
-      };
-      $("screen").onclick = (e) => {
-        if (!geometry || !e.target.naturalWidth) return;
-        const rect = e.target.getBoundingClientRect();
-        const x = Math.round(
-            ((e.clientX - rect.left) *
-              (geometry?.viewport_width ||
-                geometry?.width ||
-                e.target.naturalWidth)) /
-              rect.width,
-          ),
-          y = Math.round(
-            ((e.clientY - rect.top) *
-              (geometry?.viewport_height ||
-                geometry?.height ||
-                e.target.naturalHeight)) /
-              rect.height,
-          );
-        queueInput(() => human("click", { x, y }));
-      };
-      $("screen").onkeydown = (e) => {
-        if (!selected || ["Shift", "Control", "Alt", "Meta"].includes(e.key))
-          return;
-        e.preventDefault();
-        let key = e.key;
-        if (key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-          queueInput(() => human("type", { text: key }));
-          return;
-        }
-        const browser = selected.kind === "browser";
-        if (!browser) {
-          key =
-            {
-              ArrowLeft: "Left",
-              ArrowRight: "Right",
-              ArrowUp: "Up",
-              ArrowDown: "Down",
-              " ": "space",
-              "+": "=",
-            }[key] || key;
-          if (platform === "Linux")
-            key =
-              {
-                Enter: "Return",
-                Backspace: "BackSpace",
-                PageUp: "Prior",
-                PageDown: "Next",
-                "=": "equal",
-              }[key] || key;
-        }
-        const chord = [
-          e.ctrlKey ? "Control" : null,
-          e.metaKey
-            ? browser
-              ? "Meta"
-              : platform === "Linux"
-                ? "super"
-                : "meta"
-            : null,
-          e.altKey ? "Alt" : null,
-          e.shiftKey ? "Shift" : null,
-          key,
-        ]
-          .filter(Boolean)
-          .join("+");
-        queueInput(() => human("keys", { keys: chord }));
-      };
-      $("newCode").onclick = () =>
-        run(() =>
-          withButton($("newCode"), async () => {
-            const [p, c] = await Promise.all([
-              post("/pairing", {access_mode: $("accessMode").value}),
-              call("system.connection"),
-            ]);
-            const command =
-              "amplifier-reach pair " +
-              (c.url || "<device address>") +
-              " --code " +
-              p.code +
-              (c.fingerprint ? " --fingerprint " + c.fingerprint : "");
-            $("pairCode").textContent = p.code.replace(/(.{4})(.{4})/, "$1 $2");
-            $("pairCommand").textContent = command;
-            pairingDetails =
-              "Connect to Amplifier Reach" +
-              (c.url ? " at " + c.url : "") +
-              "\nPairing code: " +
-              p.code +
-              (c.fingerprint
-                ? "\nCertificate fingerprint: " + c.fingerprint
-                : "");
-            show("pairing", true);
-            $("copyPairing").disabled = false;
-            clearInterval(pairTimer);
-            const expires = Date.now() + p.expires_in * 1000;
-            const tick = () => {
-              const remaining = Math.max(
-                0,
-                Math.ceil((expires - Date.now()) / 1000),
-              );
-              $("pairExpiry").textContent = remaining
-                ? "Works once · expires in " +
-                  Math.ceil(remaining / 60) +
-                  " min"
-                : "Code expired. Get a new pairing code.";
-              if (!remaining) {
-                clearInterval(pairTimer);
-                $("pairCode").textContent = "Expired";
-                $("pairCommand").textContent = "";
-                pairingDetails = "";
-                $("copyPairing").disabled = true;
-              }
-            };
-            tick();
-            pairTimer = setInterval(tick, 1000);
-          }),
-        );
-      $("copyPairing").onclick = () =>
-        run(async () => {
-          try {
-            await navigator.clipboard.writeText(pairingDetails);
-            status(
-              "Connection details copied. Share them with your agent or device.",
-            );
-          } catch {
-            status("Select the pairing code or command above to copy it.");
-          }
-        });
+          note("controlNote", "Current work interrupted. Assistants can try again when you’re idle.");
+        }, "controlNote");
       run(async () => {
         await init();
-        if (section === "settings" || section === "connections") $("settingsTab").click();
-        const destination = {profiles: "profileList", access: "permissions", connections: "newCode"}[section];
+        // A link from an assistant can point at one part of this page.
+        const destination = {profiles: "edge", access: "permissions", connections: "assistants", settings: "about"}[section];
         if (destination) $(destination).scrollIntoView({block: "center"});
       });
     </script>

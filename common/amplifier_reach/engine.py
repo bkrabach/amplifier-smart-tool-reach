@@ -467,6 +467,10 @@ class Engine:
             from amplifier_reach.installation import assistant_prompt
 
             return assistant_prompt(self.store.path)
+        if method == "system.remote_prompt":
+            from amplifier_reach.installation import remote_prompt
+
+            return remote_prompt(self.store, params.get("access_mode", "browser-only"))
         if method == "control.status":
             scope = params.get("scope", "device")
             status = {

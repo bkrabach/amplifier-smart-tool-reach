@@ -12,6 +12,7 @@ METHODS = {
     "system.info": ("Installed version, device identity, boot_id (changes only when the device restarts) and helper_started (when this helper process began)", {}),
     "system.connection": ("Pairing route and public TLS fingerprint", {}),
     "system.assistant_prompt": ("The short message a person hands to an assistant on this computer so that it connects itself with the connect command: prompt, program and arguments for this installation", {}),
+    "system.remote_prompt": ("The message a person hands to an assistant on another computer so that it connects itself to this one: where to get the program, then one connect command with this computer's addresses, its certificate fingerprint and a new one-use code that is valid for fifteen minutes. The result also holds addresses, code and fingerprint by themselves, for a host that takes them as fields. Making a new message ends the code of the one before. Refused with remote_access_off while this computer accepts no connections from other computers", {"access_mode": "browser-only (default) or full-computer: what the assistant may use"}),
     "system.capabilities": ("Actual native and browser capabilities", {}),
     "native.request_permissions": (
         "Open native macOS capture/input setup for this Amplifier Reach app",
@@ -194,8 +195,12 @@ def methods():
     ]
 
 
-def assistant_guide(*, name, access_mode, program, connection_file, device, windows):
-    """What an assistant needs to start using this computer through its own link: `connect` prints this."""
+def assistant_guide(*, name, access_mode, program, connection_file, device, windows, here=True):
+    """What an assistant needs to start using a computer through its own link: `connect` prints this.
+
+    ``here`` is false when the assistant runs on another computer than the one it uses.
+    """
+    that = "this computer" if here else "that computer"
     base = [*program, "--connection-file", str(connection_file)]
 
     def shell(*arguments):
@@ -214,14 +219,14 @@ def assistant_guide(*, name, access_mode, program, connection_file, device, wind
     return "\n".join([
         f'Amplifier Reach: you are connected to {device} as "{name}" '
         f'({"its browser, apps, files and programs" if full else "its browser only"}).',
-        "The person at this computer sees that name beside what you do and can disconnect it at any time.",
+        f"The person at {that} sees that name beside what you do and can disconnect it at any time.",
         "",
         "Your connection is this program with these leading arguments. The file is your credential: keep it private.",
         "  " + json.dumps(base),
         "",
         "1. Check that it works",
         "   " + shell("call", "system.info"),
-        "   It answers with this computer's hostname, platform and the Amplifier Reach version.",
+        f"   It answers with {that}'s hostname, platform and the Amplifier Reach version.",
         "",
         "2. Choose how you call it",
         "   As an MCP server over stdio, if you can register one:",
@@ -241,7 +246,7 @@ def assistant_guide(*, name, access_mode, program, connection_file, device, wind
         "   " + piped,
         "",
         "3. How to work",
-        f"   - Look first: {look}; system.capabilities says what this computer can do.",
+        f"   - Look first: {look}; system.capabilities says what {that} can do.",
         "   - browser.targets holds the browsers you opened and the tabs of the person's connected Edge profiles.",
         "     An empty list means there are none of either yet; it says nothing about other browsers they have open.",
         "   - For web work open your own browser with browser.open, unless the person asked for their own signed-in",
@@ -284,7 +289,7 @@ def skill(capability=None):
 
 
 CAPABILITIES = {
-    "connect": "Connect an assistant that runs on this computer. Give it its own named link, which the person can see and disconnect, start the helper quietly if it is not running, and print what the assistant needs to begin: the exact command for this installation, how to register it as an MCP server or call it from a shell, and how to work. --name is the assistant's own name, as the person should see it (required). --access-mode is full-computer (default) or browser-only. Running it again for the same name reuses its link. --json prints the same facts as JSON, with the guide under guide; the credential itself is only ever written to a private file. --prompt prints the short message a person can hand to any assistant so that it runs this command itself. Example: amplifier-reach connect --name \"Codex CLI\".",
+    "connect": "Connect an assistant, on this computer or with --to on another one. Give it its own named link, which the person can see and disconnect, start the helper quietly if it is not running, and print what the assistant needs to begin: the exact command for this installation, how to register it as an MCP server or call it from a shell, and how to work. --name is the assistant's own name, as the person should see it (required). --access-mode is full-computer (default) or browser-only. Running it again for the same name reuses its link. --json prints the same facts as JSON, with the guide under guide; the credential itself is only ever written to a private file. --prompt prints the short message a person can hand to any assistant so that it runs this command itself. To use another computer, run it where the assistant is with what that computer's Connect an assistant message gives: --to with one or more addresses (the first that answers is used), --code with its one-use code and --fingerprint with its certificate fingerprint; --access-mode may narrow what the code allows, the name gains \"on <this computer>\", and no helper needs to run here. Example: amplifier-reach connect --name \"Codex CLI\".",
     "connections": "List saved caller device names, identities and access modes without credentials or network requests. Example: amplifier-reach connections. This does not select another device or assert readiness.",
     "readiness": "Authenticate and inspect the selected helper, capabilities and connected profiles without input or permission prompts. Example: amplifier-reach --device laptop readiness. Returns status, ready, device, capabilities, profiles, issues and target_verified=false; a connection check is not an observed application result.",
     "diagnose": "Report in one place which program this is, what else on PATH answers to its name, and what it reaches. No arguments; global --device, --local, --connection-file and --state-dir select the connection. Example: amplifier-reach diagnose. Returns status (ok or attention), ready, caller {version, command, state_dir}, commands (every amplifier-reach and legacy reach on PATH with path, version and first_on_path), installation (the local helper as installation inspect sees it), autostart (the sign-in entry as installation autostart reports it), helper, boot, desktop and route as wait reports them, and findings. Each finding has code, severity (problem or note), message and a repair that leaves pairings and settings in place: stale_command or newer_command for a program of another version on PATH, two_state_folders, not_linked, unreachable, version_mismatch between caller and helper, other_autostart (a note: sign-in starts a helper with another program or state folder), and native readiness issues. Asking each program on PATH for its version runs it with --version; nothing else is started, changed or sent to a desktop. Exits nonzero when a finding is a problem.",

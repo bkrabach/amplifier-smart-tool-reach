@@ -11,7 +11,7 @@ from amplifier_reach.catalog import assistant_guide
 from amplifier_reach.cli import main
 from amplifier_reach.client import AmplifierReach
 from amplifier_reach.errors import AmplifierReachError
-from amplifier_reach.installation import assistant_prompt, connect
+from amplifier_reach.installation import assistant_prompt, connect, network_addresses
 from test_caller_setup import endpoint
 
 
@@ -139,3 +139,90 @@ def test_the_guide_writes_commands_for_the_shell_of_its_system():
         entry = json.loads(guide[guide.index('   {\n'):guide.index("   If you are one of these")])
         assert entry["amplifier-reach"]["args"][-1] == "mcp" and entry["amplifier-reach"]["args"][0] == "--connection-file"
         assert "Office PC" in guide and "desktop.targets" in guide
+
+
+def test_an_assistant_on_another_computer_connects_itself_with_the_message_that_computer_gives(
+    tmp_path, capsys, monkeypatch
+):
+    import socket
+    from urllib.parse import urlsplit
+
+    context, engine, local, client = running(tmp_path / "target")
+    try:
+        # The computer to be used accepts other computers; one of its addresses does not answer from here.
+        port = urlsplit(client.url).port
+        engine.store.set("connection", {"url": client.url, "fingerprint": None, "remote": True})
+        monkeypatch.setattr("amplifier_reach.installation.network_addresses", lambda: ["127.0.0.1"])
+        message = engine.call("system.remote_prompt", {"access_mode": "full-computer"})
+        assert message["expires_in"] == 900 and message["addresses"] == [f"http://127.0.0.1:{port}"]
+        arguments = message["arguments"]
+        code = arguments[arguments.index("--code") + 1]
+        # The message says where to get the program, carries the whole command and no credential.
+        assert "releases/latest" in message["prompt"] and "YOUR NAME" in message["prompt"]
+        assert " ".join(arguments[3:]) in message["prompt"] and local["token"] not in message["prompt"]
+        # The other computer has its own installation and no helper running.
+        caller = tmp_path / "caller"
+        dead = "http://127.0.0.1:9"  # nothing listens there: the next address is tried
+        run = ["--state-dir", str(caller), "connect", "--name", "Codex CLI", "--to", dead, *message["addresses"],
+               "--code", code]
+        assert main(run) == 0
+        guide = capsys.readouterr().out
+        shown = f"Codex CLI on {socket.gethostname()}"
+        links = {link["name"]: link for link in engine.store.links()}
+        assert links[shown]["access_mode"] == "full-computer"
+        saved = next((caller / "assistants").glob("codex-cli-at-*.json"))
+        credential = json.loads(saved.read_text())
+        assert credential["link_id"] == links[shown]["id"] and credential["url"] == message["addresses"][0]
+        assert credential["token"] not in guide and str(saved) in guide and "that computer" in guide
+        if os.name != "nt":
+            assert saved.stat().st_mode & 0o777 == 0o600
+        # What the guide tells it to run reaches the other computer through its own link.
+        assert main(["--connection-file", str(saved), "call", "system.info"]) == 0
+        assert json.loads(capsys.readouterr().out)["device_id"] == local["device_id"]
+        # The code worked once.
+        assert main(run) != 0
+        assert "pairing_expired" in capsys.readouterr().err
+        # A browser-only message gives a browser-only link, and a new message ends the code before it.
+        first = engine.call("system.remote_prompt")
+        second = engine.call("system.remote_prompt")
+        old, new = (m["arguments"][m["arguments"].index("--code") + 1] for m in (first, second))
+        assert second["access_mode"] == "browser-only"
+        assert main(["--state-dir", str(caller), "connect", "--name", "Other", "--to", *second["addresses"],
+                     "--code", old]) != 0
+        capsys.readouterr()
+        assert main(["--state-dir", str(caller), "connect", "--name", "Other", "--to", *second["addresses"],
+                     "--code", new, "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["access_mode"] == "browser-only"
+        # When no address answers, the assistant is told so and nothing is saved for that name.
+        third = engine.call("system.remote_prompt")
+        assert main(["--state-dir", str(caller), "connect", "--name", "Nobody", "--to", dead,
+                     "--code", third["arguments"][third["arguments"].index("--code") + 1]]) != 0
+        assert "None of the addresses answered" in capsys.readouterr().err
+        assert not list((caller / "assistants").glob("nobody-*"))
+    finally:
+        context.__exit__(None, None, None)
+
+
+def test_the_message_for_another_computer_needs_remote_access_and_full_authority(tmp_path):
+    context, engine, local, client = running(tmp_path)
+    try:
+        engine.store.set("connection", {"url": client.url, "fingerprint": None, "remote": False})
+        with pytest.raises(AmplifierReachError) as refused:
+            engine.call("system.remote_prompt")
+        assert refused.value.code == "remote_access_off"
+        narrow = AmplifierReach(client.url, token=client.enroll("narrow", access_mode="browser-only")["token"],
+                                state_dir=tmp_path)
+        with pytest.raises(AmplifierReachError) as denied:
+            narrow.call("system.remote_prompt")
+        assert denied.value.code == "access_denied"
+    finally:
+        context.__exit__(None, None, None)
+
+
+def test_this_computers_addresses_end_with_its_name_and_hold_no_loopback():
+    found = network_addresses()
+    import socket
+
+    assert found and found[-1] == socket.gethostname()
+    assert not any(address.startswith("127.") or address == "0.0.0.0" for address in found)
+    assert len(found) == len(set(found))

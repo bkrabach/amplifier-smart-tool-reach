@@ -7,7 +7,8 @@ running inside a container does not grant access to the parent's desktop.
 ## Connect and discover
 
 A same-account local caller uses private saved credentials automatically. Remote
-callers pair once with the code and TLS fingerprint from **Settings**:
+callers pair once with the address, code and TLS fingerprint that **Connect an
+assistant → On another computer** shows under its connection details:
 
 ```sh
 amplifier-reach --device laptop pair https://HOST:7332 --code CODE --fingerprint FINGERPRINT
@@ -17,7 +18,10 @@ amplifier-reach --device laptop call system.capabilities
 
 An assistant on the same computer connects itself with
 `amplifier-reach connect --name "ITS NAME"`; see
-[agent setup](AGENT_SETUP.md#an-assistant-on-the-same-computer).
+[agent setup](AGENT_SETUP.md#an-assistant-on-the-same-computer). An assistant on
+another computer runs the same command with `--to`, `--code` and `--fingerprint`
+from the message the person hands it; see
+[agent setup](AGENT_SETUP.md#an-assistant-on-another-computer).
 
 Where a shell's quoting would damage JSON parameters, `call METHOD --params -`
 reads them from standard input:
@@ -97,7 +101,7 @@ returns that result; it is not a new operation. Inspect uncertain effects before
 choosing a new action.
 
 `Engine()` embeds the same library locally; call `Engine.close()` when finished.
-`Amplifier Reach` connects to a persistent helper. Closing a dashboard view leaves the target
+`Amplifier Reach` connects to a persistent helper. Closing the control panel leaves the target
 running. `browser.close` closes the selected tab, including a borrowed tab.
 A separate browser that `browser.open` started ends when its last page closes,
 and its profile folder is removed with it. A browser that still has a page when

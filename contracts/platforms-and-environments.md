@@ -29,9 +29,8 @@ modify protected browser preferences or claim universal silent off-store install
 Keep one stable managed folder; validate candidate bytes, flush retained evidence,
 reload the extension without refreshing tabs, then verify profile/build identity.
 
-Private Linux desktops can be created, listed, reconnected, viewed and closed.
-Apps survive caller/viewer disconnect. Viewer input follows coexistence rules;
-disconnect is not cleanup. UI separation is not filesystem/network isolation.
+Private Linux desktops can be created, listed, reconnected, observed and closed.
+Apps survive caller disconnect; disconnect is not cleanup. UI separation is not filesystem/network isolation.
 
 Container callers explicitly select container runtime, parent helper or remote
 helper. A bare container is not a desktop. Other tools may provide environments;
