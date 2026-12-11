@@ -158,7 +158,7 @@ def fetch(url, limit, *, to=None):
         cause = " ".join(str(getattr(error, "reason", None) or error).split())[:160] or type(error).__name__
         raise AmplifierReachError(
             "update_unreachable",
-            f"The release address did not answer ({cause}). This computer may be offline; the next check tries again soon.",
+            f"The release address did not answer ({cause}). The next check tries again soon.",
             details={"cause": cause},
         ) from error
     return digest.hexdigest() if to else b"".join(chunks)
