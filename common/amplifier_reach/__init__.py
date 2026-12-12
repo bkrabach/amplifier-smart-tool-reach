@@ -6,28 +6,51 @@ __version__ = "0.6.2"
 def _keep_bundled_libraries_to_this_program(environ=None, *, frozen=None, platform=None):
     """Let programs started from here find their libraries where the system keeps them.
 
-    The packaged program finds its bundled libraries through LD_LIBRARY_PATH. Its launcher
-    sets that before Python starts, when the loader reads it, and keeps the value it found
-    in LD_LIBRARY_PATH_ORIG. Left in the environment it reaches every program started from
-    here, and a system program built against a newer library than the bundled one then
-    does not load. This program starts itself again through the same launcher, which sets
-    the name anew.
+    On Linux the packaged program finds its bundled libraries through LD_LIBRARY_PATH. Its
+    launcher sets that before Python starts, when the loader reads it, and keeps the value
+    it found in LD_LIBRARY_PATH_ORIG. Left in the environment it reaches every program
+    started from here, and a system program built against a newer library than the bundled
+    one then does not load.
+
+    On Windows the launcher names the bundled folder with SetDllDirectoryW. Windows hands
+    that folder to every program started from here, which then takes a DLL from it before
+    the system's copy. The folder is kept for this program alone with os.add_dll_directory,
+    which Python's imports and ctypes search and which started programs do not inherit.
+
+    This program starts itself again through the same launcher, which sets both anew.
+    Returns what keeps the folder added on Windows, so that the caller holds it.
     """
     import os
     import sys
 
-    environ = os.environ if environ is None else environ
     frozen = getattr(sys, "frozen", False) if frozen is None else frozen
-    if not frozen or not (sys.platform if platform is None else platform).startswith("linux"):
-        return
-    found = environ.pop("LD_LIBRARY_PATH_ORIG", None)
-    if found:
-        environ["LD_LIBRARY_PATH"] = found
-    else:
-        environ.pop("LD_LIBRARY_PATH", None)
+    platform = sys.platform if platform is None else platform
+    if not frozen:
+        return None
+    if platform == "win32":
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        size = kernel.GetDllDirectoryW(0, None)
+        if not size:
+            return None
+        folder = ctypes.create_unicode_buffer(size)
+        kernel.GetDllDirectoryW(size, folder)
+        kept = os.add_dll_directory(folder.value)
+        if not kernel.SetDllDirectoryW(None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return kept
+    if platform.startswith("linux"):
+        environ = os.environ if environ is None else environ
+        found = environ.pop("LD_LIBRARY_PATH_ORIG", None)
+        if found:
+            environ["LD_LIBRARY_PATH"] = found
+        else:
+            environ.pop("LD_LIBRARY_PATH", None)
+    return None
 
 
-_keep_bundled_libraries_to_this_program()
+_BUNDLED_DLL_FOLDER = _keep_bundled_libraries_to_this_program()
 
 
 def __getattr__(name):

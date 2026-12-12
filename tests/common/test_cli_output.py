@@ -124,8 +124,9 @@ def test_the_packaged_program_keeps_its_bundled_library_folder_to_itself():
     env = {"LD_LIBRARY_PATH": "/opt/amplifier-reach/_internal", "LD_LIBRARY_PATH_ORIG": "/opt/site/lib"}
     keep(env, frozen=True, platform="linux")
     assert env == {"LD_LIBRARY_PATH": "/opt/site/lib"}
-    # A source installation and the other systems are left as they are.
-    for frozen, platform in ((False, "linux"), (True, "darwin"), (True, "win32")):
+    # A source installation and the Mac are left as they are; tests/windows/test_dll_folder.py
+    # covers Windows, where the bundled folder is not named in the environment.
+    for frozen, platform in ((False, "linux"), (True, "darwin")):
         env = {"LD_LIBRARY_PATH": "/somewhere", "LD_LIBRARY_PATH_ORIG": "/else"}
         keep(env, frozen=frozen, platform=platform)
         assert env == {"LD_LIBRARY_PATH": "/somewhere", "LD_LIBRARY_PATH_ORIG": "/else"}

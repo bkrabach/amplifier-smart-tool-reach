@@ -196,6 +196,15 @@ def main():
         )
         assert remote_info["device_id"] == report["system"]["device_id"]
         passed("TLS listener pairs and performs authenticated call with pinned identity")
+        # A program started through the packaged helper takes its DLLs from where Windows
+        # looks for them, not first from the helper's bundled folder.
+        report_folder = "import ctypes; print(ctypes.windll.kernel32.GetDllDirectoryW(0, None))"
+        started = call(
+            "process.run", {"argv": [getattr(sys, "_base_executable", sys.executable), "-c", report_folder]}
+        )
+        started = started.get("result", started)
+        assert started["stdout"].strip() == "0", started
+        passed("started programs do not get the bundled DLL folder")
         capabilities = call("system.capabilities")
         report["capabilities"] = capabilities
         passed("packaged native and browser capabilities load")
