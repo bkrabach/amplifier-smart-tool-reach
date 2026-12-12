@@ -1,5 +1,156 @@
 # Qualification
 
+## Release 0.6.1
+
+[Amplifier Reach 0.6.1](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.6.1)
+was published from `ac6aab1a21dce77935422d440a59dc0c7f09e18c`.
+Its [qualification receipt](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.6.1/QUALIFICATION.json)
+and [checksums](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/download/v0.6.1/SHA256SUMS.txt)
+record the final artifacts and what was run on them. It is the first release
+that an installation of the release before it installs by itself.
+
+What changed:
+
+- The control panel is one narrower column with less to read. The status bar
+  shows a dot for the state, one short line, and Interrupt beside the line that
+  says who is working. Each assistant and each Edge profile is a name with one
+  quiet line under it. **This computer** has one row for updates and, on a Mac,
+  one for Mac access. The version and its build stand in the footer.
+- Connecting an Edge profile by hand is three numbered steps that fit the
+  system. On a Mac the third says how to type a folder into the folder window.
+  The steps close once the profile connects.
+- A connected Edge profile shows its account under its name, where its name is
+  not the account itself.
+- A failed update check is said more briefly and no longer guesses that the
+  computer is offline.
+- The description of `browser.extension.load` says that Edge brings back a
+  profile's previous windows when the profile was not open.
+- On Windows an update waits while Windows holds a program folder. When the new
+  version cannot be moved in, the version that ran is renamed back, or copied
+  back when renaming stays refused, and started again. The incident behind this
+  is recorded below.
+
+Nothing in the API changed. The companion's code is that of 0.6.0. Its version
+is new, so an installation that updates reloads it in each connected profile.
+
+What was run before publication:
+
+- All six native CI builds passed at the first attempt on the
+  [final source](https://github.com/bkrabach/amplifier-smart-tool-reach/actions/runs/48900032531):
+  Linux, Windows and macOS on x64 and ARM64. Both Mac architectures were signed
+  and notarized. The apps extracted from the ZIPs and both DMGs passed
+  signature, Gatekeeper and notarization-ticket checks.
+- In that run every built package read the real release address. Each Linux and
+  Windows package was then started as if it were an older version, with a local
+  stand-in for the release address that offered the same package, and replaced
+  itself: 5.0 seconds on Linux x64, 4.5 on Linux ARM64, 12.0 on Windows x64 and
+  11.5 on Windows ARM64. The packaged Windows program also set up Edge for
+  real, as described under 0.5.0, in 18.9 seconds on x64 and 38.8 on ARM64.
+- The release's own packages then reached three machines the way they reach
+  everyone: the installed 0.6.0 updated itself. On an Apple silicon Mac, a
+  Windows 11 x64 machine and a workstation running Ubuntu 26.04 desktop, the
+  installed 0.6.0 was pointed at a stand-in release address on the same machine
+  that offered this release's package, and left alone. Each replaced itself and
+  answered again, the Mac and the workstation after about 81 seconds and the
+  Windows machine after about 108, with the same identity and links and with
+  0.6.0 set aside as the way back. The Mac's application checked the new
+  application's signature and notarization first, and the macOS grants and the
+  sign-in entry carried over.
+- On the Mac the helper then reloaded the companion in both connected Edge
+  profiles, and they reported 0.6.1. This is the reload after an update that
+  the evidence of 0.6.0 had not seen.
+- Through the existing paired caller, run one after another, each of the three
+  machines then passed information, file and process checks (21 on the Mac and
+  on Windows, 20 on the workstation), background jobs, the boot identity,
+  `wait` and `diagnose` (21), MCP (20), a separate browser (32), and CDP
+  attach, scoped links, handoff, activity yield and interruption (18). The
+  listener check passed on each (10). On each machine itself the connect check
+  (18) and the check of what 0.6.0 added (16) passed. The Mac also passed the
+  cleanup check with the installed app's own runner (9), and the workstation
+  the private desktop check (30).
+- The Linux ARM64 package and the wheel each ran with the helper started in a C
+  locale: information, file and process checks (20), background jobs, the boot
+  identity, `wait` and `diagnose` (21), the connect check (18), what 0.6.0
+  added (16), a separate browser (32), a private desktop (30) and MCP over
+  stdio. The package also passed the cleanup check (9), the listener check
+  (10), recovered a running job after its helper was killed (8), and replaced
+  itself against a stand-in release address in 3.5 seconds. The wheel rebuilt
+  from the source package is identical.
+- The Linux ARM64 package passed the restart and sign-in check described under
+  0.5.0 in a new disposable virtual machine, and the listener check from an
+  outside caller there (10).
+
+An update that stopped halfway, before publication:
+
+- The first build of this version, which was never published, was offered to
+  the Windows machine in the same way. Its update stopped halfway. Windows
+  refuses to rename a folder while a file in it is open, and right after the
+  new version is copied a virus scanner or the search index has its files open.
+  The update did not wait at that step, and not when it put the old folder
+  back, so it ended with the program folder set aside and no helper running.
+  The machine was without a helper for about eight minutes, until the old
+  folder was renamed back by hand.
+- The change that followed makes each such step wait, and puts the version that
+  ran back by renaming or copying. Those steps run from the new version's
+  program, so an installation of 0.6.0 that takes this release is covered by
+  them.
+- A build with the change, and then this release's package, each completed the
+  update on that machine. Both times the exchange waited two seconds for the
+  installed folder and carried on.
+
+Not covered by this release's evidence:
+
+- The wait for a new folder that Windows holds did not occur on the machine in
+  the runs that passed. It has run in the tests only, where the refusal is
+  imitated. The same holds for copying the old version back.
+- On the Windows machine the companion was already on this version when the
+  release's package arrived, from the earlier run with the changed build, so
+  the reload after an update was seen there with that build and not with the
+  release's package.
+- In the first run after the Mac's update, one call of the links and CDP suite
+  could not reach the helper. The helper had not restarted and wrote no
+  diagnostic report. The suite passed when run again; the cause is not known.
+- Windows and Linux packages are not signed. An update is checked against the
+  release's checksum list, which shows it is the file the release holds.
+- Native control, the existing Edge profile suite and Edge setup were not run
+  on a device. Edge setup's real runs are those of the Windows build jobs.
+- The panel was looked at in a test browser while it was redesigned, in light
+  and dark and at a narrow width, and by the browser tests on all six CI
+  platforms. The release's checks did not look at it on a device's display.
+- The Intel Mac app was signed, notarized and inspected but not run on Intel
+  hardware, and no Windows ARM64 machine ran the package outside CI.
+- No real sign-in was observed for this release.
+- An installation that is only used as a caller, with no helper running, does
+  not look for releases.
+- On macOS the helper cannot read Edge's folders. A connected profile shows its
+  account there, not the name it has in Edge.
+
+After publication, all 13 assets were downloaded anonymously and matched the
+staged hashes and checksum manifest, so the published packages are
+byte-identical to the ones exercised above. The address that the update check
+reads kept serving the checksum list of 0.6.0 for more than a minute after
+the release was marked as latest, and then served this release's. The
+helpers on the Mac, the first Windows machine and the workstation then read it
+and reported 0.6.1 as the newest release and as their own.
+
+The first update from the real release address followed. A second Windows 11
+x64 machine, which ran the published 0.6.0 and had been left alone, looked at
+the release address on its own hourly schedule twenty minutes after
+publication, found 0.6.1, downloaded the package and replaced itself. The new
+helper had started sixteen seconds after that look; a caller that asked every
+five seconds got no answer once. Afterwards identity, links, the program path
+and the sign-in entry were the same, 0.6.0 stood beside the program as the way
+back, and the update's log records no wait for a held folder. The helper then
+reloaded the companion in the connected Edge profile, which reported 0.6.1
+within half a minute of the new helper's start.
+
+That update also showed a limit of the rule that an update waits until no
+assistant has worked for a minute. The helper asks every 30 seconds whether
+work is in progress, so work that begins and ends between two such moments
+does not postpone an update. On that machine the helper reported one piece of
+work in progress about 45 seconds before the update began, and none five
+seconds later; the update went ahead.
+
 ## Release 0.6.0
 
 [Amplifier Reach 0.6.0](https://github.com/bkrabach/amplifier-smart-tool-reach/releases/tag/v0.6.0)
