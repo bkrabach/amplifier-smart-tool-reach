@@ -415,8 +415,9 @@ and `macos-arm64`. Use the actual published archive checksums, not a moving late
 asset. `inspect(manifest)` reads a prepared installation without downloading.
 
 Installation verifies the archive before safe extraction, preserves executable
-modes and Mac bundle links, and atomically selects a versioned private caller
-cache. It returns executable/app paths. It neither activates a helper nor changes
+modes and Mac bundle links, leaves out the archive entries that only carry Mac
+extended attributes so that a signed application stays valid, and atomically
+selects a versioned private caller cache. It returns executable/app paths. It neither activates a helper nor changes
 an existing app, pairing, OS permission or browser registration. Quiet startup
 and reuse remain `installation.ensure_running` responsibilities. A changed or
 incomplete cache is preserved with a repair error rather than overwritten.

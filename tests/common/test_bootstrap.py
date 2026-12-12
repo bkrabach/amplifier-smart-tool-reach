@@ -92,6 +92,30 @@ def test_zip_preserves_mac_bundle_links_and_executable_mode(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Mac bundle symlinks are assembled on Unix")
+def test_zip_leaves_out_entries_that_only_carry_mac_attributes(tmp_path):
+    # `ditto -c -k` adds such an entry for each file with extended attributes. Written
+    # into a signed application as files, they make macOS refuse it as damaged.
+    source, manifest = package(tmp_path, kind="zip")
+    apple_double = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        " + b"\x00" * 32
+    with zipfile.ZipFile(source, "a") as archive:
+        for name in ("Amplifier Reach.app/._Contents",
+                     "Amplifier Reach.app/Contents/Resources/runner/._amplifier-reach",
+                     "__MACOSX/Amplifier Reach.app/._Contents"):
+            archive.writestr(name, apple_double)
+        archive.writestr("__MACOSX/Amplifier Reach.app/Contents/note", b"kept apart by the archiver")
+        archive.writestr("Amplifier Reach.app/Contents/Resources/._notes", b"a file of the application itself")
+    manifest["platforms"]["test"].update(bytes=source.stat().st_size, sha256=hashlib.sha256(source.read_bytes()).hexdigest())
+    installed = bootstrap.install(manifest, cache=tmp_path / "cache", selected_platform="test", asset=source)
+    root = Path(installed["directory"])
+    assert sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if not path.is_dir()) == [
+        "Amplifier Reach.app/Contents/Resources/._notes",
+        "Amplifier Reach.app/Contents/Resources/runner/amplifier-reach",
+        "Amplifier Reach.app/Contents/Resources/runner/library",
+        "installation.json",
+    ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Mac bundle symlinks are assembled on Unix")
 def test_zip_rejects_link_escape_before_publish(tmp_path):
     source, manifest = package(tmp_path, kind="zip")
     with zipfile.ZipFile(source, "a") as archive:
