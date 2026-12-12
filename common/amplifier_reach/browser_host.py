@@ -10,6 +10,7 @@ import shutil
 import struct
 import sys
 import threading
+import time
 import urllib.request
 import uuid
 from pathlib import Path
@@ -75,9 +76,22 @@ def discover_profiles(user_data_dir=None):
         root = Path.home() / "Library/Application Support/Microsoft Edge"
     else:
         root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "microsoft-edge"
-    try:
-        cache = json.loads((root / "Local State").read_text())["profile"]["info_cache"]
-    except (OSError, ValueError, KeyError, TypeError):
+    cache = None
+    for attempt in range(5):
+        try:
+            # The browser writes this file as UTF-8. Read as bytes: the system's own text encoding
+            # would garble a name outside ASCII, or fail on it, and then no profile would be listed.
+            cache = json.loads((root / "Local State").read_bytes())["profile"]["info_cache"]
+            break
+        except FileNotFoundError:
+            return []  # this browser has not run for this user
+        except (OSError, ValueError):
+            # The browser replaces the file whenever it saves, and a read at that moment can be refused.
+            if attempt < 4:
+                time.sleep(0.1)
+        except (KeyError, TypeError):
+            return []
+    if not isinstance(cache, dict):
         return []
     profiles = []
     for directory, metadata in cache.items():
@@ -86,7 +100,7 @@ def discover_profiles(user_data_dir=None):
         profiles.append(
             {
                 "discovery_id": hashlib.sha256(str(root / directory).encode()).hexdigest(),
-                "label": metadata.get("name", directory),
+                "label": metadata.get("name", directory) if isinstance(metadata, dict) else directory,
                 "profile_directory": directory,
                 "user_data_dir": str(root),
                 "status": "discovered",
