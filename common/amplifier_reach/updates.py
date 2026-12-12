@@ -469,6 +469,7 @@ class Updater:
         self._serving = None  # how this helper was started, when it serves: {"remote", "port", "shutdown"}
         self._reloaded = set()  # companions reloaded after the update that installed this version
         self._stop = threading.Event()
+        self._now = threading.Event()  # the person said "now" while a fetched version waited for a quiet minute
 
     # What the person chose.
     def settings(self):
@@ -559,6 +560,17 @@ class Updater:
             return True
         return any(job["status"] not in jobs.ENDED for job in jobs.retained(self.engine.store.path))
 
+    def quiet_for(self):
+        """For how many seconds no assistant has worked on this computer; 0 while something runs.
+
+        Work that began and ended between two looks counts as well: the engine notes the moment of
+        every call that looks at or changes something here.
+        """
+        now = time.monotonic()
+        if self.busy():
+            self._quiet_since = now
+        return now - max(self._quiet_since, self.engine.worked)
+
     def stage(self, found):
         """Download this system's package of a release, check it and unpack it. Returns the unpacked folder."""
         version, name = found["version"], package_name(found["version"])
@@ -588,11 +600,13 @@ class Updater:
             raise AmplifierReachError("update_failed", "The downloaded program does not run as the version it is published as. Nothing was changed.")
         return unpacked
 
-    def install(self, *, force=False):
+    def install(self, *, force=False, automatic=False):
         """Install the newest release now. The helper ends in the course of it and the new one takes over.
 
         What can be refused is refused at once. The download, the checks and the exchange then run
         beside the helper's other work; ``status`` says how far they are and what stopped them.
+        An install that the helper starts by itself (``automatic``) waits again for a quiet minute
+        once the package is fetched; asking for an install in that time is the person's "now".
         """
         why_not = self._why_not()
         if why_not:
@@ -601,20 +615,31 @@ class Updater:
             raise AmplifierReachError("update_unavailable", "Only a running helper installs an update.")
         if not force and self.busy():
             raise AmplifierReachError("update_busy", "An assistant is working on this computer. The update installs when it has finished; Interrupt ends its work now.")
+        version = (self.engine.store.get("updates.last", {}) or {}).get("latest")
         with self._lock:
+            if self._state == "waiting":
+                self._now.set()
+                return {"status": "installing", "version": version}
             if self._state in {"downloading", "installing"}:
                 raise AmplifierReachError("update_in_progress", "An update is already being installed.")
             self._state = "downloading"
+            self._now.clear()
         self.engine.store.set("updates.install_problem", None)
-        threading.Thread(target=self._install, daemon=True).start()
-        return {"status": "installing", "version": (self.engine.store.get("updates.last", {}) or {}).get("latest")}
+        threading.Thread(target=self._install, args=(automatic,), daemon=True).start()
+        return {"status": "installing", "version": version}
 
-    def _install(self):
+    def _install(self, automatic=False):
         try:
             found = self.check()
             if not newer(found["version"]):
                 return
             unpacked = self.stage(found)
+            if automatic:
+                # An assistant that began to work while the package was fetched is not cut off.
+                self._state = "waiting"
+                while self.quiet_for() < QUIET_SECONDS and not self._now.wait(2):
+                    if self._stop.is_set() or not self.settings()["automatic"]:
+                        return
             self._state = "installing"
             pids = [os.getpid()]
             if sys.platform == "darwin" and os.getppid() > 1:
@@ -637,9 +662,9 @@ class Updater:
         except Exception as error:  # noqa: BLE001 - said in the status; the installed version keeps running
             self.engine.store.set("updates.install_problem", str(error)[:500])
             self._state = "idle"
-        else:
-            if self._state == "downloading":
-                self._state = "idle"  # nothing newer after all
+        finally:  # not "else": that is skipped when the work above returns early
+            if self._state in {"downloading", "waiting"}:
+                self._state = "idle"  # nothing newer after all, or no longer wanted by itself
 
     def _leave(self, pids):
         """End this helper so that the exchange can happen."""
@@ -705,22 +730,25 @@ class Updater:
     def _run(self):
         self._stop.wait(20)  # let the helper finish starting
         while not self._stop.is_set():
-            try:
-                self._settle()
-            except Exception:  # noqa: BLE001, S110 - tidying after an update must not stop the checks
-                pass
-            if time.time() >= self.due():
-                try:
-                    self.check()
-                except Exception:  # noqa: BLE001, S110 - said in the status; the next check tries again
-                    pass
-            try:
-                if self.busy():
-                    self._quiet_since = time.monotonic()
-                status = self.status()
-                if (status["available"] and status["automatic"] and status["can_install"] and self._state == "idle"
-                        and time.monotonic() - self._quiet_since >= QUIET_SECONDS):
-                    self.install()
-            except Exception:  # noqa: BLE001, S110 - the next round tries again
-                pass
+            self.look()
             self._stop.wait(30)
+
+    def look(self):
+        """One round of the helper's own schedule: tidy after an update, ask when due, install when quiet."""
+        try:
+            self._settle()
+        except Exception:  # noqa: BLE001, S110 - tidying after an update must not stop the checks
+            pass
+        if time.time() >= self.due():
+            try:
+                self.check()
+            except Exception:  # noqa: BLE001, S110 - said in the status; the next check tries again
+                pass
+        try:
+            quiet = self.quiet_for()
+            status = self.status()
+            if (status["available"] and status["automatic"] and status["can_install"] and self._state == "idle"
+                    and quiet >= QUIET_SECONDS):
+                self.install(automatic=True)
+        except Exception:  # noqa: BLE001, S110 - the next round tries again
+            pass

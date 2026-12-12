@@ -24,6 +24,16 @@ READ_ACTIONS = {"clipboard.read", "query", "evaluate", "eval", "read", "text", "
 # Browser targets that are valid to act on but have no page to observe.
 NO_PAGE_TO_VIEW = {"tab_required", "would_wake", "document_unavailable"}
 
+# Asking the helper about itself, or steering it, is not work on the computer. Every other call looks at
+# or changes something there, and an update waits for a quiet minute after the last of them.
+NOT_WORK = frozenset({
+    "system.info", "system.connection", "system.assistant_prompt", "system.remote_prompt", "system.capabilities",
+    "update.status", "update.check", "update.settings", "update.install",
+    "control.status", "control.stop", "control.resume", "control.activity",
+    "operations.get", "process.status", "process.output", "process.list",
+    "links.list", "links.revoke", "browser.profiles", "environment.list",
+})
+
 
 class Engine:
     def __init__(self, state_dir=None, backend=None, *, idle_seconds=2.0):
@@ -50,6 +60,8 @@ class Engine:
         self._incarnation = uuid.uuid4().hex
         self._started = time.time()
         self._running = {}
+        # When a call last looked at or changed something on this computer (time.monotonic), begun or ended.
+        self.worked = 0.0
         self.indicator = None
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, name="reach-control", daemon=True)
@@ -354,6 +366,9 @@ class Engine:
         params = dict(params or {})
         self._authorize(method, params, access_mode)
         request_id = request_id or uuid.uuid4().hex
+        works = method not in NOT_WORK
+        if works:
+            self.worked = time.monotonic()
         active = method.endswith(".action") or method in {
             "process.run", "control.wait_ready", "browser.open", "browser.extension.load"}
         if active:
@@ -397,6 +412,8 @@ class Engine:
                 raise AmplifierReachError(code or "operation_failed", str(error), details=details) from error
             raise
         finally:
+            if works:
+                self.worked = time.monotonic()
             if active:
                 self._running.pop(request_id, None)
                 self._indicate("end")
