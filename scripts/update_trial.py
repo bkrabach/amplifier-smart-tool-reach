@@ -2,9 +2,14 @@
 
 A real helper from a copy of the built folder first reads the project's real release address, as
 every installation does. It is then started again as if it were an older version. A local web
-server stands in for the release address and offers the same build as its newest release. The
-helper is asked to install it. The trial passes when the new helper answers, the folders were
-exchanged, the state was kept, and the folder set aside is there as the way back.
+server stands in for the release address and offers the same build as its newest release.
+
+First the helper is left to update by itself while the trial keeps asking it for short pieces of
+work, as an assistant does. It must not begin until a minute after the last of them. Then the
+helper is started as the older version once more and asked to install now, a moment after another
+piece of work, as a person does with Update now. Each time the trial passes when the new helper
+answers, the folders were exchanged, the state was kept, and the folder set aside is there as the
+way back.
 
 usage: update_trial.py DIST_FOLDER [--evidence FILE]
 On macOS the built folder is not an application, which is what an update replaces there, so after
@@ -28,6 +33,8 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 POSED = "0.0.1"
+QUIET = 60  # the helper's quiet minute, in seconds
+WORKED = 105  # for how long the trial keeps working: longer than the quiet minute and the helper's next look after it
 
 
 def package_name(build):
@@ -174,36 +181,84 @@ def main():
             report["result"] = "not offered here: " + before["why_not"]
             return
         assert before["can_install"] is True, before
+        result_file = state / "updates" / "result.json"
+
+        def outcome(after, seconds=240):
+            """What the program that exchanged the folders wrote, once it is newer than ``after``."""
+            until = time.monotonic() + seconds
+            while time.monotonic() < until:
+                try:
+                    found = json.loads(result_file.read_text())
+                    if found.get("at", 0) > after:
+                        return found
+                except (OSError, ValueError):
+                    pass
+                time.sleep(0.5)
+            return None
+
+        def nothing():
+            """What to say when no update came: the helper's own account of it."""
+            status_text = None
+            try:
+                status_text = call("update.status", timeout=10)
+            except Exception:  # noqa: BLE001, S110 - reported as no answer
+                pass
+            log = state / "updates" / "update.log"
+            return {"status": status_text, "log": log.read_text()[-600:] if log.exists() else None}
+
+        def replaced(result, earlier):
+            """The new helper answers with the state of the one before it, and the way back is there."""
+            assert result["status"] == "installed" and (result["from"], result["to"]) == (POSED, version), result
+            after = answers(60)
+            assert after and after["version"] == version, after
+            # The same state and the same local link: the call above used the token from before the update.
+            assert after["device_id"] == earlier["device_id"] and after["helper_started"] > earlier["helper_started"], (earlier, after)
+            assert call("update.status")["current"] == version  # the new helper no longer poses as an older one
+            aside = installed.with_name(f"amplifier-reach.rollback-{POSED}")
+            assert (aside / name).is_file() and (installed / name).is_file(), sorted(p.name for p in installed.parent.iterdir())
+            assert helper.wait(timeout=30) is not None  # the helper that was replaced has ended
+            assert running_from(installed) and not running_from(aside)
+
+        # By itself, while an assistant works: short pieces of work, each over long before the helper next
+        # looks. Left alone, the helper would begin after its first quiet minute, well inside this time.
+        pieces, until = 0, time.monotonic() + WORKED
+        while True:
+            last_work = time.time()
+            call("files.list", {"path": str(work)})
+            pieces += 1
+            now = call("update.status")
+            assert not result_file.exists() and now["state"] in {"idle", "checking"}, now
+            assert now["current"] == POSED and now["available"] is True, now
+            if time.monotonic() >= until:
+                break
+            time.sleep(15)
+        result = outcome(0)
+        assert result, nothing()
+        report["by_itself"] = {"result": result["status"], "worked_for_seconds": WORKED, "pieces_of_work": pieces,
+                               "began_seconds_after_last_work": round(result["at"] - last_work, 1)}
+        assert result["at"] - last_work >= QUIET - 1, report["by_itself"]
+        replaced(result, first)
+
+        # Then as a person does with Update now: the same helper as the older version once more, asked a
+        # moment after a piece of work. That install does not wait for a quiet minute.
+        end(running_from(work))
+        until = time.monotonic() + 30
+        while running_from(work) and time.monotonic() < until:
+            time.sleep(0.5)
+        (state / "local-connection.json").unlink(missing_ok=True)
+        helper = start(environment)
+        again = answers(120)
+        assert again and call("update.status")["current"] == POSED, again
+        call("files.list", {"path": str(work)})
         started = call("update.install")
         assert started["status"] == "installing", started
         began = time.monotonic()
-        result = None
-        while time.monotonic() - began < 240:
-            try:
-                result = json.loads((state / "updates" / "result.json").read_text())
-                break
-            except (OSError, ValueError):
-                time.sleep(0.5)
-        status_text = None
-        try:
-            status_text = call("update.status", timeout=10)
-        except Exception:  # noqa: BLE001, S110 - reported below as no answer
-            pass
-        assert result, {"no result after": round(time.monotonic() - began), "status": status_text,
-                        "log": (state / "updates" / "update.log").read_text()[-600:] if (state / "updates" / "update.log").exists() else None}
+        result = outcome(result["at"])
+        assert result, nothing()
         report["result"] = result["status"]
         report["seconds"] = round(time.monotonic() - began, 1)
-        assert result["status"] == "installed" and (result["from"], result["to"]) == (POSED, version), result
-        after = answers(60)
-        assert after and after["version"] == version, after
-        # The same state and the same local link: the call above used the token from before the update.
-        assert after["device_id"] == first["device_id"] and after["helper_started"] > first["helper_started"], (first, after)
-        assert call("update.status")["current"] == version  # the new helper no longer poses as an older one
-        aside = installed.with_name(f"amplifier-reach.rollback-{POSED}")
-        assert (aside / name).is_file() and (installed / name).is_file(), sorted(p.name for p in installed.parent.iterdir())
-        assert helper.wait(timeout=30) is not None  # the helper that was replaced has ended
+        replaced(result, again)
         report["helpers_now"] = len(running_from(installed))
-        assert report["helpers_now"] >= 1 and not running_from(aside)
     finally:
         end(running_from(work))
         if helper is not None and helper.poll() is None:

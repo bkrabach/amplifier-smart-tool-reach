@@ -7,6 +7,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -76,13 +77,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="reach-installed-smoke-") as directory:
         state = Path(directory)
 
-        def start():
+        def start(environment=None):
             nonlocal process
             process = subprocess.Popen(
                 [str(binary), "--state-dir", str(state), "serve", "--port", "0"],
                 stdout=subprocess.PIPE,
                 text=True,
                 start_new_session=os.name != "nt",
+                env={**os.environ, **environment} if environment else None,
             )
             startup = json.loads(process.stdout.readline())
             assert startup["listening"].startswith("http://127.0.0.1:")
@@ -238,6 +240,20 @@ def main():
             assert interrupted["generation"] > 0
             page = call("browser.open")["result"]["target"]
             call("browser.close", {"target": page})
+            # Edge's profile list as Edge writes it: UTF-8, with names outside ASCII. The text encoding of
+            # Windows is another one, and a name read with it comes out garbled or empties the whole list.
+            # A Mac keeps the list in the user's Library, which this check does not stand in for.
+            names = {"Default": "Ángel", "Profile 1": "仕事 😁", "Profile 2": "Persönlich"}
+            if sys.platform != "darwin":
+                stop()
+                edge = state / "edge" / ("Microsoft/Edge/User Data" if os.name == "nt" else "microsoft-edge")
+                edge.mkdir(parents=True)
+                listing = {"profile": {"info_cache": {folder: {"name": name} for folder, name in names.items()}}}
+                (edge / "Local State").write_bytes(json.dumps(listing, ensure_ascii=False).encode("utf-8"))
+                connection = start({"LOCALAPPDATA" if os.name == "nt" else "XDG_CONFIG_HOME": str(state / "edge")})
+                listed = {row["profile_directory"]: row["name"] for row in call("browser.profiles")
+                          if row.get("status") == "discovered"}
+                assert listed == names, listed
             report = {
                 "passed": True,
                 "info": info,
@@ -255,6 +271,8 @@ def main():
                     "same_boot_identity_after_helper_restart",
                     "interruption_epoch_after_restart",
                     "fresh_work_without_resume",
+                    "edge_profile_names_outside_ascii" if sys.platform != "darwin"
+                    else "edge_profile_names_outside_ascii_not_run",
                 ],
             }
         finally:
