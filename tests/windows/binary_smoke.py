@@ -198,7 +198,10 @@ def main():
         passed("TLS listener pairs and performs authenticated call with pinned identity")
         # A program started through the packaged helper takes its DLLs from where Windows
         # looks for them, not first from the helper's bundled folder.
-        report_folder = "import ctypes; print(ctypes.windll.kernel32.GetDllDirectoryW(0, None))"
+        report_folder = (
+            "import ctypes; folder = ctypes.create_unicode_buffer(32768); "
+            "ctypes.windll.kernel32.GetDllDirectoryW(32768, folder); print(len(folder.value))"
+        )
         started = call(
             "process.run", {"argv": [getattr(sys, "_base_executable", sys.executable), "-c", report_folder]}
         )

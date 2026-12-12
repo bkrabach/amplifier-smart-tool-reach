@@ -31,11 +31,11 @@ def _keep_bundled_libraries_to_this_program(environ=None, *, frozen=None, platfo
         import ctypes
 
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        size = kernel.GetDllDirectoryW(0, None)
-        if not size:
+        # Asked with no buffer, Windows gives the size the folder needs with its terminator.
+        folder = ctypes.create_unicode_buffer(kernel.GetDllDirectoryW(0, None) + 1)
+        kernel.GetDllDirectoryW(len(folder), folder)
+        if not folder.value:
             return None
-        folder = ctypes.create_unicode_buffer(size)
-        kernel.GetDllDirectoryW(size, folder)
         kept = os.add_dll_directory(folder.value)
         if not kernel.SetDllDirectoryW(None):
             raise ctypes.WinError(ctypes.get_last_error())
