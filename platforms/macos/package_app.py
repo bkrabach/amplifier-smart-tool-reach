@@ -14,7 +14,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+import zipfile
+from pathlib import Path, PurePosixPath
 
 MACHO = {
     b"\xfe\xed\xfa\xce",
@@ -55,6 +56,21 @@ def notarize(archive: Path, profile: str, receipt_path: Path):
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
     if receipt.get("status") != "Accepted":
         raise RuntimeError(f"Apple did not accept {archive.name}; inspect {receipt_path.name}")
+
+
+def zip_app(app: Path, archive: Path):
+    """Archive the app so that any tool unpacks the same, validly signed bundle.
+
+    By default `ditto -c -k` adds an AppleDouble entry (`._name`) for each file
+    that has extended attributes. ditto and Archive Utility fold those back, but a
+    tool that writes every entry as a file puts them inside the bundle, and the
+    application then fails its signature check. The bundle needs none of them.
+    """
+    command("/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent", app, archive)
+    with zipfile.ZipFile(archive) as package:
+        extra = [name for name in package.namelist() if name.startswith("__MACOSX/") or PurePosixPath(name).name.startswith("._")]
+    if extra:
+        raise RuntimeError(f"{archive.name} holds {len(extra)} entries that are not part of the app, such as {extra[0]}")
 
 
 def disk_image(app: Path, archive: Path, identity=None, notary_profile=None):
@@ -266,13 +282,13 @@ def package(args):
         "prebuilt_launcher": bool(launcher),
     }
     archive = args.output / f"amplifier-reach-{args.version}-macos-{args.arch}.zip"
-    command("/usr/bin/ditto", "-c", "-k", "--keepParent", app, archive)
+    zip_app(app, archive)
     if args.notary_profile:
         notarize(archive, args.notary_profile, args.output / "notarization.json")
         command("/usr/bin/xcrun", "stapler", "staple", app)
         command("/usr/bin/xcrun", "stapler", "validate", app)
         command("/usr/sbin/spctl", "--assess", "--type", "execute", app)
-        command("/usr/bin/ditto", "-c", "-k", "--keepParent", app, archive)
+        zip_app(app, archive)
         manifest["notarized"] = True
     manifest.update(
         archive=archive.name,

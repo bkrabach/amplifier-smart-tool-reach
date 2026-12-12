@@ -110,12 +110,30 @@ def _contained(root, path):
         raise BootstrapError("An archive member escapes its installation.")
 
 
+def _attributes_only(package, member, relative):
+    """Whether a zip entry holds a Mac file's extended attributes instead of content.
+
+    `ditto -c -k` stores them as AppleDouble companions (`._name` beside `name`) or
+    under `__MACOSX`. ditto and Archive Utility fold them back into the file. Written
+    out as files they sit inside a signed application, which then fails its
+    signature check and is refused by macOS as damaged.
+    """
+    if relative.parts[0] == "__MACOSX":
+        return True
+    if member.is_dir() or not relative.name.startswith("._") or stat.S_ISLNK(member.external_attr >> 16):
+        return False
+    with package.open(member) as source:
+        return source.read(4) == b"\x00\x05\x16\x07"
+
+
 def _extract(archive, directory):
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as package:
             links = []
             for member in package.infolist():
                 relative = _relative(member.filename)
+                if _attributes_only(package, member, relative):
+                    continue
                 target = directory.joinpath(*relative.parts)
                 _contained(directory, target)
                 mode = member.external_attr >> 16

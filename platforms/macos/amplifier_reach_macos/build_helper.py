@@ -87,7 +87,7 @@ def main():
         parser.error("--notary-profile requires --identity")
     app = build(args.output, identity=args.identity, universal=args.universal)
     archive = args.output / "amplifier-reach-macos-control.zip"
-    subprocess.run(["/usr/bin/ditto", "-c", "-k", "--keepParent", str(app), str(archive)], check=True)
+    subprocess.run(["/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent", str(app), str(archive)], check=True)
     if args.notary_profile:
         result = subprocess.run(
             [
@@ -114,7 +114,7 @@ def main():
         subprocess.run(["/usr/bin/xcrun", "stapler", "staple", str(app)], check=True)
         subprocess.run(["/usr/bin/xcrun", "stapler", "validate", str(app)], check=True)
         subprocess.run(["/usr/sbin/spctl", "--assess", "--type", "execute", str(app)], check=True)
-        subprocess.run(["/usr/bin/ditto", "-c", "-k", "--keepParent", str(app), str(archive)], check=True)
+        subprocess.run(["/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent", str(app), str(archive)], check=True)
     print(
         json.dumps(
             {
