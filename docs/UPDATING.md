@@ -21,6 +21,12 @@ assistant has worked for a minute, the helper:
 5. as the new version, stages the companion's files and reloads the companion in
    the Edge profiles that are connected.
 
+Work is every call that looks at or changes something on the computer, however
+short, and a program that an assistant started in the background while it runs.
+Asking the helper about itself, as the control panel does, is not work. If an
+assistant begins to work while the package is being downloaded, the helper
+keeps the checked package and waits for a quiet minute again before it ends.
+
 The folder that was set aside stays beside the installed one as
 `<name>.rollback-<version>`; only the latest is kept. The control panel's **This
 computer** card shows the version, what the last check found and what stopped an

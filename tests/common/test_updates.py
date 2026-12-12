@@ -133,6 +133,106 @@ def test_the_person_chooses_how_often_and_whether_by_itself(tmp_path):
             assert denied.value.code == "access_denied"
 
 
+def found_a_release(engine, monkeypatch):
+    """A helper that has found a newer release and is able to install it."""
+    updater = engine.updates()
+    monkeypatch.setattr(updater, "_why_not", lambda: None)
+    engine.store.set("updates.last", {"checked": time.time(), "latest": NEXT, "problem": None})
+    updater._serving = {"remote": False, "port": 7331, "shutdown": lambda: None}
+    long_ago = time.monotonic() - 600
+    updater._quiet_since, engine.worked = long_ago, long_ago
+    return updater
+
+
+def state_becomes(updater, state, seconds=10):
+    until = time.monotonic() + seconds
+    while updater._state != state and time.monotonic() < until:
+        time.sleep(0.05)
+    return updater._state == state
+
+
+def test_work_between_two_looks_still_counts_for_the_quiet_minute(tmp_path, monkeypatch):
+    with endpoint(tmp_path) as (engine, link, client):
+        updater = found_a_release(engine, monkeypatch)
+        started = []
+        monkeypatch.setattr(updater, "install", lambda **how: started.append(how))
+        # Asking the helper about itself is not work: the panel and a watching caller do it all the time.
+        for method in ("system.info", "control.status", "update.status", "links.list"):
+            client.call(method)
+        assert updater.quiet_for() > 500
+        # A short piece of work begins and ends between two looks: nothing runs when the helper looks next.
+        client.call("files.list", {"path": str(tmp_path)})
+        assert not updater.busy() and updater.quiet_for() < 30
+        updater.look()
+        assert started == []
+        # A minute after that work the update starts by itself.
+        engine.worked = time.monotonic() - updates.QUIET_SECONDS - 1
+        updater.look()
+        assert started == [{"automatic": True}]
+
+
+def handing_over(updater, engine, tmp_path, monkeypatch, *, work_begins):
+    """Stand-ins for the download and for the start of the program that exchanges the folders."""
+    import types
+
+    started = threading.Event()
+
+    def fetched(found):
+        if work_begins:
+            engine.worked = time.monotonic()  # an assistant begins to work while the package arrives
+        return tmp_path / "unpacked"
+
+    monkeypatch.setattr(updater, "check", lambda: {"version": NEXT, "sums": {}})
+    monkeypatch.setattr(updater, "stage", fetched)
+    monkeypatch.setattr(updater, "_leave", lambda pids: None)
+    monkeypatch.setattr(updates, "program_in", lambda folder: folder / "amplifier-reach")
+    monkeypatch.setattr(updates, "installed_folder", lambda: tmp_path / "apps/amplifier-reach")
+    monkeypatch.setattr(updates, "subprocess", types.SimpleNamespace(
+        DEVNULL=subprocess.DEVNULL, Popen=lambda *a, **k: started.set()))
+    return started
+
+
+def test_work_that_begins_during_the_download_is_not_cut_off(tmp_path, monkeypatch):
+    with endpoint(tmp_path) as (engine, link, client):
+        updater = found_a_release(engine, monkeypatch)
+        started = handing_over(updater, engine, tmp_path, monkeypatch, work_begins=True)
+        assert updater.install(automatic=True)["status"] == "installing"
+        # The package is fetched and checked, and waits; the helper stays and says so.
+        assert state_becomes(updater, "waiting") and not started.wait(3)
+        assert client.call("update.status")["state"] == "waiting"
+        # Once a minute has passed since that work, the exchange starts.
+        engine.worked = time.monotonic() - updates.QUIET_SECONDS - 1
+        assert started.wait(10) and updater._state == "installing"
+
+
+def test_the_person_can_say_now_while_a_fetched_version_waits(tmp_path, monkeypatch):
+    with endpoint(tmp_path) as (engine, link, client):
+        updater = found_a_release(engine, monkeypatch)
+        started = handing_over(updater, engine, tmp_path, monkeypatch, work_begins=True)
+        updater.install(automatic=True)
+        assert state_becomes(updater, "waiting")
+        assert client.call("update.install") == {"status": "installing", "version": NEXT}
+        assert started.wait(10) and updater._state == "installing"
+        # An install that the person asks for does not wait for a quiet minute at all.
+        updater._state = "idle"
+        started.clear()
+        assert client.call("update.install")["status"] == "installing" and started.wait(10)
+
+
+def test_an_install_that_finds_nothing_newer_leaves_the_helper_ready_for_the_next(tmp_path, monkeypatch):
+    with endpoint(tmp_path) as (engine, link, client):
+        updater = found_a_release(engine, monkeypatch)
+        monkeypatch.setattr(updater, "check", lambda: {"version": __version__, "sums": {}})
+        assert updater.install()["status"] == "installing"
+        assert state_becomes(updater, "idle")
+        # Switched off while a fetched version waits: it is not installed, and the helper is ready again.
+        started = handing_over(updater, engine, tmp_path, monkeypatch, work_begins=True)
+        updater.install(automatic=True)
+        assert state_becomes(updater, "waiting")
+        client.call("update.settings", {"automatic": False})
+        assert state_becomes(updater, "idle") and not started.is_set()
+
+
 PROGRAM = """#!/bin/sh
 # Stands in for the packaged program: it knows its version and whether it is able to start.
 here=$(dirname "$0")
