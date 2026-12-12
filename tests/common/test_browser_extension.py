@@ -308,6 +308,40 @@ def test_profile_discovery_is_metadata_not_runtime_connection(tmp_path):
     assert "private@example.test" not in json.dumps(profiles)
 
 
+def test_a_profile_name_outside_ascii_is_read_as_the_browser_wrote_it(tmp_path):
+    from amplifier_reach.browser_host import discover_profiles
+
+    names = {"Default": "Ángel", "Profile 1": "仕事 😁", "Profile 2": "Persönlich"}
+    # The browser writes the file as UTF-8, with such characters as they are and not escaped.
+    listed = {"profile": {"info_cache": {directory: {"name": name} for directory, name in names.items()}}}
+    (tmp_path / "Local State").write_bytes(json.dumps(listed, ensure_ascii=False).encode("utf-8"))
+    assert {p["profile_directory"]: p["label"] for p in discover_profiles(tmp_path)} == names
+
+
+def test_a_profile_list_that_the_browser_is_just_replacing_is_read_again(tmp_path, monkeypatch):
+    import time
+    from pathlib import Path
+
+    from amplifier_reach.browser_host import discover_profiles
+
+    (tmp_path / "Local State").write_text(json.dumps({"profile": {"info_cache": {"Default": {"name": "Work"}}}}))
+    real, refusals = Path.read_bytes, [PermissionError("in use"), PermissionError("in use")]
+
+    def read(self):
+        if self.name == "Local State" and refusals:
+            raise refusals.pop()
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    assert [p["label"] for p in discover_profiles(tmp_path)] == ["Work"] and not refusals
+    # A browser that has never run for this user has no such file: that is an answer, not a reason to wait.
+    began = time.monotonic()
+    assert discover_profiles(tmp_path / "never-run") == [] and time.monotonic() - began < 0.09
+    # A file that stays refused ends as no profiles, after a short while.
+    refusals.extend(PermissionError("in use") for _ in range(9))
+    assert discover_profiles(tmp_path) == [] and len(refusals) == 4
+
+
 def test_native_host_registers_supported_browser_user_data_paths(tmp_path, monkeypatch):
     import sys
 
