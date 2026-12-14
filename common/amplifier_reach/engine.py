@@ -778,7 +778,7 @@ class Engine:
                 elif method == "browser.extension.setup":
                     from amplifier_reach.setup import setup_extension
 
-                    result = await self._invoke(setup_extension, self.store.path, via_helper=False)
+                    result = await self._invoke(setup_extension, self.store.path)
                 elif method == "browser.close":
                     target = await self._target(params.get("target"))
                     result = await self._invoke(self.browsers().close, target)
@@ -1118,7 +1118,7 @@ class Engine:
             return replay
         part = self._part_of.set(request_id)
         try:
-            staged = await self._invoke(setup_extension, self.store.path, via_helper=False)
+            staged = await self._invoke(setup_extension, self.store.path)
             folder = Path(staged["extension_directory"])
             try:
                 backend = self.native()

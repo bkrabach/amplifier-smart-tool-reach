@@ -47,21 +47,10 @@ def setup_linux_desktop():
     return {"status": "ready", "packages": list(DESKTOP_PACKAGES)}
 
 
-def setup_extension(state_dir=None, *, executable=None, via_helper=True):
+def setup_extension(state_dir=None, *, executable=None):
     from amplifier_reach.browser_host import configure
 
     root = Path(state_dir or state_directory()).expanduser().resolve()
-    if via_helper and executable is None and sys.platform == "darwin":
-        # On macOS, run Edge manifest registration inside the running Amplifier Reach.app
-        # helper so App Data TCC attributes to Amplifier Reach instead of a calling host.
-        from amplifier_reach.installation import local_client
-
-        try:
-            receipt = local_client(root).call("browser.extension.setup")
-            return receipt.get("result", receipt) if isinstance(receipt, dict) else receipt
-        except AmplifierReachError as exc:
-            if exc.code in {"edge_permission_required", "registration_in_use", "registration_unavailable"}:
-                raise
     try:
         connection = json.loads((root / "local-connection.json").read_text())
     except (OSError, ValueError):
@@ -77,5 +66,17 @@ def setup(component, *, state_dir=None, executable=None):
     if component == "linux-desktop":
         return setup_linux_desktop()
     if component == "extension":
+        if executable is None and sys.platform == "darwin":
+            # On macOS, run Edge manifest registration inside the running Amplifier Reach.app
+            # helper so App Data TCC attributes to Amplifier Reach instead of a calling host.
+            from amplifier_reach.installation import local_client
+
+            root = Path(state_dir or state_directory()).expanduser().resolve()
+            try:
+                receipt = local_client(root).call("browser.extension.setup")
+                return receipt.get("result", receipt) if isinstance(receipt, dict) else receipt
+            except AmplifierReachError as exc:
+                if exc.code in {"edge_permission_required", "registration_in_use", "registration_unavailable"}:
+                    raise
         return setup_extension(state_dir, executable=executable)
     raise AmplifierReachError("invalid_request", "Choose browser, extension or linux-desktop setup.")

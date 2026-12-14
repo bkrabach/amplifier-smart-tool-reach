@@ -542,6 +542,6 @@ def test_macos_cli_setup_extension_routes_through_running_helper(tmp_path, monke
             return {"result": {"extension_directory": str(tmp_path / "ext"), "registered": True}}
 
     monkeypatch.setattr(installation, "local_client", lambda root: FakeClient())
-    result = setup.setup_extension(tmp_path)
+    result = setup.setup("extension", state_dir=tmp_path)
     assert routed == [("browser.extension.setup", None)]
     assert result == {"extension_directory": str(tmp_path / "ext"), "registered": True}
