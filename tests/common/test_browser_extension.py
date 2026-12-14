@@ -451,6 +451,7 @@ def test_companion_files_have_the_same_bytes_on_every_platform():
 
 def test_macos_eperm_fails_fast_caches_denial_and_surfaces_recovery(tmp_path, monkeypatch):
     import errno
+
     from amplifier_reach import browser_host
     from amplifier_reach.browser import BrowserManager
 
