@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import plistlib
 import shutil
 import subprocess
@@ -33,21 +34,24 @@ def command(*args):
     subprocess.run([str(arg) for arg in args], check=True)
 
 
-def notarize(archive: Path, profile: str, receipt_path: Path):
+def notarize(archive: Path, profile: str, receipt_path: Path, *, keychain: str | None = None):
+    argv = [
+        "/usr/bin/xcrun",
+        "notarytool",
+        "submit",
+        str(archive),
+        "--keychain-profile",
+        profile,
+        "--wait",
+        "--timeout",
+        "20m",
+        "--output-format",
+        "json",
+    ]
+    if keychain:
+        argv.extend(["--keychain", keychain])
     result = subprocess.run(
-        [
-            "/usr/bin/xcrun",
-            "notarytool",
-            "submit",
-            str(archive),
-            "--keychain-profile",
-            profile,
-            "--wait",
-            "--timeout",
-            "20m",
-            "--output-format",
-            "json",
-        ],
+        argv,
         capture_output=True,
         text=True,
         check=True,
@@ -73,7 +77,7 @@ def zip_app(app: Path, archive: Path):
         raise RuntimeError(f"{archive.name} holds {len(extra)} entries that are not part of the app, such as {extra[0]}")
 
 
-def disk_image(app: Path, archive: Path, identity=None, notary_profile=None):
+def disk_image(app: Path, archive: Path, identity=None, notary_profile=None, *, keychain: str | None = None):
     """Wrap the prepared app in a drag-to-Applications image and verify its contents."""
     if archive.exists():
         raise ValueError("Disk image already exists; use a fresh output directory")
@@ -98,10 +102,13 @@ def disk_image(app: Path, archive: Path, identity=None, notary_profile=None):
             archive,
         )
         if identity:
-            command("/usr/bin/codesign", "--sign", identity, "--timestamp", archive)
+            sign_args = ["/usr/bin/codesign", "--sign", identity, "--timestamp"]
+            if keychain:
+                sign_args.extend(["--keychain", keychain])
+            command(*sign_args, archive)
             command("/usr/bin/codesign", "--verify", "--strict", archive)
         if notary_profile:
-            notarize(archive, notary_profile, archive.with_suffix(".notarization.json"))
+            notarize(archive, notary_profile, archive.with_suffix(".notarization.json"), keychain=keychain)
             command("/usr/bin/xcrun", "stapler", "staple", archive)
             command("/usr/bin/xcrun", "stapler", "validate", archive)
             command(
@@ -225,7 +232,9 @@ def package(args):
     # Sign executable dependencies inside-out, then their containing bundles.
     entitlements = args.output / "runtime-entitlements.plist"
     entitlements.write_bytes(plistlib.dumps({"com.apple.security.cs.allow-jit": True}))
+    keychain = getattr(args, "keychain", None) or os.environ.get("AMPLIFIER_SIGNING_KEYCHAIN") or None
     if args.identity:
+        keychain_args = ["--keychain", keychain] if keychain else []
         binaries = []
         for path in app.rglob("*"):
             if path.is_symlink() or not path.is_file():
@@ -245,6 +254,7 @@ def package(args):
                 "--timestamp",
                 "--entitlements",
                 entitlements,
+                *keychain_args,
                 path,
             )
         bundles = [
@@ -263,6 +273,7 @@ def package(args):
                 "--timestamp",
                 "--entitlements",
                 entitlements,
+                *keychain_args,
                 path,
             )
         command("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
@@ -284,7 +295,7 @@ def package(args):
     archive = args.output / f"amplifier-reach-{args.version}-macos-{args.arch}.zip"
     zip_app(app, archive)
     if args.notary_profile:
-        notarize(archive, args.notary_profile, args.output / "notarization.json")
+        notarize(archive, args.notary_profile, args.output / "notarization.json", keychain=keychain)
         command("/usr/bin/xcrun", "stapler", "staple", app)
         command("/usr/bin/xcrun", "stapler", "validate", app)
         command("/usr/sbin/spctl", "--assess", "--type", "execute", app)
@@ -295,7 +306,9 @@ def package(args):
         sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
         bytes=archive.stat().st_size,
     )
-    manifest["disk_image"] = disk_image(app, archive.with_suffix(".dmg"), args.identity, args.notary_profile)
+    manifest["disk_image"] = disk_image(
+        app, archive.with_suffix(".dmg"), args.identity, args.notary_profile, keychain=keychain
+    )
     (args.output / "package.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest))
 
@@ -306,11 +319,12 @@ if __name__ == "__main__":
     parser.add_argument("--helper", type=Path, required=True)
     parser.add_argument("--launcher", type=Path, help="CI-native launcher with adjacent .source-sha256 file")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--version", default="0.6.2")
+    parser.add_argument("--version", default="0.6.3")
     parser.add_argument("--arch", choices=["arm64", "x86_64", "universal"], default="arm64")
     parser.add_argument("--source-revision", required=True)
     parser.add_argument("--identity")
     parser.add_argument("--notary-profile")
+    parser.add_argument("--keychain", help="Optional explicit macOS keychain path for CI signing")
     args = parser.parse_args()
     if args.notary_profile and not args.identity:
         parser.error("--notary-profile requires --identity")

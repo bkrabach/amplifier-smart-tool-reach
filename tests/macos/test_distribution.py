@@ -84,12 +84,62 @@ def test_zip_holds_the_application_alone_and_any_tool_unpacks_the_same(tmp_path)
 
 def test_rejected_notarization_retains_receipt_and_fails(tmp_path, monkeypatch):
     receipt = {"status": "Invalid", "id": "fixture-submission"}
-    monkeypatch.setattr(
-        distribution.subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, json.dumps(receipt)),
-    )
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps(receipt))
+
+    monkeypatch.setattr(distribution.subprocess, "run", fake_run)
     saved = tmp_path / "notarization.json"
     with pytest.raises(RuntimeError, match="did not accept"):
-        distribution.notarize(tmp_path / "AmplifierReach.dmg", "local-keychain-profile", saved)
+        distribution.notarize(
+            tmp_path / "AmplifierReach.dmg",
+            "local-keychain-profile",
+            saved,
+            keychain="/tmp/ci.keychain-db",
+        )
     assert json.loads(saved.read_text()) == receipt
+    assert "--keychain" in seen[0] and "/tmp/ci.keychain-db" in seen[0]
+
+
+def test_ci_signing_imports_exports_and_cleans_up_disposable_keychain(tmp_path, monkeypatch):
+    import base64
+
+    signing_spec = importlib.util.spec_from_file_location(
+        "reach_ci_signing", Path(__file__).parents[2] / "platforms/macos/ci_signing.py"
+    )
+    ci_signing = importlib.util.module_from_spec(signing_spec)
+    signing_spec.loader.exec_module(ci_signing)
+
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    github_env = tmp_path / "github_env"
+    monkeypatch.setenv("GITHUB_ENV", str(github_env))
+    monkeypatch.setenv("AMPLIFIER_CERTIFICATE_P12", base64.b64encode(b"fake-p12").decode())
+    monkeypatch.setenv("AMPLIFIER_CERTIFICATE_PASSWORD", "fake-pass")
+    monkeypatch.setenv("AMPLIFIER_SIGNING_IDENTITY", "Developer ID Application: Test (TEAM123)")
+    monkeypatch.setenv("AMPLIFIER_NOTARY_KEY_P8", "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----\n")
+    monkeypatch.setenv("AMPLIFIER_NOTARY_KEY_ID", "KEY123")
+    monkeypatch.setenv("AMPLIFIER_NOTARY_ISSUER_ID", "ISSUER123")
+
+    calls = []
+
+    def fake_run(*args):
+        calls.append(args)
+        if args[:3] == ("security", "list-keychains", "-d") and "-s" not in args:
+            return '    "/Users/runner/Library/Keychains/login.keychain-db"\n'
+        return ""
+
+    monkeypatch.setattr(ci_signing, "_run", fake_run)
+    exported = ci_signing.setup()
+    root = tmp_path / "reach-signing"
+    assert exported["AMPLIFIER_NOTARY_PROFILE"] == "reach-release"
+    assert exported["AMPLIFIER_SIGNING_KEYCHAIN"] == str(root / "release.keychain-db")
+    assert not (root / "certificate.p12").exists()
+    assert not (root / "notary.p8").exists()
+    assert "AMPLIFIER_NOTARY_PROFILE=reach-release" in github_env.read_text()
+
+    (root / "release.keychain-db").write_bytes(b"")
+    ci_signing.cleanup()
+    assert not root.exists()
+    assert ("security", "delete-keychain", str(root / "release.keychain-db")) in calls
