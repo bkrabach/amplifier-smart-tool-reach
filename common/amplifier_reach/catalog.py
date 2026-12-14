@@ -19,8 +19,8 @@ METHODS = {
     "system.remote_prompt": ("The message a person hands to an assistant on another computer so that it connects itself to this one: where to get the program, then one connect command with this computer's addresses, its certificate fingerprint and a new one-use code that is valid for fifteen minutes. The result also holds addresses, code and fingerprint by themselves, for a host that takes them as fields. Making a new message ends the code of the one before. Refused with remote_access_off while this computer accepts no connections from other computers", {"access_mode": "browser-only (default) or full-computer: what the assistant may use"}),
     "system.capabilities": ("Actual native and browser capabilities", {}),
     "native.request_permissions": (
-        "Open native macOS capture/input setup for this Amplifier Reach app",
-        {"kind": "all (default), accessibility, screen_capture or input_monitoring"},
+        "Open native macOS capture/input/data-access setup for this Amplifier Reach app",
+        {"kind": "all (default), accessibility, screen_capture, input_monitoring or files_and_folders"},
     ),
     "desktop.targets": ("List desktops and native windows; Linux discovery is best effort, with per-display discovery status and explicit omissions", {}),
     "desktop.observe": (
@@ -46,7 +46,7 @@ METHODS = {
         "profile holds each connected companion, however it was loaded: that connected row carries edge_profile and the discovered "
         "row carries companion, with its identity and whether it is connected. Only a connected row can carry account; the accounts "
         "of profiles that are merely listed are not read",
-        {},
+        {"refresh": "optional true: re-check Edge's profile folder after a macOS Files & Folders permission change"},
     ),
     "browser.extension.setup": ("Stage the companion extension and register its native host for the current user", {}),
     "browser.extension.load": (
