@@ -1,0 +1,379 @@
+name: Signed release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag matching the version on main (for example v0.6.3)
+        required: true
+        type: string
+      publish:
+        description: Publish the GitHub Release after all 6 platforms, signing, and notarization succeed
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: amplifier-reach-release
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      revision: ${{ steps.check.outputs.revision }}
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.10.12'
+      - name: Validate release tag and version metadata
+        id: check
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"].strip()
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+              raise SystemExit(f"Tag must match vX.Y.Z, got {tag!r}")
+          version = tag[1:]
+          pyproject = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          manifest = json.loads(Path("common/amplifier_reach/extension/manifest.json").read_text())["version"]
+          init_text = Path("common/amplifier_reach/__init__.py").read_text()
+          match = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
+          init_version = match.group(1) if match else ""
+          if not (pyproject == manifest == init_version == version):
+              raise SystemExit(
+                  f"Version mismatch: tag={version!r}, pyproject={pyproject!r}, "
+                  f"manifest={manifest!r}, __init__={init_version!r}"
+              )
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"revision={os.environ['COMMIT_SHA']}\n")
+              output.write(f"version={version}\n")
+              output.write(f"tag={tag}\n")
+          PY
+      - name: Build Python sdist, wheel, and extension archive
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          uv build --out-dir release-common
+          python3 - <<'PY'
+          import os
+          import zipfile
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          ext_dir = Path("common/amplifier_reach/extension")
+          archive = Path("release-common") / f"amplifier-reach-extension-{version}.zip"
+          with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for path in sorted(ext_dir.rglob("*")):
+                  if path.is_file():
+                      zf.write(path, path.relative_to(ext_dir).as_posix())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-common
+          path: release-common/*
+          retention-days: 7
+
+  package-other:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            architecture: x86_64
+          - os: ubuntu-24.04-arm
+            platform: linux-aarch64
+            architecture: arm64
+          - os: windows-latest
+            platform: windows-x86_64
+            architecture: x86_64
+          - os: windows-11-arm
+            platform: windows-arm64
+            architecture: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.revision }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.10.12'
+      - uses: actions/setup-python@v6
+        if: matrix.platform == 'windows-arm64'
+        id: arm-python
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Use native Windows ARM Python
+        if: matrix.platform == 'windows-arm64'
+        shell: pwsh
+        run: '"UV_PYTHON=${{ steps.arm-python.outputs.python-path }}" | Out-File -FilePath $env:GITHUB_ENV -Append'
+      - name: Support dependency fixture paths on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.longpaths true
+      - name: Native Windows ARM build dependencies
+        if: matrix.platform == 'windows-arm64'
+        shell: pwsh
+        run: ./platforms/windows/prepare_arm64.ps1
+      - run: uv sync --extra dev --frozen
+      - name: Private Linux desktop prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y xvfb xauth openbox xdotool xprintidle scrot xclip xterm xinput x11-utils x11-xserver-utils
+      - name: Microsoft Edge on Linux x64
+        if: matrix.platform == 'linux-x86_64'
+        run: uv run playwright install msedge
+      - run: uv run amplifier-reach setup browser
+      - name: Owned extension test browser
+        run: uv run playwright install chromium
+      - name: Extension protocol checks
+        run: node --test tests/extension/browser.test.mjs
+      - run: uv run ruff check common platforms tests scripts
+      - run: uv run pytest -q
+      - run: uv run python scripts/build_binary.py --expected-architecture ${{ matrix.architecture }}
+      - name: Installed binary check
+        shell: bash
+        run: |
+          if [ -f dist/amplifier-reach/amplifier-reach.exe ]; then binary=dist/amplifier-reach/amplifier-reach.exe; else binary=dist/amplifier-reach/amplifier-reach; fi
+          "$binary" manifest
+          uv run python scripts/smoke_binary.py "$binary" --revision "${{ needs.validate.outputs.revision }}"
+      - name: Installed package updates itself
+        run: uv run python scripts/update_trial.py dist/amplifier-reach --evidence output/update-trial/result.json
+      - name: Installed private Linux desktop check
+        if: runner.os == 'Linux'
+        run: uv run python tests/linux/package_smoke.py dist/amplifier-reach/amplifier-reach output/native-package-smoke
+      - name: Prepare disposable Windows ARM desktop
+        if: matrix.platform == 'windows-arm64'
+        run: uv run python tests/windows/prepare_ci_desktop.py --backend-root platforms/windows --evidence-dir output/windows-ci-preparation
+      - name: Installed native Windows check
+        if: runner.os == 'Windows'
+        run: uv run python tests/windows/binary_smoke.py --binary dist/amplifier-reach/amplifier-reach.exe --evidence-dir output/windows-native-package --expected-architecture ${{ matrix.architecture }} --edge-setup
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p release-out
+          tar -czf release-out/amplifier-reach-${{ matrix.platform }}.tar.gz -C dist amplifier-reach
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p release-out
+          uv run python - <<'PY'
+          import zipfile
+          from pathlib import Path
+
+          root = Path("dist")
+          out = Path("release-out") / "amplifier-reach-${{ matrix.platform }}.zip"
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for path in sorted((root / "amplifier-reach").rglob("*")):
+                  if path.is_file():
+                      zf.write(path, path.relative_to(root).as_posix())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: release-out/*
+          retention-days: 7
+
+  package-macos:
+    needs: validate
+    environment: signing
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos-arm64
+            architecture: arm64
+          - os: macos-15-intel
+            platform: macos-x86_64
+            architecture: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.revision }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.10.12'
+      - run: uv sync --extra dev --frozen
+      - run: uv run amplifier-reach setup browser
+      - name: Owned extension test browser
+        run: uv run playwright install chromium
+      - name: Extension protocol checks
+        run: node --test tests/extension/browser.test.mjs
+      - run: uv run ruff check common platforms tests scripts
+      - run: uv run pytest -q
+      - name: Build and probe native Mac helpers
+        run: uv run python platforms/macos/build_native.py --output output/native-macos --revision ${{ needs.validate.outputs.revision }} --expected-architecture ${{ matrix.architecture }}
+      - run: uv run python scripts/build_binary.py --expected-architecture ${{ matrix.architecture }}
+      - name: Installed native Mac window and Edge checks
+        run: uv run python tests/macos/ci_native_smoke.py --native output/native-macos --binary dist/amplifier-reach/amplifier-reach --revision ${{ needs.validate.outputs.revision }} --output output/macos-native-acceptance
+      - name: Installed binary check
+        run: |
+          dist/amplifier-reach/amplifier-reach manifest
+          uv run python scripts/smoke_binary.py dist/amplifier-reach/amplifier-reach --revision "${{ needs.validate.outputs.revision }}"
+      - name: Installed package updates itself
+        run: uv run python scripts/update_trial.py dist/amplifier-reach --evidence output/update-trial/result.json
+      - name: Configure disposable signing keychain
+        env:
+          AMPLIFIER_CERTIFICATE_P12: ${{ secrets.AMPLIFIER_CERTIFICATE_P12 }}
+          AMPLIFIER_CERTIFICATE_PASSWORD: ${{ secrets.AMPLIFIER_CERTIFICATE_PASSWORD }}
+          AMPLIFIER_SIGNING_IDENTITY: ${{ secrets.AMPLIFIER_SIGNING_IDENTITY }}
+          AMPLIFIER_NOTARY_KEY_P8: ${{ secrets.AMPLIFIER_NOTARY_KEY_P8 }}
+          AMPLIFIER_NOTARY_KEY_ID: ${{ secrets.AMPLIFIER_NOTARY_KEY_ID }}
+          AMPLIFIER_NOTARY_ISSUER_ID: ${{ secrets.AMPLIFIER_NOTARY_ISSUER_ID }}
+        run: python3 platforms/macos/ci_signing.py
+      - name: Sign, notarize, staple, and package Amplifier Reach.app and DMG
+        env:
+          AMPLIFIER_SIGNING_IDENTITY: ${{ secrets.AMPLIFIER_SIGNING_IDENTITY }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          ARCH: ${{ matrix.architecture }}
+        run: |
+          mkdir -p output/signed
+          uv run python platforms/macos/package_app.py \
+            --runner dist/amplifier-reach \
+            --helper "output/native-macos/Amplifier Reach Control.app" \
+            --launcher "output/native-macos/Amplifier Reach" \
+            --output output/signed \
+            --version "$VERSION" \
+            --arch "$ARCH" \
+            --source-revision "$REVISION" \
+            --identity "$AMPLIFIER_SIGNING_IDENTITY" \
+            --notary-profile "$AMPLIFIER_NOTARY_PROFILE" \
+            --keychain "$AMPLIFIER_SIGNING_KEYCHAIN"
+      - name: Remove temporary signing credentials
+        if: always()
+        run: python3 platforms/macos/ci_signing.py cleanup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: |
+            output/signed/amplifier-reach-${{ needs.validate.outputs.version }}-macos-${{ matrix.architecture }}.zip
+            output/signed/amplifier-reach-${{ needs.validate.outputs.version }}-macos-${{ matrix.architecture }}.dmg
+            output/signed/package.json
+          retention-days: 7
+
+  publish:
+    needs: [validate, package-other, package-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+      - name: Assemble release assets, QUALIFICATION.json, and SHA256SUMS.txt
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          revision = os.environ["REVISION"]
+          out = Path("release-assets")
+          out.mkdir()
+
+          expected = [
+              f"amplifier-reach-{version}-macos-arm64.dmg",
+              f"amplifier-reach-{version}-macos-arm64.zip",
+              f"amplifier-reach-{version}-macos-x86_64.dmg",
+              f"amplifier-reach-{version}-macos-x86_64.zip",
+              f"amplifier-reach-extension-{version}.zip",
+              "amplifier-reach-linux-aarch64.tar.gz",
+              "amplifier-reach-linux-x86_64.tar.gz",
+              "amplifier-reach-windows-arm64.zip",
+              "amplifier-reach-windows-x86_64.zip",
+              f"amplifier_smart_tool_reach-{version}-py3-none-any.whl",
+              f"amplifier_smart_tool_reach-{version}.tar.gz",
+          ]
+          mac_manifests = {}
+          for folder in sorted(Path("downloaded").iterdir()):
+              if not folder.is_dir():
+                  continue
+              for item in sorted(folder.iterdir()):
+                  if item.name == "package.json":
+                      mac_manifests[folder.name] = json.loads(item.read_text())
+                  elif item.is_file():
+                      shutil.copy2(item, out / item.name)
+          missing = [name for name in expected if not (out / name).is_file()]
+          if missing:
+              raise SystemExit(f"Missing expected release assets: {missing}")
+
+          assets = {}
+          for name in sorted(expected):
+              path = out / name
+              assets[name] = {
+                  "bytes": path.stat().st_size,
+                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+              }
+          qualification = {
+              "version": version,
+              "source_revision": revision,
+              "workflow_run_id": int(os.environ["RUN_ID"]),
+              "macos_packages": mac_manifests,
+              "assets": assets,
+          }
+          qual_path = out / "QUALIFICATION.json"
+          qual_path.write_text(json.dumps(qualification, indent=1, sort_keys=True) + "\n")
+          lines = []
+          for path in sorted(out.iterdir(), key=lambda p: p.name):
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {path.name}")
+          (out / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n")
+          print(f"Prepared {len(lines)} release files + SHA256SUMS.txt")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ needs.validate.outputs.tag }}
+          path: release-assets/*
+          retention-days: 30
+      - name: Publish GitHub Release
+        if: inputs.publish == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; refusing to overwrite."
+            exit 1
+          fi
+          gh release create "$TAG" \
+            --target "$REVISION" \
+            --title "Amplifier Reach $VERSION" \
+            --generate-notes \
+            release-assets/*
