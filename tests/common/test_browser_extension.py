@@ -490,6 +490,7 @@ def test_macos_eperm_fails_fast_caches_denial_and_surfaces_recovery(tmp_path, mo
 
 def test_macos_configure_reports_edge_permission_and_skips_missing_secondary_browsers(tmp_path, monkeypatch):
     import errno
+
     from amplifier_reach import browser_host
     from amplifier_reach.errors import AmplifierReachError
 
