@@ -358,7 +358,20 @@ class BrowserManager:
             )
 
     def capabilities(self) -> dict:
+        from .browser_host import edge_data_access, edge_permission_setup
+
         installed = importlib.util.find_spec("playwright") is not None
+        data_access = edge_data_access()
+        extension_capabilities = {
+            "available": True,
+            "profiles": self.extension.profiles(discover=False),
+            "route": "browser_extension",
+            "setup": "amplifier-reach setup extension",
+            "data_access": data_access,
+            "actions": list(EXTENSION_ACTIONS),
+        }
+        if data_access == "denied":
+            extension_capabilities["permission_setup"] = edge_permission_setup()
         return {
             "available": installed,
             "reason": None if installed else "Install Amplifier Reach's browser extra (playwright).",
@@ -385,13 +398,7 @@ class BrowserManager:
                 "playwright": "Best-effort trusted DOM events; not proof of concurrent physical-input attribution.",
             },
             "background": "page-bound protocol operations; native dialogs unsupported",
-            "extension": {
-                "available": True,
-                "profiles": self.extension.profiles(),
-                "route": "browser_extension",
-                "setup": "amplifier-reach setup extension",
-                "actions": list(EXTENSION_ACTIONS),
-            },
+            "extension": extension_capabilities,
         }
 
     async def _start(self):

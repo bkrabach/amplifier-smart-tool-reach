@@ -566,6 +566,16 @@
           <h2>Your Edge <span class="tag">Optional</span></h2>
         </div>
         <p class="quiet">Let assistants use your own Edge, with your sign-ins and tabs.</p>
+        <div id="edgePermission" class="steps hidden">
+          <p id="edgePermissionMessage">
+            macOS blocked access to Microsoft Edge’s settings folder. Open Privacy &amp; Security → Files &amp; Folders and enable Microsoft Edge for Amplifier Reach.
+          </p>
+          <div class="row">
+            <button id="openEdgePermission" class="primary">Open Files &amp; Folders Settings</button>
+            <button id="retryEdgePermission">Check again</button>
+          </div>
+          <p id="edgePermissionNote" class="note hidden" role="status"></p>
+        </div>
         <div id="profileList"></div>
         <button id="connectProfile">Connect an Edge profile</button>
         <p id="edgeNote" class="note hidden" role="status"></p>
@@ -772,6 +782,10 @@
       }
       async function permissions() {
         const c = await call("system.capabilities");
+        const edgeAccess = c.browser?.extension?.data_access;
+        const edgeSetup = c.browser?.extension?.permission_setup;
+        if (edgeSetup?.message) $("edgePermissionMessage").textContent = edgeSetup.message;
+        show("edgePermission", edgeAccess === "denied");
         const missing = c.native?.permission_setup?.missing || [];
         const labels = missing.map(
           (x) =>
@@ -1249,10 +1263,45 @@
             }),
           "permissionNote",
         );
+      $("openEdgePermission").onclick = () =>
+        run(
+          () =>
+            withButton($("openEdgePermission"), async () => {
+              await call("native.request_permissions", { kind: "files_and_folders" });
+              note("edgePermissionNote", "Enable Microsoft Edge for Amplifier Reach in System Settings, then choose Check again.");
+            }),
+          "edgePermissionNote",
+        );
+      $("retryEdgePermission").onclick = () =>
+        run(
+          () =>
+            withButton($("retryEdgePermission"), async () => {
+              note("edgePermissionNote", "");
+              await call("browser.profiles", { refresh: true });
+              await permissions();
+              await profiles();
+              if (!$("edgePermission").classList.contains("hidden")) {
+                note("edgePermissionNote", "Microsoft Edge access is still blocked in macOS Privacy & Security → Files & Folders.", true);
+              } else {
+                note("edgeNote", "Microsoft Edge access is ready.");
+              }
+            }),
+          "edgePermissionNote",
+        );
       $("connectProfile").onclick = () => run(() => withButton($("connectProfile"), async () => {
         note("edgeNote", "");
-        const receipt = await call("browser.extension.setup");
-        byHand("Three steps in Edge:", (receipt.result || receipt).extension_directory);
+        try {
+          const receipt = await call("browser.extension.setup");
+          show("edgePermission", false);
+          byHand("Three steps in Edge:", (receipt.result || receipt).extension_directory);
+        } catch (e) {
+          if (e.code === "edge_permission_required") {
+            $("edgePermissionMessage").textContent = e.message;
+            show("edgePermission", true);
+            return;
+          }
+          throw e;
+        }
       }), "edgeNote");
       $("copyExtensionFolder").onclick = () => run(async () => {
         const folder = $("extensionFolder").textContent;

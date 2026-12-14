@@ -447,3 +447,101 @@ def test_companion_files_have_the_same_bytes_on_every_platform():
         assert b"\r" not in data, name
         assert not data.startswith(b"\xef\xbb\xbf"), name
         data.decode("utf-8")
+
+
+def test_macos_eperm_fails_fast_caches_denial_and_surfaces_recovery(tmp_path, monkeypatch):
+    import errno
+
+    from amplifier_reach import browser_host
+    from amplifier_reach.browser import BrowserManager
+
+    browser_host.reset_edge_data_access_cache()
+    monkeypatch.setattr(browser_host.sys, "platform", "darwin")
+    edge_root = tmp_path / "Microsoft Edge"
+    edge_root.mkdir()
+    monkeypatch.setattr(browser_host, "_default_edge_root", lambda user_data_dir=None: edge_root if user_data_dir is None else Path(user_data_dir))
+    calls = []
+
+    def blocked_read(self):
+        if self.name == "Local State":
+            calls.append(self)
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        return Path.read_bytes.__wrapped__(self) if hasattr(Path.read_bytes, "__wrapped__") else b""
+
+    monkeypatch.setattr(Path, "read_bytes", blocked_read)
+    # Attempt 1 fails immediately without retrying 5 times.
+    assert browser_host.discover_profiles() == []
+    assert len(calls) == 1
+    assert browser_host.edge_data_access() == "denied"
+    # Passive polls during cooldown do not touch Local State again.
+    assert browser_host.discover_profiles() == []
+    assert len(calls) == 1
+    # Capabilities reports denied data_access with Privacy_FilesAndFolders guidance without probing disk.
+    manager = BrowserManager(tmp_path / "state")
+    ext_caps = manager.capabilities()["extension"]
+    assert ext_caps["data_access"] == "denied"
+    assert "Privacy_FilesAndFolders" in ext_caps["permission_setup"]["settings_url"]
+    assert len(calls) == 1
+    # Explicit refresh re-checks once.
+    assert browser_host.discover_profiles(force=True) == []
+    assert len(calls) == 2
+    browser_host.reset_edge_data_access_cache()
+
+
+def test_macos_configure_reports_edge_permission_and_skips_missing_secondary_browsers(tmp_path, monkeypatch):
+    import errno
+
+    from amplifier_reach import browser_host
+    from amplifier_reach.errors import AmplifierReachError
+
+    browser_host.reset_edge_data_access_cache()
+    monkeypatch.setattr(browser_host.sys, "platform", "darwin")
+    monkeypatch.setattr(browser_host, "registration_pointer", lambda: tmp_path / "reg.json")
+    edge_dir = tmp_path / "Library/Application Support/Microsoft Edge"
+    chrome_dir = tmp_path / "Library/Application Support/Google/Chrome"
+    edge_dir.mkdir(parents=True)
+    monkeypatch.setattr(
+        browser_host,
+        "manifest_paths",
+        lambda user_data_dir=None: [
+            edge_dir / "NativeMessagingHosts" / f"{browser_host.HOST_NAME}.json",
+            chrome_dir / "NativeMessagingHosts" / f"{browser_host.HOST_NAME}.json",
+        ],
+    )
+    # Edge exists, Chrome does not: Edge is registered and Chrome folder is not spuriously created.
+    result = configure(tmp_path / "state", "http://127.0.0.1:7331", "/tmp/reach-fixture", register=True)
+    assert result["registered"] is True
+    assert result["native_host_manifests"] == [str(edge_dir / "NativeMessagingHosts" / f"{browser_host.HOST_NAME}.json")]
+    assert not chrome_dir.exists()
+
+    # When Edge write hits PermissionError on macOS, raise a structured edge_permission_required error.
+    real_write = browser_host.write_durable
+
+    def deny_edge(path, text):
+        if "Microsoft Edge" in str(path):
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        return real_write(path, text)
+
+    monkeypatch.setattr(browser_host, "write_durable", deny_edge)
+    with pytest.raises(AmplifierReachError) as error:
+        configure(tmp_path / "state", "http://127.0.0.1:7331", "/tmp/reach-fixture", register=True)
+    assert error.value.code == "edge_permission_required"
+    assert "Privacy_FilesAndFolders" in error.value.details["settings_url"]
+    browser_host.reset_edge_data_access_cache()
+
+
+def test_macos_cli_setup_extension_routes_through_running_helper(tmp_path, monkeypatch):
+    from amplifier_reach import installation, setup
+
+    monkeypatch.setattr(setup.sys, "platform", "darwin")
+    routed = []
+
+    class FakeClient:
+        def call(self, method, params=None):
+            routed.append((method, params))
+            return {"result": {"extension_directory": str(tmp_path / "ext"), "registered": True}}
+
+    monkeypatch.setattr(installation, "local_client", lambda root: FakeClient())
+    result = setup.setup("extension", state_dir=tmp_path)
+    assert routed == [("browser.extension.setup", None)]
+    assert result == {"extension_directory": str(tmp_path / "ext"), "registered": True}

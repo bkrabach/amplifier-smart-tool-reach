@@ -627,7 +627,7 @@ class Engine:
         if method == "links.revoke":
             return self.store.revoke(params["link_id"])
         if method == "browser.profiles":
-            return self.browsers().extension.profiles()
+            return self.browsers().extension.profiles(force_discovery=bool(params.get("refresh")))
         if method == "desktop.foreground":
             backend = self.native()
             if not hasattr(backend, "foreground"):

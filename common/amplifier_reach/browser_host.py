@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -24,6 +25,51 @@ ASSET_FILES = ("manifest.json", "background.js", "page.js", "options.html", "opt
 # The mark the browser shows for the extension. Pictures are staged with the text files and are
 # not part of the build stamp, which the companion computes from text.
 ICON_FILES = ("icon-16.png", "icon-32.png", "icon-48.png", "icon-128.png")
+MACOS_EDGE_PERMISSION_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+EDGE_DATA_DENIAL_COOLDOWN_SECONDS = 60.0
+_EDGE_DATA_ACCESS: dict[str, tuple[str, float]] = {}
+
+
+def _default_edge_root(user_data_dir=None) -> Path:
+    if user_data_dir is not None:
+        return Path(user_data_dir).expanduser()
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Microsoft/Edge/User Data"
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/Microsoft Edge"
+    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "microsoft-edge"
+
+
+def _record_edge_data_access(root: Path | str, status: str) -> None:
+    _EDGE_DATA_ACCESS[str(root)] = (status, time.monotonic())
+
+
+def reset_edge_data_access_cache(user_data_dir=None) -> None:
+    if user_data_dir is None:
+        _EDGE_DATA_ACCESS.clear()
+    else:
+        _EDGE_DATA_ACCESS.pop(str(_default_edge_root(user_data_dir)), None)
+
+
+def edge_data_access(user_data_dir=None) -> str:
+    """Last observed OS data-access status for Microsoft Edge ('allowed', 'denied', 'not_installed', 'unknown')."""
+    entry = _EDGE_DATA_ACCESS.get(str(_default_edge_root(user_data_dir)))
+    return entry[0] if entry else "unknown"
+
+
+def edge_permission_setup() -> dict:
+    return {
+        "kind": "files_and_folders",
+        "settings_url": MACOS_EDGE_PERMISSION_URL,
+        "message": (
+            "Allow Amplifier Reach to access Microsoft Edge in macOS Privacy & Security → Files & Folders "
+            "so your Edge profiles can connect."
+        ),
+    }
+
+
+def _is_macos_tcc_denial(exc: BaseException) -> bool:
+    return sys.platform == "darwin" and isinstance(exc, PermissionError) and exc.errno == errno.EPERM
 
 
 def profile_holding(identity, profiles=None):
@@ -40,13 +86,19 @@ def profile_holding(identity, profiles=None):
         folder = Path(profile["user_data_dir"]) / profile["profile_directory"] / "Local Extension Settings" / extension_id()
         try:
             files = [item for item in folder.iterdir() if item.suffix in {".log", ".ldb"}]
-        except OSError:
+        except OSError as exc:
+            if _is_macos_tcc_denial(exc):
+                _record_edge_data_access(profile["user_data_dir"], "denied")
+                return None
             continue
         for item in files:
             try:
                 if item.stat().st_size <= 16 * 1024 * 1024 and needle in item.read_bytes():
                     return profile
-            except OSError:
+            except OSError as exc:
+                if _is_macos_tcc_denial(exc):
+                    _record_edge_data_access(profile["user_data_dir"], "denied")
+                    return None
                 continue
     return None
 
@@ -64,32 +116,38 @@ def extension_id():
     return "".join(chr(ord("a") + int(n, 16)) for n in digest)
 
 
-def discover_profiles(user_data_dir=None):
+def discover_profiles(user_data_dir=None, *, force=False):
     """Read browser-published Local State metadata; never start or copy a profile."""
-    if user_data_dir is not None:
-        root = Path(user_data_dir).expanduser()
-    elif sys.platform == "win32":
-        root = (
-            Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Microsoft/Edge/User Data"
-        )
-    elif sys.platform == "darwin":
-        root = Path.home() / "Library/Application Support/Microsoft Edge"
-    else:
-        root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "microsoft-edge"
+    root = _default_edge_root(user_data_dir)
+    if sys.platform == "darwin" and not force:
+        cached = _EDGE_DATA_ACCESS.get(str(root))
+        if cached and cached[0] == "denied" and time.monotonic() - cached[1] < EDGE_DATA_DENIAL_COOLDOWN_SECONDS:
+            return []
     cache = None
     for attempt in range(5):
         try:
             # The browser writes this file as UTF-8. Read as bytes: the system's own text encoding
             # would garble a name outside ASCII, or fail on it, and then no profile would be listed.
             cache = json.loads((root / "Local State").read_bytes())["profile"]["info_cache"]
+            _record_edge_data_access(root, "allowed")
             break
         except FileNotFoundError:
+            _record_edge_data_access(root, "not_installed")
             return []  # this browser has not run for this user
+        except PermissionError as exc:
+            if _is_macos_tcc_denial(exc):
+                # macOS App Data TCC denial (EPERM) is not a transient file-replace race;
+                # stop immediately instead of spamming repeated blocked-access prompts.
+                _record_edge_data_access(root, "denied")
+                return []
+            if attempt < 4:
+                time.sleep(0.1)
         except (OSError, ValueError):
             # The browser replaces the file whenever it saves, and a read at that moment can be refused.
             if attempt < 4:
                 time.sleep(0.1)
         except (KeyError, TypeError):
+            _record_edge_data_access(root, "allowed")
             return []
     if not isinstance(cache, dict):
         return []
@@ -230,12 +288,41 @@ def configure(state_dir, endpoint, executable, *, register=True, user_data_dir=N
         locations = [folder / "native-host.json"]
     manifest_path = locations[0]
     if register:
+        reset_edge_data_access_cache(user_data_dir)
         pointer = registration_pointer()
         pointer.parent.mkdir(parents=True, exist_ok=True)
         write_durable(pointer, json.dumps({"state_dir": str(state_dir), "extension_id": extension_id()}))
-        for destination in locations:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            write_durable(destination, json.dumps(manifest, indent=2))
+        written = []
+        for index, destination in enumerate(locations):
+            # On macOS, avoid creating empty App Data directories for browsers that are not installed
+            # and never let a secondary browser's TCC denial abort Microsoft Edge setup.
+            secondary_macos = sys.platform == "darwin" and user_data_dir is None and index > 0
+            if secondary_macos and not destination.parent.parent.exists():
+                continue
+            try:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                write_durable(destination, json.dumps(manifest, indent=2))
+                written.append(destination)
+                if sys.platform == "darwin" and index == 0:
+                    _record_edge_data_access(destination.parent.parent, "allowed")
+            except PermissionError as exc:
+                if secondary_macos:
+                    continue
+                if sys.platform == "darwin":
+                    _record_edge_data_access(destination.parent.parent, "denied")
+                    raise AmplifierReachError(
+                        "edge_permission_required",
+                        "macOS blocked access to Microsoft Edge's settings folder. Open System Settings → Privacy & Security → Files & Folders, enable Microsoft Edge for Amplifier Reach, then try again.",
+                        details={
+                            "permission": "files_and_folders",
+                            "settings_url": MACOS_EDGE_PERMISSION_URL,
+                            "path": str(destination),
+                        },
+                    ) from exc
+                raise
+        if written:
+            locations = written
+            manifest_path = locations[0]
         if sys.platform == "win32":
             import winreg
 

@@ -138,10 +138,12 @@ class ExtensionBroker:
             if match:
                 self.associate(identity, match)
 
-    def profiles(self):
-        from .browser_host import discover_profiles
+    def profiles(self, *, discover=True, force_discovery=False):
+        from .browser_host import discover_profiles, reset_edge_data_access_cache
 
-        discovered = discover_profiles()
+        if discover and force_discovery:
+            reset_edge_data_access_cache()
+        discovered = discover_profiles() if discover else []
         if discovered:
             self._find_places(discovered)
         known = self._edge_profiles()

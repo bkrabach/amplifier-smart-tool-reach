@@ -684,7 +684,8 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
 let permissionSettings = [
     "accessibility":"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
     "screen_capture":"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-    "input_monitoring":"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+    "input_monitoring":"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+    "files_and_folders":"x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
 ]
 func refreshMonitorAfterGrant() {
     guard eventTap == nil && (AXIsProcessTrusted() || CGPreflightListenEventAccess()) else { return }
