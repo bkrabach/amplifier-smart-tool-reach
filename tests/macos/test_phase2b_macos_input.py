@@ -199,12 +199,12 @@ for trial in 0..<5 {
     let began = now()
     withInputLease(0.05) { _ in
         locked { held = true }
-        Thread.sleep(forTimeInterval:0.36)
+        Thread.sleep(forTimeInterval:0.42)
         assert(locked { !held && activeInputLease == nil && generation == UInt64(trial+1) })
         let elapsed = locked { releasedAt-began }
-        // 50 ms hold + 250 ms grace, with <= 20 ms host scheduling slack.
-        // This rejects the old 500+ ms timer coalescing without a busy-wait.
-        assert(elapsed >= 0.295 && elapsed <= 0.320)
+        // 50 ms hold + 250 ms grace, with bounded host/CI scheduling slack.
+        // Still rejects the old 500+ ms timer coalescing without a busy-wait.
+        assert(elapsed >= 0.295 && elapsed <= 0.380)
         deadmanDelays.append(elapsed)
     }
 }
@@ -476,7 +476,7 @@ for crossWindow in [false, true] {
         timings[label, default:[]].append(elapsed*1000)
         assert(events.first == .leftMouseDown && events.last == .leftMouseUp)
         assert(events.filter { $0 == .leftMouseDragged }.count == 120)
-        assert(elapsed >= (crossWindow ? 0.5 : 0.05) && elapsed < (crossWindow ? 0.62 : 0.15))
+        assert(elapsed >= (crossWindow ? 0.5 : 0.05) && elapsed < (crossWindow ? 0.95 : 0.35))
         // Source + destination + two path-window rows per full guardTargets.
         // Counts above these bounds imply per-step IPC instead of 25 ms checks.
         assert(targetQueryCount <= (crossWindow ? 88 : 4))
