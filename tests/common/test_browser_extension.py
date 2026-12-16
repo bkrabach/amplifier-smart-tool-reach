@@ -286,6 +286,46 @@ async def test_real_native_host_process_exchanges_scoped_messages(tmp_path):
         thread.join(timeout=5)
 
 
+def test_native_host_ends_plainly_when_its_helper_is_gone(tmp_path):
+    import socket
+    import subprocess
+    import sys
+
+    # A local port where nothing listens: the helper has stopped, or is being replaced by an update.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    folder = tmp_path / "browser-extension"
+    folder.mkdir()
+    (folder / "host.json").write_text(json.dumps({"endpoint": f"http://127.0.0.1:{port}/browser"}))
+    (folder / "host-token").write_text("synthetic-token")
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from amplifier_reach.browser_host import main; sys.exit(main(state_dir=sys.argv[1], origin=sys.argv[2]))",
+            str(tmp_path),
+            f"chrome-extension://{extension_id()}/",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        # The browser keeps the pipe open, so the host's reader is still waiting for a message when the host ends.
+        write_frame(process.stdin, {"type": "hello", "profile_id": "profile", "connection_id": "one"})
+        code = process.wait(timeout=30)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        process.stdin.close()
+    assert read_frame(process.stdout) == {"disconnect": True, "reason": "local_helper_unavailable"}
+    error = process.stderr.read().decode(errors="replace")
+    assert "Fatal Python error" not in error
+    assert code == 1
+
+
 def test_profile_discovery_is_metadata_not_runtime_connection(tmp_path):
     from amplifier_reach.browser_host import discover_profiles
 

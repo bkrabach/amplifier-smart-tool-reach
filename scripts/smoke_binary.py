@@ -1,11 +1,15 @@
 """Check an actual installed folder without importing Amplifier Reach from the checkout."""
 
 import argparse
+import base64
 import errno
+import hashlib
 import json
 import os
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -34,6 +38,41 @@ def remove_fixture(state: Path):
             ):
                 raise
         time.sleep(0.1)
+
+
+def native_host_without_helper(binary: Path, folder: Path):
+    """The packaged browser host with no helper behind it, while the browser keeps its pipe open."""
+    manifest = Path(__file__).resolve().parents[1] / "common/amplifier_reach/extension/manifest.json"
+    digest = hashlib.sha256(base64.b64decode(json.loads(manifest.read_text())["key"])).hexdigest()[:32]
+    origin = "chrome-extension://" + "".join(chr(ord("a") + int(n, 16)) for n in digest) + "/"
+    with socket.socket() as probe:  # a local port where nothing listens
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    (folder / "state/browser-extension").mkdir(parents=True)
+    (folder / "home").mkdir()
+    (folder / "state/browser-extension/host.json").write_text(json.dumps({"endpoint": f"http://127.0.0.1:{port}/browser"}))
+    (folder / "state/browser-extension/host-token").write_text("synthetic-token")
+    # Every place the host looks for a browser registration is this folder, so the machine's own is never read.
+    home = str(folder / "home")
+    environment = {**os.environ, "AMPLIFIER_REACH_STATE_DIR": str(folder / "state"), "LOCALAPPDATA": home,
+                   "XDG_CONFIG_HOME": home, "HOME": home}
+    host = subprocess.Popen([str(binary), origin], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=environment)
+    try:
+        hello = json.dumps({"type": "hello", "profile_id": "profile", "connection_id": "one"}).encode()
+        host.stdin.write(struct.pack("=I", len(hello)) + hello)
+        host.stdin.flush()
+        code = host.wait(timeout=90)
+    finally:
+        if host.poll() is None:
+            host.kill()
+            host.wait(timeout=15)
+        host.stdin.close()
+    out, error = host.stdout.read(), host.stderr.read().decode(errors="replace")
+    reply = json.loads(out[4 : 4 + struct.unpack("=I", out[:4])[0]]) if len(out) >= 4 else None
+    assert reply == {"disconnect": True, "reason": "local_helper_unavailable"}, reply
+    # It ends with 1. Ending in interpreter shutdown while its reader still waits on the pipe is a crash on Windows.
+    assert code == 1 and "Fatal Python error" not in error, (code, error[-400:])
 
 
 def main():
@@ -254,6 +293,7 @@ def main():
                 listed = {row["profile_directory"]: row["name"] for row in call("browser.profiles")
                           if row.get("status") == "discovered"}
                 assert listed == names, listed
+            native_host_without_helper(binary, state / "native-host")
             report = {
                 "passed": True,
                 "info": info,
@@ -273,6 +313,7 @@ def main():
                     "fresh_work_without_resume",
                     "edge_profile_names_outside_ascii" if sys.platform != "darwin"
                     else "edge_profile_names_outside_ascii_not_run",
+                    "native_host_ends_plainly_without_helper",
                 ],
             }
         finally:

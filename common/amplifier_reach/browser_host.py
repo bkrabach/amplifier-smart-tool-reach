@@ -453,5 +453,21 @@ def main(state_dir=None, origin=None):
             # Never replay result/command messages after a lost HTTP reply. Reconnect
             # starts a new browser generation and old work becomes uncertain.
             write_frame(sys.stdout.buffer, {"disconnect": True, "reason": "local_helper_unavailable"})
-            return 1
+            _end_while_reading(1)
     return 0
+
+
+def _end_while_reading(code):
+    """End the host while its reader thread may still be waiting in a read of stdin.
+
+    That thread holds the stdin buffer's lock, so an ordinary interpreter shutdown stops with
+    "could not acquire lock for <_io.BufferedReader name='<stdin>'>" instead of exiting: Windows
+    records a crash of the program and other systems an abort, each time the browser loses its helper.
+    The last frame is already written and flushed, and nothing else here needs cleaning up.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+    os._exit(code)
