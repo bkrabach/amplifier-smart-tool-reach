@@ -12,12 +12,14 @@ from pathlib import Path
 
 from amplifier_reach.errors import AmplifierReachError
 
-ACCESS_MODES = {"browser-only", "full-computer"}
+ACCESS_MODES = {"observe-only", "browser-only", "full-computer"}
 
 
 def access_mode(value):
     if value not in ACCESS_MODES:
-        raise AmplifierReachError("invalid_access_mode", "Choose browser-only or full-computer access.")
+        raise AmplifierReachError(
+            "invalid_access_mode", "Choose observe-only, browser-only or full-computer access."
+        )
     return value
 
 
@@ -189,7 +191,7 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM operations WHERE id=?", (request_id,)).fetchone()
             if row:
-                if mode == "browser-only" and row["access_mode"] != "browser-only":
+                if mode != "full-computer" and row["access_mode"] != mode:
                     raise AmplifierReachError("access_denied", "This operation receipt requires full-computer access.")
                 if row["digest"] != fingerprint:
                     raise AmplifierReachError("request_conflict", "Request ID was already used for different work.")
@@ -220,7 +222,7 @@ class Store:
             ).fetchone()
         if not row:
             raise AmplifierReachError("not_found", "No operation with that request ID exists on this device.")
-        if mode == "browser-only" and row["access_mode"] != "browser-only":
+        if mode != "full-computer" and row["access_mode"] != mode:
             raise AmplifierReachError("access_denied", "This receipt requires full-computer access.")
         item = dict(row)
         item["result"] = json.loads(item["result"]) if item["result"] else None
@@ -261,8 +263,10 @@ class Store:
                 failed = True
             else:
                 selected_mode = access_mode(mode or row["access_mode"])
-                if row["access_mode"] == "browser-only" and selected_mode != "browser-only":
-                    raise AmplifierReachError("access_denied", "This pairing code grants browser-only access.")
+                if row["access_mode"] != "full-computer" and selected_mode != row["access_mode"]:
+                    raise AmplifierReachError(
+                        "access_denied", f"This pairing code grants {row['access_mode']} access."
+                    )
                 link = self._new_link(db, name, selected_mode)
                 db.execute("DELETE FROM pairing")
         if failed:

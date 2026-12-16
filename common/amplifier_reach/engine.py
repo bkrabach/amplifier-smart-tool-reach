@@ -20,6 +20,194 @@ from amplifier_reach.state import access_mode as validate_access_mode
 
 READ_ACTIONS = {"clipboard.read", "query", "evaluate", "eval", "read", "text", "screenshot", "get_zoom"}
 
+OBSERVE_ONLY_METHODS = frozenset({
+    "system.info",
+    "system.capabilities",
+    "system.connection",
+    "control.status",
+    "operations.get",
+    "desktop.displays",
+    "desktop.targets",
+    "desktop.foreground",
+    "desktop.observe",
+    "browser.profiles",
+    "browser.targets",
+    "browser.observe",
+    "links.list",
+})
+
+DEFAULT_SENSITIVE_APPS = frozenset({
+    "passwords",
+    "1password",
+    "bitwarden",
+    "keychain access",
+    "lastpass",
+    "dashlane",
+    "keepassxc",
+    "authy",
+})
+
+DEFAULT_SENSITIVE_TITLE_PATTERNS = (
+    "privacy & security",
+    "amplifier approval",
+    "private browsing",
+    "inprivate",
+    "incognito",
+)
+
+DEFAULT_SENSITIVE_URL_PATTERNS = (
+    "1password.",
+    "bitwarden.",
+    "lastpass.",
+    "dashlane.",
+    "keepass",
+    "authy.",
+    "chrome://password-manager",
+    "edge://wallet",
+    "edge://settings/passwords",
+    "login.microsoftonline.com",
+    "accounts.google.com",
+    "appleid.apple.com",
+    "login.live.com",
+)
+
+
+def _normalize_denylist(extra):
+    if extra is None:
+        return []
+    if not isinstance(extra, (list, tuple, set)) or not all(isinstance(item, str) for item in extra):
+        raise AmplifierReachError(
+            "invalid_request",
+            "denylist must be a list of strings.",
+            details={"effect": "none"},
+        )
+    seen = set()
+    normalized = []
+    for item in extra:
+        cleaned = item.strip().lower()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            normalized.append(cleaned)
+    return normalized
+
+
+def _combined_denylist(extra_denylist):
+    combined = list(sorted(DEFAULT_SENSITIVE_APPS)) + list(DEFAULT_SENSITIVE_TITLE_PATTERNS)
+    seen = set(combined)
+    for item in extra_denylist:
+        if item not in seen:
+            seen.add(item)
+            combined.append(item)
+    return combined
+
+
+def _check_sensitive_desktop_target(target, extra_denylist):
+    app = str(target.get("app") or "").strip().lower()
+    title = str(target.get("title") or "").strip().lower()
+    for sensitive in sorted(DEFAULT_SENSITIVE_APPS):
+        if app and (app == sensitive or sensitive in app):
+            raise AmplifierReachError(
+                "sensitive_target_redacted",
+                f"Observation of sensitive application '{target.get('app')}' was refused.",
+                details={"effect": "none", "reason": "denylist", "matched": sensitive},
+            )
+    for pattern in DEFAULT_SENSITIVE_TITLE_PATTERNS:
+        if title and pattern in title:
+            raise AmplifierReachError(
+                "sensitive_target_redacted",
+                "Observation of sensitive window title was refused.",
+                details={"effect": "none", "reason": "denylist", "matched": pattern},
+            )
+    for pattern in extra_denylist:
+        if (app and pattern in app) or (title and pattern in title):
+            raise AmplifierReachError(
+                "sensitive_target_redacted",
+                "Observation of denylisted target was refused.",
+                details={"effect": "none", "reason": "denylist", "matched": pattern},
+            )
+
+
+def _first_match(text, patterns):
+    return next((pattern for pattern in patterns if pattern in text), None) if text else None
+
+
+def _check_sensitive_browser_target(target, extra_denylist):
+    if not isinstance(target, dict):
+        return
+    if target.get("incognito") is True:
+        raise AmplifierReachError(
+            "sensitive_target_redacted",
+            "Observation of private or incognito browser tab was refused.",
+            details={"effect": "none", "reason": "incognito"},
+        )
+    title = str(target.get("title") or "").strip().lower()
+    url = str(target.get("url") or "").strip().lower()
+    matched = (
+        _first_match(title, DEFAULT_SENSITIVE_TITLE_PATTERNS)
+        or _first_match(title, sorted(DEFAULT_SENSITIVE_APPS))
+        or _first_match(url, DEFAULT_SENSITIVE_URL_PATTERNS)
+        or _first_match(url, extra_denylist)
+        or _first_match(title, extra_denylist)
+    )
+    if matched is not None:
+        raise AmplifierReachError(
+            "sensitive_target_redacted",
+            "Observation of sensitive browser target was refused.",
+            details={"effect": "none", "reason": "denylist", "matched": matched},
+        )
+
+
+def _validate_exclude_window_ids(value):
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(isinstance(v, bool) or not isinstance(v, int) for v in value):
+        raise AmplifierReachError(
+            "invalid_request",
+            "exclude_window_ids must be a list of integer CGWindowIDs.",
+            details={"effect": "none"},
+        )
+    return list(value)
+
+
+def _validate_region_target(target):
+    rect = target.get("rect")
+    if not isinstance(rect, dict):
+        raise AmplifierReachError(
+            "invalid_request",
+            "Region observe target requires rect {x, y, width, height}.",
+            details={"effect": "none"},
+        )
+    for key in ("x", "y", "width", "height"):
+        val = rect.get(key)
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+            raise AmplifierReachError(
+                "invalid_request",
+                f"Region rect.{key} must be a finite number.",
+                details={"effect": "none"},
+            )
+    if rect["width"] <= 0 or rect["height"] <= 0:
+        raise AmplifierReachError(
+            "invalid_request",
+            "Region rect width and height must be positive.",
+            details={"effect": "none"},
+        )
+
+
+def _observe_kwargs(observe_fn, *, screenshot, accessibility, exclude_window_ids, denylist):
+    kwargs = {"screenshot": screenshot}
+    try:
+        sig = inspect.signature(observe_fn)
+    except (TypeError, ValueError):
+        return kwargs
+    accepts_var = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if accepts_var or "accessibility" in sig.parameters:
+        kwargs["accessibility"] = accessibility
+    if accepts_var or "exclude_window_ids" in sig.parameters:
+        kwargs["exclude_window_ids"] = exclude_window_ids
+    if accepts_var or "denylist" in sig.parameters:
+        kwargs["denylist"] = denylist
+    return kwargs
+
 
 # Browser targets that are valid to act on but have no page to observe.
 NO_PAGE_TO_VIEW = {"tab_required", "would_wake", "document_unavailable"}
@@ -207,6 +395,14 @@ class Engine:
     def _authorize(method, params, mode):
         validate_access_mode(mode)
         if mode == "full-computer":
+            return
+        if mode == "observe-only":
+            if method not in OBSERVE_ONLY_METHODS:
+                raise AmplifierReachError(
+                    "access_denied",
+                    "This connection has observe-only access. Mutations and non-observation operations are refused.",
+                    details={"effect": "none"},
+                )
             return
         allowed = (
             method.startswith("browser.") and method not in {"browser.extension.setup", "browser.extension.load"}
@@ -463,9 +659,22 @@ class Engine:
                 "name": "Amplifier Reach",
                 "access_mode": access_mode,
                 "version": __version__,
-                "protocol": {"name": "amplifier-reach", "version": 1,
-                             "features": ["scoped-links", "work-interruption", "browser-profiles", "ui-handoff", "desktop-foreground",
-                                          "background-jobs", "boot-identity"]},
+                "protocol": {
+                    "name": "amplifier-reach",
+                    "version": 1,
+                    "features": [
+                        "scoped-links",
+                        "work-interruption",
+                        "browser-profiles",
+                        "ui-handoff",
+                        "desktop-foreground",
+                        "background-jobs",
+                        "boot-identity",
+                        "observe-only-mode",
+                        "display-region-capture",
+                        "sensitive-redaction",
+                    ],
+                },
                 "device_id": self.store.get("device_id"),
                 # Changes when the device restarts, never while it keeps running. It is derived,
                 # so the operating system's own boot identifier is not handed out.
@@ -477,12 +686,25 @@ class Engine:
                 "build": json.loads(identity.read_text()) if identity.exists() else {"source_install": True},
             }
         if method == "system.capabilities":
+            if access_mode == "full-computer":
+                native_caps = await self._invoke(self.native().capabilities)
+            elif access_mode == "observe-only":
+                raw_native = await self._invoke(self.native().capabilities)
+                native_caps = (
+                    {**raw_native, "actions": [], "background_actions": [], "mutations_allowed": False}
+                    if isinstance(raw_native, dict)
+                    else raw_native
+                )
+            else:
+                native_caps = {"available": False, "reason": "browser-only access"}
+            browser_caps = await self._invoke(self.browsers().capabilities)
+            if access_mode == "observe-only" and isinstance(browser_caps, dict):
+                browser_caps = {**browser_caps, "mutations_allowed": False}
             return {
                 "access_mode": access_mode,
-                "native": await self._invoke(self.native().capabilities)
-                if access_mode == "full-computer"
-                else {"available": False, "reason": "browser-only access"},
-                "browser": await self._invoke(self.browsers().capabilities),
+                "mutations_allowed": access_mode != "observe-only",
+                "native": native_caps,
+                "browser": browser_caps,
                 "private_desktops": access_mode == "full-computer" and platform.system() == "Linux",
                 "model_required": False,
             }
@@ -628,6 +850,15 @@ class Engine:
             return self.store.revoke(params["link_id"])
         if method == "browser.profiles":
             return self.browsers().extension.profiles(force_discovery=bool(params.get("refresh")))
+        if method == "desktop.displays":
+            backend = self.native()
+            if not hasattr(backend, "displays"):
+                raise AmplifierReachError(
+                    "unsupported",
+                    "This platform backend does not support display enumeration.",
+                    details={"effect": "none"},
+                )
+            return await self._invoke(backend.displays)
         if method == "desktop.foreground":
             backend = self.native()
             if not hasattr(backend, "foreground"):
@@ -641,9 +872,48 @@ class Engine:
             backend = self.native() if native else self.browsers()
             if method.endswith("targets"):
                 return await self._invoke(backend.targets)
-            target = await self._target(params.get("target"), native)
+            extra_denylist = _normalize_denylist(params.get("denylist"))
             snapshot = entry_snapshot
-            result = await self._invoke(backend.observe, target, screenshot=params.get("screenshot", True))
+            if native:
+                raw_target = params.get("target")
+                is_display_or_region = isinstance(raw_target, dict) and raw_target.get("kind") in {"display", "region"}
+                if is_display_or_region:
+                    if raw_target.get("kind") == "region":
+                        _validate_region_target(raw_target)
+                    target = dict(raw_target)
+                else:
+                    target = await self._target(raw_target, True)
+                    _check_sensitive_desktop_target(target, extra_denylist)
+                accessibility = params.get("accessibility", True)
+                if not isinstance(accessibility, bool):
+                    raise AmplifierReachError(
+                        "invalid_request",
+                        "accessibility must be a boolean.",
+                        details={"effect": "none"},
+                    )
+                exclude_window_ids = _validate_exclude_window_ids(params.get("exclude_window_ids"))
+                observe_kwargs = _observe_kwargs(
+                    backend.observe,
+                    screenshot=params.get("screenshot", True),
+                    accessibility=accessibility,
+                    exclude_window_ids=exclude_window_ids,
+                    denylist=_combined_denylist(extra_denylist),
+                )
+                result = await self._invoke(backend.observe, target, **observe_kwargs)
+            else:
+                target = await self._target(params.get("target"), False)
+                _check_sensitive_browser_target(target, extra_denylist)
+                result = await self._invoke(backend.observe, target, screenshot=params.get("screenshot", True))
+                if isinstance(result, dict):
+                    _check_sensitive_browser_target(
+                        {
+                            **(result.get("target") if isinstance(result.get("target"), dict) else {}),
+                            "title": result.get("title", (result.get("target") or {}).get("title")),
+                            "url": result.get("url", (result.get("target") or {}).get("url")),
+                            "incognito": result.get("incognito", (result.get("target") or {}).get("incognito")),
+                        },
+                        extra_denylist,
+                    )
             self._check_control([], snapshot)
             return {**result, "work": {"incarnation": self._incarnation, "generations": snapshot}}
         if method == "environment.list":

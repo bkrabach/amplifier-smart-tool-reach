@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import ApplicationServices
+import Carbon
 import CoreGraphics
 import ImageIO
 import ScreenCaptureKit
@@ -152,15 +153,101 @@ func pointerHitsWindow(_ point: CGPoint, row: [String:Any], window: AXUIElement)
     }
     return false
 }
+struct DisplayInfo {
+    let displayID: CGDirectDisplayID
+    let frame: CGRect
+    let visibleFrame: CGRect
+    let scale: Double
+    let isMain: Bool
+}
+func screenDisplayID(_ screen: NSScreen) -> CGDirectDisplayID {
+    (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+}
+func cgRectFromAppKit(_ rect: NSRect, primaryHeight: CGFloat) -> CGRect {
+    CGRect(x: rect.origin.x, y: primaryHeight - rect.origin.y - rect.size.height, width: rect.size.width, height: rect.size.height)
+}
+func displayRecords() -> [DisplayInfo] {
+    let readScreens: () -> [DisplayInfo] = {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return [] }
+        let mainID = CGMainDisplayID()
+        let primaryHeight = screens.first(where: { screenDisplayID($0) == mainID })?.frame.height ?? CGDisplayBounds(mainID).height
+        return screens.compactMap { screen in
+            let id = screenDisplayID(screen)
+            guard id != 0 else { return nil }
+            return DisplayInfo(
+                displayID: id,
+                frame: cgRectFromAppKit(screen.frame, primaryHeight: primaryHeight),
+                visibleFrame: cgRectFromAppKit(screen.visibleFrame, primaryHeight: primaryHeight),
+                scale: Double(screen.backingScaleFactor),
+                isMain: id == mainID
+            )
+        }
+    }
+    if Thread.isMainThread { return readScreens() }
+    return DispatchQueue.main.sync(execute: readScreens)
+}
+func displays() -> [[String: Any]] {
+    displayRecords().map { d in
+        ["display_id": Int(d.displayID), "frame": rectJSON(d.frame), "visible_frame": rectJSON(d.visibleFrame),
+         "scale": d.scale, "is_main": d.isMain]
+    }
+}
+func displayForRect(_ rect: CGRect, in list: [DisplayInfo]) -> DisplayInfo? {
+    let center = CGPoint(x: rect.midX, y: rect.midY)
+    if let containing = list.first(where: { $0.frame.contains(center) }) { return containing }
+    var best: DisplayInfo?
+    var bestArea: CGFloat = 0
+    for d in list {
+        let overlap = rect.intersection(d.frame)
+        if !overlap.isNull && overlap.width > 0 && overlap.height > 0 {
+            let area = overlap.width * overlap.height
+            if area > bestArea { bestArea = area; best = d }
+        }
+    }
+    return best ?? list.first(where: { $0.isMain }) ?? list.first
+}
+func isMinimizedWindow(_ row: [String: Any], cache: inout [pid_t: [AXUIElement]]) -> Bool {
+    guard AXIsProcessTrusted(), let pidInt = row[kCGWindowOwnerPID as String] as? Int, pidInt > 0 else { return false }
+    let pid = pid_t(pidInt)
+    let windows: [AXUIElement]
+    if let cached = cache[pid] {
+        windows = cached
+    } else {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        windows = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        cache[pid] = windows
+    }
+    let expected = bounds(row)
+    let matches = windows.filter {
+        guard let p = position($0), let s = size($0) else { return false }
+        return abs(p.x - expected.minX) < 2 && abs(p.y - expected.minY) < 2 && abs(s.width - expected.width) < 2 && abs(s.height - expected.height) < 2
+    }
+    if matches.count == 1 { return attr(matches[0], kAXMinimizedAttribute) as? Bool ?? false }
+    let title = row[kCGWindowName as String] as? String ?? ""
+    if !title.isEmpty {
+        let candidates = matches.isEmpty ? windows : matches
+        let titled = candidates.filter { textAttr($0, kAXTitleAttribute) == title }
+        if titled.count == 1 { return attr(titled[0], kAXMinimizedAttribute) as? Bool ?? false }
+    }
+    return false
+}
 func targets() -> [[String: Any]] {
-    windowList().compactMap { row in
+    let allDisplays = displayRecords()
+    var axWindowCache: [pid_t: [AXUIElement]] = [:]
+    return windowList().compactMap { row in
         guard let id = row[kCGWindowNumber as String] as? Int, let pid = row[kCGWindowOwnerPID as String] as? Int else { return nil }
         let r = bounds(row)
         guard r.width > 1 && r.height > 1 else { return nil }
+        let onscreen = row[kCGWindowIsOnscreen as String] as? Bool ?? false
+        let minimized = onscreen ? false : isMinimizedWindow(row, cache: &axWindowCache)
+        let display = displayForRect(r, in: allDisplays)
         var result: [String: Any] = ["kind":"window", "id":"macos:window:\(id)", "window_id":id,
             "pid":pid, "title":row[kCGWindowName as String] as? String ?? "",
             "app":row[kCGWindowOwnerName as String] as? String ?? "", "geometry":rectJSON(r),
-            "onscreen":row[kCGWindowIsOnscreen as String] as? Bool ?? false]
+            "onscreen":onscreen, "minimized":minimized]
+        if let display { result["display_id"] = Int(display.displayID); result["scale"] = display.scale }
         if let start = NSRunningApplication(processIdentifier: pid_t(pid))?.launchDate { result["process_started"] = start.timeIntervalSince1970 }
         return result
     }
@@ -438,9 +525,21 @@ func tree(_ element: AXUIElement, target: String, depth: Int, count: inout Int) 
     let ref = UUID().uuidString
     locked { references[ref] = (element,target) }
     var node: [String: Any] = ["ref":ref]
-    for (key,name) in [("role",kAXRoleAttribute),("title",kAXTitleAttribute),("description",kAXDescriptionAttribute),("value",kAXValueAttribute),("identifier",kAXIdentifierAttribute)] {
+    let role = textAttr(element, kAXRoleAttribute)
+    let subrole = textAttr(element, kAXSubroleAttribute)
+    let isSecureTextField = (role == "AXSecureTextField" || subrole == "AXSecureTextField")
+    if let role { node["role"] = String(role.prefix(4000)) }
+    if let subrole { node["subrole"] = String(subrole.prefix(4000)) }
+    for (key,name) in [("title",kAXTitleAttribute),("description",kAXDescriptionAttribute),("identifier",kAXIdentifierAttribute)] {
         if let v = textAttr(element,name) { node[key] = String(v.prefix(4000)) }
         else if let v = attr(element,name) as? NSNumber { node[key] = v }
+    }
+    if isSecureTextField {
+        node["value"] = NSNull()
+        node["redacted"] = "secure_text_field"
+    } else {
+        if let v = textAttr(element, kAXValueAttribute) { node["value"] = String(v.prefix(4000)) }
+        else if let v = attr(element, kAXValueAttribute) as? NSNumber { node["value"] = v }
     }
     if let p = position(element), let s = size(element) { node["geometry"] = rectJSON(CGRect(origin:p,size:s)) }
     var actions: CFArray?
@@ -449,29 +548,234 @@ func tree(_ element: AXUIElement, target: String, depth: Int, count: inout Int) 
     else { node["truncated"] = !children(element).isEmpty }
     return node
 }
-func observe(_ target: [String: Any], screenshot: Bool) throws -> [String: Any] {
+final class AsyncBox<T>: @unchecked Sendable {
+    var result: Result<T, Error>?
+}
+func encodePNG(_ image: CGImage) throws -> Data {
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, "public.png" as CFString, 1, nil) else {
+        throw Failure("Cannot create in-memory PNG encoder")
+    }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else {
+        throw Failure("In-memory PNG encoding failed")
+    }
+    return data as Data
+}
+@available(macOS 14.0, *)
+func captureAsyncSync<T>(_ operation: @escaping @Sendable () async throws -> T) throws -> T {
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = AsyncBox<T>()
+    Task.detached(priority: .userInitiated) {
+        do { box.result = .success(try await operation()) }
+        catch { box.result = .failure(error) }
+        semaphore.signal()
+    }
+    semaphore.wait()
+    switch box.result! {
+    case .success(let value): return value
+    case .failure(let error): throw error
+    }
+}
+func parseExcludeWindowIDs(_ params: [String: Any]) -> Set<Int> {
+    guard let raw = params["exclude_window_ids"] as? [Any] else { return [] }
+    return Set(raw.compactMap { ($0 as? NSNumber)?.intValue })
+}
+func parseDenylist(_ params: [String: Any]) -> [String] {
+    guard let raw = params["denylist"] as? [Any] else { return [] }
+    return raw.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        .filter { !$0.isEmpty }
+}
+func parseRegionRect(_ target: [String: Any]) throws -> CGRect {
+    guard let raw = target["rect"] as? [String: Any],
+          let x = (raw["x"] as? NSNumber)?.doubleValue,
+          let y = (raw["y"] as? NSNumber)?.doubleValue,
+          let w = (raw["width"] as? NSNumber)?.doubleValue,
+          let h = (raw["height"] as? NSNumber)?.doubleValue,
+          x.isFinite, y.isFinite, w.isFinite, h.isFinite, w > 0, h > 0 else {
+        throw Failure("Region target requires finite positive rect {x, y, width, height}")
+    }
+    return CGRect(x: x, y: y, width: w, height: h)
+}
+func observeDisplayOrRegion(_ target: [String: Any], kind: String, screenshot: Bool, excludeWindowIDs: Set<Int>, denylist: [String]) throws -> [String: Any] {
+    let allDisplays = displayRecords()
+    let requestedID = (target["display_id"] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    guard let displayInfo = allDisplays.first(where: { $0.displayID == requestedID }) else {
+        throw Failure("Selected macOS display_id \(requestedID) was not found; refresh displays with desktop.displays")
+    }
+    let captureOrigin: CGRect
+    if kind == "region" {
+        let regionRect = try parseRegionRect(target)
+        let eps: CGFloat = 0.5
+        guard regionRect.minX >= displayInfo.frame.minX - eps,
+              regionRect.minY >= displayInfo.frame.minY - eps,
+              regionRect.maxX <= displayInfo.frame.maxX + eps,
+              regionRect.maxY <= displayInfo.frame.maxY + eps else {
+            throw Failure("Region rect is outside the selected display bounds")
+        }
+        captureOrigin = regionRect
+    } else {
+        captureOrigin = displayInfo.frame
+    }
+    var result: [String: Any] = [
+        "target": target,
+        "observed_at": ISO8601DateFormatter().string(from: Date()),
+        "observation_id": UUID().uuidString,
+        "coordinate_space": "global-screen-points",
+        "geometry": rectJSON(captureOrigin),
+        "display_id": Int(displayInfo.displayID),
+        "scale": displayInfo.scale,
+        "secure_input_active": false,
+    ]
+    if !screenshot {
+        result["excluded_window_ids"] = Array(excludeWindowIDs).sorted()
+        result["denylist_excluded_count"] = 0
+        return result
+    }
+    guard CGPreflightScreenCaptureAccess() else {
+        throw Failure("Screen Recording access is missing. Enable Amplifier Reach in System Settings > Privacy & Security > Screen Recording")
+    }
+    guard #available(macOS 14.0, *) else {
+        throw Failure("ScreenCaptureKit display/region capture requires macOS 14.0 or newer", code: "unsupported")
+    }
+    let targetDisplayID = displayInfo.displayID
+    let displayFrame = displayInfo.frame
+    let displayScale = displayInfo.scale
+    let isRegion = kind == "region"
+    let (image, excludedIDs, denylistExcludedCount): (CGImage, [Int], Int) = try captureAsyncSync {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let scDisplay = content.displays.first(where: { $0.displayID == targetDisplayID }) else {
+            throw Failure("Selected macOS display is unavailable for ScreenCaptureKit capture")
+        }
+        var excludedWindows: [SCWindow] = []
+        var excludedNumbers: [Int] = []
+        var deniedCount = 0
+        for scWin in content.windows {
+            let wid = Int(scWin.windowID)
+            let appName = (scWin.owningApplication?.applicationName ?? "").lowercased()
+            let winTitle = (scWin.title ?? "").lowercased()
+            let isExplicit = excludeWindowIDs.contains(wid)
+            let isDenied = !denylist.isEmpty && denylist.contains(where: { pattern in
+                (!appName.isEmpty && appName.contains(pattern)) || (!winTitle.isEmpty && winTitle.contains(pattern))
+            })
+            if isExplicit || isDenied {
+                excludedWindows.append(scWin)
+                excludedNumbers.append(wid)
+                if isDenied { deniedCount += 1 }
+            }
+        }
+        let filter = SCContentFilter(display: scDisplay, excludingWindows: excludedWindows)
+        let cfg = SCStreamConfiguration()
+        if isRegion {
+            cfg.sourceRect = CGRect(
+                x: captureOrigin.minX - displayFrame.minX,
+                y: captureOrigin.minY - displayFrame.minY,
+                width: captureOrigin.width,
+                height: captureOrigin.height
+            )
+        }
+        cfg.width = max(1, Int((captureOrigin.width * CGFloat(displayScale)).rounded()))
+        cfg.height = max(1, Int((captureOrigin.height * CGFloat(displayScale)).rounded()))
+        cfg.showsCursor = false
+        cfg.scalesToFit = false
+        let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        return (cgImage, excludedNumbers, deniedCount)
+    }
+    let bytes = try encodePNG(image)
+    result["excluded_window_ids"] = excludedIDs
+    result["denylist_excluded_count"] = denylistExcludedCount
+    result["screenshot"] = [
+        "mime_type": "image/png",
+        "base64": bytes.base64EncodedString(),
+        "width": image.width,
+        "height": image.height,
+        "scale": displayScale,
+        "scale_x": Double(image.width) / Double(captureOrigin.width),
+        "scale_y": Double(image.height) / Double(captureOrigin.height),
+        "origin": rectJSON(captureOrigin),
+        "display_id": Int(displayInfo.displayID),
+        "excluded_window_ids": excludedIDs,
+        "denylist_excluded_count": denylistExcludedCount,
+    ]
+    return result
+}
+func observe(_ target: [String: Any], params: [String: Any]) throws -> [String: Any] {
+    if IsSecureEventInputEnabled() {
+        throw Failure(
+            "macOS Secure Event Input is active (e.g., password field); observation refused to protect credentials.",
+            code: "sensitive_target_redacted"
+        )
+    }
+    let screenshot = params["screenshot"] as? Bool ?? true
+    let wantAccessibility = params["accessibility"] as? Bool ?? true
+    let excludeWindowIDs = parseExcludeWindowIDs(params)
+    let denylist = parseDenylist(params)
+    let kind = target["kind"] as? String ?? "window"
+    if kind == "display" || kind == "region" {
+        return try observeDisplayOrRegion(target, kind: kind, screenshot: screenshot, excludeWindowIDs: excludeWindowIDs, denylist: denylist)
+    }
     let row = try selected(target)
+    let windowNumberInt = row[kCGWindowNumber as String] as? Int ?? 0
+    if excludeWindowIDs.contains(windowNumberInt) {
+        throw Failure("Selected window is excluded by exclude_window_ids", code: "sensitive_target_redacted")
+    }
     let id = targetID(target)
     locked { references = references.filter { $0.value.1 != id } }
-    var count = 0
-    var result: [String: Any] = ["target":target, "observed_at":ISO8601DateFormatter().string(from:Date()), "geometry":rectJSON(bounds(row)),"coordinate_space":"global-screen-points", "observation_id":UUID().uuidString]
-    do { result["accessibility"] = tree(try axWindow(row),target:id,depth:0,count:&count) }
-    catch { result["accessibility_error"] = String(describing:error) }
+    let rowBounds = bounds(row)
+    let displayInfo = displayForRect(rowBounds, in: displayRecords())
+    var result: [String: Any] = [
+        "target": target,
+        "observed_at": ISO8601DateFormatter().string(from: Date()),
+        "geometry": rectJSON(rowBounds),
+        "coordinate_space": "global-screen-points",
+        "observation_id": UUID().uuidString,
+        "secure_input_active": false,
+    ]
+    if let displayInfo {
+        result["display_id"] = Int(displayInfo.displayID)
+        result["scale"] = displayInfo.scale
+    }
+    if wantAccessibility {
+        var count = 0
+        do { result["accessibility"] = tree(try axWindow(row), target: id, depth: 0, count: &count) }
+        catch { result["accessibility_error"] = String(describing: error) }
+    }
     if screenshot {
-        guard CGPreflightScreenCaptureAccess() else { throw Failure("Screen Recording access is missing. Enable Amplifier Reach in System Settings > Privacy & Security > Screen Recording") }
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("reach-\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at:temporary) }
-        let process = Process(); process.executableURL = URL(fileURLWithPath:"/usr/sbin/screencapture")
-        process.arguments = ["-x","-o","-l",String(row[kCGWindowNumber as String] as? Int ?? 0),temporary.path]
-        process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
-        try process.run(); process.waitUntilExit()
-        guard process.terminationStatus == 0, let bytes = try? Data(contentsOf:temporary), let source = CGImageSourceCreateWithData(bytes as CFData,nil), let image = CGImageSourceCreateImageAtIndex(source,0,nil) else {
-            throw Failure("Window capture failed; the window may be minimized, protected, or unavailable")
+        guard CGPreflightScreenCaptureAccess() else {
+            throw Failure("Screen Recording access is missing. Enable Amplifier Reach in System Settings > Privacy & Security > Screen Recording")
         }
+        guard #available(macOS 14.0, *) else {
+            throw Failure("ScreenCaptureKit window capture requires macOS 14.0 or newer", code: "unsupported")
+        }
+        let scale = displayInfo?.scale ?? 1.0
+        let image: CGImage = try captureAsyncSync {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let scWin = content.windows.first(where: { Int($0.windowID) == windowNumberInt }) else {
+                throw Failure("Window capture failed; the window may be minimized, protected, or unavailable")
+            }
+            let filter = SCContentFilter(desktopIndependentWindow: scWin)
+            let cfg = SCStreamConfiguration()
+            let rect = filter.contentRect.width > 0 && filter.contentRect.height > 0 ? filter.contentRect : rowBounds
+            let pixelScale = max(1.0, Double(filter.pointPixelScale))
+            let effectiveScale = pixelScale > 1.0 ? pixelScale : scale
+            cfg.width = max(1, Int((rect.width * CGFloat(effectiveScale)).rounded()))
+            cfg.height = max(1, Int((rect.height * CGFloat(effectiveScale)).rounded()))
+            cfg.showsCursor = false
+            cfg.scalesToFit = false
+            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        }
+        let bytes = try encodePNG(image)
         let current = try selected(target)
-        guard bounds(current) == bounds(row) else { throw Failure("Window moved during capture; observe again") }
-        result["screenshot"] = ["mime_type":"image/png","base64":bytes.base64EncodedString(),"width":image.width,"height":image.height,
-            "scale_x":Double(image.width)/bounds(row).width,"scale_y":Double(image.height)/bounds(row).height,"origin":rectJSON(bounds(row))]
+        guard bounds(current) == rowBounds else { throw Failure("Window moved during capture; observe again") }
+        result["screenshot"] = [
+            "mime_type": "image/png",
+            "base64": bytes.base64EncodedString(),
+            "width": image.width,
+            "height": image.height,
+            "scale_x": Double(image.width) / Double(rowBounds.width),
+            "scale_y": Double(image.height) / Double(rowBounds.height),
+            "origin": rectJSON(rowBounds),
+        ]
     }
     return result
 }
@@ -740,15 +1044,18 @@ func handle(_ request: [String: Any], admitted: UInt64) throws -> Any {
         refreshMonitorAfterGrant()
         return ["platform":"macos","native":true,"model_required":false,"accessibility":AXIsProcessTrusted(),
                 "screen_capture":CGPreflightScreenCaptureAccess(),"input_monitoring":eventTap != nil,
+                "secure_input_active":IsSecureEventInputEnabled(),
+                "display_capture":true,"region_capture":true,"overlay_exclusion":true,"secure_text_redaction":true,
                 "actions":["keys","type","click","hover","move","scroll","drag","accessibility","set_value","app_open","window_focus","window_close","window_minimize","clipboard_read","clipboard_write"],
                 "input_features":["click_count":true,"key_repeat":true,"modifiers":true,"drag_path":true,"scroll_origin":true,"scroll_units":["pixels","lines","wheel_clicks"],"wheel_click_definition":"one Quartz line unit per click","hover":true],
                 "background_actions":["accessibility","set_value","window_close","window_minimize"],
                 "native_input_scope":"desktop","pointer_coordinates":"window-local-points",
                 "permission_setup":permissionSetup()] as [String:Any]
     case "request_permissions": return try requestPermissions(params["kind"] as? String ?? "all")
+    case "displays": return displays()
     case "targets": return targets()
     case "foreground": return foreground()
-    case "observe": return try observe(target,screenshot:params["screenshot"] as? Bool ?? true)
+    case "observe": return try observe(target,params:params)
     case "action": return try action(target,name:request["action"] as? String ?? "",params:params,admitted:admitted)
     case "activity": return activity(target)
     case "release_inputs": releaseInputs(); return ["released":true]

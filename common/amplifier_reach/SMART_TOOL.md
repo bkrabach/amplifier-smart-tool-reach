@@ -69,8 +69,15 @@ them on Ubuntu. An agent can prepare these and guide any OS-owned consent dialog
 Open **Amplifier Reach** or run `amplifier-reach serve --open --remote` on the
 target. `amplifier-reach open` reopens its existing local dashboard. A local caller
 uses private saved credentials automatically. Remote callers pair once using the
-helper's code and verified TLS identity. Select **Browser only** or **Full computer
-use** when issuing the code; full use includes apps, files and programs. Tunnel
+helper's code and verified TLS identity. Select **Observe only**, **Browser only**,
+or **Full computer use** when issuing the code: `observe-only` allows read-only
+discovery and observation (`desktop.displays`, `desktop.targets`, `desktop.foreground`,
+`desktop.observe`, `browser.profiles`, `browser.targets`, `browser.observe`, and
+status reads) and refuses every mutation; `full-computer` includes apps, files and
+programs. `desktop.observe` supports window targets, whole-display targets
+(`{kind: "display", display_id?}`), and screen regions (`{kind: "region", display_id?, rect}`),
+with automatic sensitive-target redaction, `AXSecureTextField` / Secure Event Input
+protection, and optional `exclude_window_ids` and `denylist` filtering. Tunnel
 forwarding does not replace authentication.
 
 Read `amplifier-reach setup --help` for reusable prerequisite and extension setup.

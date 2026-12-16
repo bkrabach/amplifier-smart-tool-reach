@@ -33,8 +33,8 @@ class Handoffs:
         mode = self.store.link_mode(link_id)
         if section not in SECTIONS:
             raise AmplifierReachError("invalid_request", "Choose workspace, profiles, access, connections or settings.")
-        if mode == "browser-only" and section in {"access", "connections"}:
-            raise AmplifierReachError("access_denied", "This connection has browser-only access.")
+        if mode != "full-computer" and section in {"access", "connections"}:
+            raise AmplifierReachError("access_denied", f"This connection has {mode} access.")
         with self._lock:
             self._prune()
             if len(self._tickets) + len(self._sessions) >= 128:

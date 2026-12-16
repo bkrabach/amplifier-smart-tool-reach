@@ -22,10 +22,20 @@ METHODS = {
         "Open native macOS capture/input/data-access setup for this Amplifier Reach app",
         {"kind": "all (default), accessibility, screen_capture, input_monitoring or files_and_folders"},
     ),
+    "desktop.displays": (
+        "List connected displays with display_id, frame, visible_frame, scale, and is_main",
+        {},
+    ),
     "desktop.targets": ("List desktops and native windows; Linux discovery is best effort, with per-display discovery status and explicit omissions", {}),
     "desktop.observe": (
-        "Capture the selected native target",
-        {"target": "target object or ID", "screenshot": "boolean, default true"},
+        "Capture the selected native window, display, or screen region with automatic sensitive-target redaction",
+        {
+            "target": "window target object or ID, {kind: 'display', display_id?}, or {kind: 'region', display_id?, rect: {x, y, width, height}}",
+            "screenshot": "boolean, default true",
+            "accessibility": "boolean, default true (set false for fast visual-only capture)",
+            "exclude_window_ids": "optional list of CGWindowID integers to exclude via ScreenCaptureKit SCContentFilter",
+            "denylist": "optional list of extra app names, title substrings, or URL domains to redact/refuse in addition to defaults",
+        },
     ),
     "desktop.action": (
         "Operate the selected native window",
@@ -81,8 +91,12 @@ METHODS = {
         {"endpoint": "CDP HTTP/WebSocket URL"},
     ),
     "browser.observe": (
-        "Read structured page state and optional screenshot. If the picture is not taken in time the rest is still returned, with screenshot_error in place of screenshot",
-        {"target": "page target", "screenshot": "boolean, default true"},
+        "Read structured page state and optional screenshot. If the picture is not taken in time the rest is still returned, with screenshot_error in place of screenshot. Refuses sensitive or private/incognito tabs",
+        {
+            "target": "page target",
+            "screenshot": "boolean, default true",
+            "denylist": "optional list of extra app names, title substrings, or URL domains to redact/refuse in addition to defaults",
+        },
     ),
     "browser.action": (
         "Run a browser operation",

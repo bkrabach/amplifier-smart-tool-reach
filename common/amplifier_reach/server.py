@@ -253,8 +253,13 @@ def make_server(engine, host="127.0.0.1", port=7331, *, tls=False):
                             raise AmplifierReachError("access_denied", "Creating an integration link requires full-computer access.")
                         result = engine.store.create_link(body.get("name", "Integration"), mode=body.get("access_mode", "browser-only"))
                     elif self.path == "/pairing":
-                        mode = body.get("access_mode", engine.store.link_mode(link_id))
-                        if engine.store.link_mode(link_id) == "browser-only" and mode != "browser-only":
+                        caller_mode = engine.store.link_mode(link_id)
+                        mode = body.get("access_mode", caller_mode)
+                        if caller_mode == "observe-only":
+                            raise AmplifierReachError(
+                                "access_denied", "Observe-only connections cannot create pairing codes."
+                            )
+                        if caller_mode == "browser-only" and mode != "browser-only":
                             raise AmplifierReachError(
                                 "access_denied", "This connection can create only browser-only pairings."
                             )
