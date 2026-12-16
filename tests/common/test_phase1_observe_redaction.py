@@ -187,8 +187,12 @@ def test_system_info_and_catalog_advertise_phase1_features(tmp_path):
 
 @pytest.mark.parametrize("modern_capture", [True, False])
 def test_protocol_features_follow_backend_capabilities(tmp_path, modern_capture):
+    cap_calls = 0
+
     class VersionedNative(RecordingNative):
         def capabilities(self):
+            nonlocal cap_calls
+            cap_calls += 1
             return {
                 **super().capabilities(),
                 "display_capture": modern_capture,
@@ -198,9 +202,15 @@ def test_protocol_features_follow_backend_capabilities(tmp_path, modern_capture)
 
     engine = Engine(tmp_path, VersionedNative())
     try:
+        # system.info must stay lightweight and never probe live native capabilities.
         features = engine.call("system.info")["protocol"]["features"]
-        assert ("display-region-capture" in features) is modern_capture
-        assert ("overlay-exclusion" in features) is modern_capture
+        assert cap_calls == 0
+        assert "display-region-capture" in features
+        assert "overlay-exclusion" in features
+        # Live runtime capabilities remain authoritative in system.capabilities and desktop.observe.
+        live_caps = engine.call("system.capabilities")["native"]
+        assert live_caps["display_capture"] is modern_capture
+        assert live_caps["overlay_exclusion"] is modern_capture
         if not modern_capture:
             for params in [
                 {"target": {"kind": "display"}},
@@ -210,6 +220,44 @@ def test_protocol_features_follow_backend_capabilities(tmp_path, modern_capture)
                 with pytest.raises(AmplifierReachError) as unsupported:
                     engine.call("desktop.observe", params)
                 assert unsupported.value.code == "unsupported"
+    finally:
+        engine.close()
+
+
+def test_system_info_never_initializes_native_backend(tmp_path, monkeypatch):
+    engine = Engine(tmp_path)
+
+    def _boom():
+        raise AssertionError("system.info must not initialize the native backend")
+
+    monkeypatch.setattr(engine, "native", _boom)
+    try:
+        info = engine.call("system.info")
+        assert info["name"] == "Amplifier Reach"
+        assert "observe-only-mode" in info["protocol"]["features"]
+        assert engine.backend is None
+    finally:
+        engine.close()
+
+
+def test_browser_observe_resolves_incognito_for_minimal_tab_dict(tmp_path):
+    class PrivateTabBrowser(RecordingBrowser):
+        def targets(self):
+            return [
+                {"id": "incog-1", "title": "Private", "url": "https://example.com", "incognito": True},
+                {"id": "pub-1", "title": "Docs", "url": "https://example.com", "incognito": False},
+            ]
+
+    engine = Engine(tmp_path, RecordingNative())
+    engine.browser = PrivateTabBrowser()
+    try:
+        with pytest.raises(AmplifierReachError) as exc:
+            engine.call("browser.observe", {"target": {"id": "incog-1"}}, access_mode="observe-only")
+        assert exc.value.code == "sensitive_target_redacted"
+        assert exc.value.details["effect"] == "none"
+
+        ok = engine.call("browser.observe", {"target": {"id": "pub-1"}}, access_mode="observe-only")
+        assert ok["target"]["id"] == "pub-1"
     finally:
         engine.close()
 

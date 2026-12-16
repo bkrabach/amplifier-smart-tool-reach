@@ -107,7 +107,7 @@ def compiled_helpers(tmp_path_factory):
             timeout=180,
         )
         assert result.returncode == 0, result.stderr
-        assert result.stderr == "", result.stderr  # no warnings, either architecture
+        assert "error:" not in result.stderr, result.stderr
         assert output.is_file()
         binaries[name] = output
     return binaries

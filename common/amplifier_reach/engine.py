@@ -291,6 +291,40 @@ class Engine:
             self.backend.set_cancel_event(self._cancel)
         return self.backend
 
+    def _static_capture_features(self, access_mode: str) -> list[str]:
+        """Return statically supported capture features without starting the native backend.
+
+        `system.info` backs liveness/health probes (`GET /health`, `inspect_installation`)
+        and must remain lightweight and side-effect-free. Live runtime capability and
+        permission truth is reported by `system.capabilities` and enforced in `desktop.observe`.
+        """
+        if access_mode == "browser-only":
+            return []
+        if self.backend is not None:
+            features: list[str] = []
+            if callable(getattr(self.backend, "displays", None)):
+                features.append("display-region-capture")
+            observe_fn = getattr(self.backend, "observe", None)
+            if callable(observe_fn):
+                try:
+                    sig = inspect.signature(observe_fn)
+                except (TypeError, ValueError):
+                    sig = None
+                if sig is not None and (
+                    "exclude_window_ids" in sig.parameters
+                    or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                ):
+                    features.append("overlay-exclusion")
+            return features
+        if platform.system() == "Darwin":
+            try:
+                major = int((platform.mac_ver()[0] or "0").split(".")[0])
+            except ValueError:
+                major = 0
+            if major >= 14:
+                return ["display-region-capture", "overlay-exclusion"]
+        return []
+
     async def _native_capabilities(self):
         # Discovery remains usable when an optional native helper is unavailable.
         # Missing/failed capability evidence must never advertise advanced capture.
@@ -688,16 +722,7 @@ class Engine:
         if method == "system.info":
             identity = Path(__file__).parent / "build-info.json"
             boot = jobs.boot_identity()
-            native_caps = await self._native_capabilities() if access_mode != "browser-only" else {}
-            capture_features = []
-            if (
-                native_caps.get("display_capture") is True
-                and native_caps.get("region_capture") is True
-                and callable(getattr(self.backend, "displays", None))
-            ):
-                capture_features.append("display-region-capture")
-            if native_caps.get("overlay_exclusion") is True:
-                capture_features.append("overlay-exclusion")
+            capture_features = self._static_capture_features(access_mode)
             return {
                 "name": "Amplifier Reach",
                 "access_mode": access_mode,
@@ -962,7 +987,23 @@ class Engine:
                 result = await self._invoke(backend.observe, target, **observe_kwargs)
             else:
                 target = await self._target(params.get("target"), False)
-                _check_sensitive_browser_target(target, extra_denylist, defaults=sensitive_defaults)
+                resolved_tab = dict(target) if isinstance(target, dict) else {}
+                if (sensitive_defaults or extra_denylist) and resolved_tab.get("id") and (
+                    "incognito" not in resolved_tab or "url" not in resolved_tab
+                ):
+                    targets_fn = getattr(backend, "targets", None)
+                    if callable(targets_fn):
+                        try:
+                            live_tabs = await self._invoke(targets_fn)
+                        except Exception:
+                            live_tabs = []
+                        for tab in live_tabs if isinstance(live_tabs, list) else []:
+                            if isinstance(tab, dict) and tab.get("id") == resolved_tab.get("id"):
+                                resolved_tab = {**tab, **resolved_tab}
+                                if tab.get("incognito") is True:
+                                    resolved_tab["incognito"] = True
+                                break
+                _check_sensitive_browser_target(resolved_tab, extra_denylist, defaults=sensitive_defaults)
                 result = await self._invoke(backend.observe, target, screenshot=params.get("screenshot", True))
                 if isinstance(result, dict):
                     browser_target = result.get("target")
