@@ -207,41 +207,56 @@ func displayForRect(_ rect: CGRect, in list: [DisplayInfo]) -> DisplayInfo? {
     }
     return best ?? list.first(where: { $0.isMain }) ?? list.first
 }
-func isMinimizedWindow(_ row: [String: Any], cache: inout [pid_t: [AXUIElement]]) -> Bool {
+struct MinimizedInfo {
+    let windowIDs: Set<Int>
+    let fallback: [(bounds: CGRect?, title: String)]
+}
+func isMinimizedWindow(_ row: [String: Any], cache: inout [pid_t: MinimizedInfo]) -> Bool {
     guard AXIsProcessTrusted(), let pidInt = row[kCGWindowOwnerPID as String] as? Int, pidInt > 0 else { return false }
     let pid = pid_t(pidInt)
-    let windows: [AXUIElement]
+    let info: MinimizedInfo
     if let cached = cache[pid] {
-        windows = cached
+        info = cached
     } else {
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.5)
-        windows = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-        cache[pid] = windows
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        let windows = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        var ids = Set<Int>()
+        var fb: [(bounds: CGRect?, title: String)] = []
+        for w in windows where (attr(w, kAXMinimizedAttribute) as? Bool) == true {
+            if let wid = windowNumber(w) {
+                ids.insert(wid)
+            } else {
+                let rect = (position(w).flatMap { p in size(w).map { CGRect(origin: p, size: $0) } })
+                fb.append((bounds: rect, title: textAttr(w, kAXTitleAttribute) ?? ""))
+            }
+        }
+        info = MinimizedInfo(windowIDs: ids, fallback: fb)
+        cache[pid] = info
     }
+    if let wid = row[kCGWindowNumber as String] as? Int, info.windowIDs.contains(wid) { return true }
+    if info.fallback.isEmpty { return false }
     let expected = bounds(row)
-    let matches = windows.filter {
-        guard let p = position($0), let s = size($0) else { return false }
-        return abs(p.x - expected.minX) < 2 && abs(p.y - expected.minY) < 2 && abs(s.width - expected.width) < 2 && abs(s.height - expected.height) < 2
-    }
-    if matches.count == 1 { return attr(matches[0], kAXMinimizedAttribute) as? Bool ?? false }
     let title = row[kCGWindowName as String] as? String ?? ""
-    if !title.isEmpty {
-        let candidates = matches.isEmpty ? windows : matches
-        let titled = candidates.filter { textAttr($0, kAXTitleAttribute) == title }
-        if titled.count == 1 { return attr(titled[0], kAXMinimizedAttribute) as? Bool ?? false }
+    for entry in info.fallback {
+        if let r = entry.bounds,
+           abs(r.minX - expected.minX) < 2 && abs(r.minY - expected.minY) < 2 &&
+           abs(r.width - expected.width) < 2 && abs(r.height - expected.height) < 2 {
+            return true
+        }
+        if !title.isEmpty && entry.title == title { return true }
     }
     return false
 }
 func targets() -> [[String: Any]] {
     let allDisplays = displayRecords()
-    var axWindowCache: [pid_t: [AXUIElement]] = [:]
+    var minimizedCache: [pid_t: MinimizedInfo] = [:]
     return windowList().compactMap { row in
         guard let id = row[kCGWindowNumber as String] as? Int, let pid = row[kCGWindowOwnerPID as String] as? Int else { return nil }
         let r = bounds(row)
         guard r.width > 1 && r.height > 1 else { return nil }
         let onscreen = row[kCGWindowIsOnscreen as String] as? Bool ?? false
-        let minimized = onscreen ? false : isMinimizedWindow(row, cache: &axWindowCache)
+        let minimized = onscreen ? false : isMinimizedWindow(row, cache: &minimizedCache)
         let display = displayForRect(r, in: allDisplays)
         var result: [String: Any] = ["kind":"window", "id":"macos:window:\(id)", "window_id":id,
             "pid":pid, "title":row[kCGWindowName as String] as? String ?? "",
