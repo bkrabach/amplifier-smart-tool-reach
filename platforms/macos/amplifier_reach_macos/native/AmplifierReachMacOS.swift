@@ -18,6 +18,32 @@ var appHuman: [pid_t: Double] = [:]
 var eventTap: CFMachPort?
 var heldKeys: Set<CGKeyCode> = []
 var heldButtons: Set<Int> = []
+var activeInputLease: UUID?
+// Pure geometry, deliberately independent of CGEvent so tests exercise the real
+// filter without posting OS input. The cumulative budget never resets on a
+// synthetic move: repeated sub-threshold hardware movement cannot drift forever.
+struct PointerJitter {
+    var anchor: CGPoint
+    let tolerance: Double
+    var scale: Double = 1
+    var cumulative: Double = 0
+    var lastPhysical: CGPoint?
+    mutating func synthetic(at point: CGPoint, scale: Double? = nil) {
+        anchor = point
+        lastPhysical = nil
+        if let scale { self.scale = scale }
+    }
+    mutating func ignores(tagged: Bool, movement: Bool, at point: CGPoint, delta: CGPoint) -> Bool {
+        if tagged { return true }
+        guard tolerance > 0, movement, point.x.isFinite, point.y.isFinite,
+              delta.x.isFinite, delta.y.isFinite else { return false }
+        let previous = lastPhysical ?? anchor
+        cumulative += max(hypot(delta.x, delta.y), hypot(point.x-previous.x, point.y-previous.y)*scale)
+        lastPhysical = point
+        return hypot(point.x-anchor.x, point.y-anchor.y)*scale <= tolerance && cumulative <= tolerance
+    }
+}
+var pointerJitter: PointerJitter?
 // Separate physical state from input emitted by this helper. A quiet held key
 // or button is still a person using the desktop, regardless of elapsed time.
 var physicalKeys: Set<CGKeyCode> = []
@@ -306,6 +332,16 @@ func monitor(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
     }
     if event.getIntegerValueField(.eventSourceUserData) != ownTag && event.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid()) {
         locked {
+            if var filter = pointerJitter {
+                let movement = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged].contains(type)
+                let ignored = filter.ignores(
+                    tagged: false, movement: movement, at: event.location,
+                    delta: CGPoint(x: Double(event.getIntegerValueField(.mouseEventDeltaX)),
+                                   y: Double(event.getIntegerValueField(.mouseEventDeltaY)))
+                )
+                pointerJitter = filter
+                if ignored { return }
+            }
             lastHuman = now()
             if let app = NSWorkspace.shared.frontmostApplication { appHuman[app.processIdentifier] = lastHuman }
             let key = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
@@ -384,21 +420,39 @@ func activity(_ target: [String: Any]) -> [String: Any] {
     }
 }
 func emit(_ event: CGEvent) {
+    locked {
+        if [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .leftMouseDown, .rightMouseDown].contains(event.type), pointerJitter != nil {
+            let scale = displayRecords().first { $0.frame.contains(event.location) }?.scale ?? 1
+            pointerJitter?.synthetic(at: event.location, scale: scale)
+        }
+    }
     event.setIntegerValueField(.eventSourceUserData, value: ownTag)
     event.post(tap: .cghidEventTap)
 }
-func releaseInputs(cancel: Bool = true) {
+@discardableResult
+func releaseInputs(cancel: Bool = true) -> [String: Any] {
     locked {
         if cancel { generation &+= 1 }
-        for key in heldKeys { if let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) { emit(e) } }
-        heldKeys.removeAll()
+        for key in heldKeys {
+            if let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) {
+                emit(e)
+                heldKeys.remove(key)
+            }
+        }
         let p = CGEvent(source:nil)?.location ?? .zero
         for button in heldButtons {
             let b: CGMouseButton = button == 1 ? .right : (button == 2 ? .center : .left)
             let type: CGEventType = button == 1 ? .rightMouseUp : (button == 2 ? .otherMouseUp : .leftMouseUp)
-            if let e = CGEvent(mouseEventSource:nil, mouseType:type, mouseCursorPosition:p, mouseButton:b) { emit(e) }
+            if let e = CGEvent(mouseEventSource:nil, mouseType:type, mouseCursorPosition:p, mouseButton:b) {
+                emit(e)
+                heldButtons.remove(button)
+            }
         }
-        heldButtons.removeAll()
+        activeInputLease = nil
+        pointerJitter = nil
+        return ["released":heldKeys.isEmpty && heldButtons.isEmpty,
+                "unreleased_keys":heldKeys.sorted(), "unreleased_buttons":heldButtons.sorted()]
     }
 }
 func checkInterruption(_ initial: UInt64, _ human: Double) throws {
@@ -827,8 +881,264 @@ func point(_ params: [String: Any], _ row: [String: Any], x: String = "x", y: St
     guard r.contains(p) else { throw Failure("Pointer coordinate is outside the selected window") }
     return p
 }
+func inputNumber(_ params: [String: Any], _ name: String, default fallback: Double? = nil) throws -> Double {
+    if params[name] == nil, let fallback { return fallback }
+    guard let number = params[name] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+          number.doubleValue.isFinite else {
+        throw Failure("\(name) must be a finite number", code: "invalid_request")
+    }
+    return number.doubleValue
+}
+func inputInteger(_ params: [String: Any], _ name: String, default fallback: Int? = nil, range: ClosedRange<Int>) throws -> Int {
+    if params[name] == nil, let fallback { return fallback }
+    let value = try inputNumber(params, name)
+    guard let number = params[name] as? NSNumber, !["d", "f"].contains(String(cString: number.objCType)),
+          value >= Double(range.lowerBound), value <= Double(range.upperBound) else {
+        throw Failure("\(name) must be an integer in \(range)", code: "invalid_request")
+    }
+    return Int(value)
+}
+func boundedInputRequested(_ name: String, _ params: [String: Any]) -> Bool {
+    name == "hold" || (name == "drag" && (
+        ["end_target", "duration_ms", "steps", "jitter_tolerance_px", "denylist"].contains { params[$0] != nil }
+        || params["coordinate_space"] as? String == "display"))
+}
+struct BoundedInput {
+    let duration: Double
+    let steps: Int
+    let tolerance: Double
+    let displaySpace: Bool
+    let denylist: [String]
+    init(_ name: String, _ params: [String: Any]) throws {
+        duration = Double(try inputInteger(params, "duration_ms", default: name == "hold" ? nil : 350, range: 50...5000)) / 1000
+        steps = try inputInteger(params, "steps", default: 20, range: 2...120)
+        tolerance = try inputNumber(params, "jitter_tolerance_px", default: 0)
+        guard (0...8).contains(tolerance) else {
+            throw Failure("jitter_tolerance_px must be 0 to 8", code: "invalid_request")
+        }
+        let space = params["coordinate_space"] as? String ?? "window"
+        guard ["window", "display"].contains(space) else {
+            throw Failure("coordinate_space must be window or display", code: "invalid_request")
+        }
+        displaySpace = space == "display"
+        if params["denylist"] != nil && !(params["denylist"] is [String]) {
+            throw Failure("denylist must be an array of strings", code: "invalid_request")
+        }
+        denylist = (params["denylist"] as? [String] ?? []).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }.filter { !$0.isEmpty }
+        if params["end_target"] != nil {
+            guard name == "drag", !displaySpace, let end = params["end_target"] as? [String: Any],
+                  end["kind"] as? String ?? "window" == "window",
+                  end["id"] != nil || end["window_id"] != nil else {
+                throw Failure("end_target requires a desktop window target and window coordinates", code: "invalid_request")
+            }
+        }
+        if name == "drag" && (params["path"] != nil || params["duration"] != nil) {
+            throw Failure("Bounded drag uses endpoints/duration_ms, not legacy path/duration", code: "invalid_request")
+        }
+        if name == "hold" {
+            guard params["steps"] == nil, params["end_target"] == nil,
+                  ["key", "mouse"].contains(params["kind"] as? String ?? "") else {
+                throw Failure("hold requires kind key or mouse; steps/end_target are drag-only", code: "invalid_request")
+            }
+            if params["kind"] as? String == "key" && (params["coordinate_space"] != nil || params["jitter_tolerance_px"] != nil) {
+                throw Failure("Key holds do not accept pointer parameters", code: "invalid_request")
+            }
+            if params["kind"] as? String == "key" {
+                guard let key = params["key"] as? String, !key.isEmpty else {
+                    throw Failure("Key hold requires key", code: "invalid_request")
+                }
+            } else {
+                _ = try inputNumber(params, "x"); _ = try inputNumber(params, "y")
+            }
+        }
+    }
+}
+func onActiveDisplay(_ p: CGPoint) throws {
+    guard p.x.isFinite, p.y.isFinite, displayRecords().contains(where: { $0.frame.contains(p) }) else {
+        throw Failure("Pointer coordinate is outside active CGDisplayBounds", code: "invalid_request")
+    }
+}
+func boundedPoint(_ params: [String: Any], row: [String: Any], display: Bool, x: String, y: String) throws -> CGPoint {
+    let px = try inputNumber(params, x), py = try inputNumber(params, y)
+    let r = bounds(row)
+    let p = CGPoint(x: px + (display ? 0 : r.minX), y: py + (display ? 0 : r.minY))
+    guard display || r.contains(p) else {
+        throw Failure("Pointer coordinate is outside the selected window", code: "invalid_request")
+    }
+    try onActiveDisplay(p)
+    return p
+}
+func guardDeniedInput(_ row: [String: Any], _ denylist: [String]) throws {
+    if isDeniedWindow(ownerName: row[kCGWindowOwnerName as String] as? String ?? "",
+                      windowTitle: row[kCGWindowName as String] as? String ?? "", denylist: denylist) {
+        throw Failure("Input into or out of a denylisted window was refused", code: "sensitive_target_redacted")
+    }
+}
+// The lease token fences late timer callbacks from a subsequent operation.
+// It also makes down events atomic with cancellation and the physical-input tap.
+func withInputLease<T>(_ duration: Double, _ body: (UUID) throws -> T) rethrows -> T {
+    let lease = UUID()
+    locked { activeInputLease = lease }
+    let deadman = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInteractive))
+    deadman.schedule(deadline: .now() + duration + 0.25, leeway: .milliseconds(5))
+    deadman.setEventHandler {
+        locked { if activeInputLease == lease { releaseInputs() } }
+    }
+    deadman.resume()
+    defer {
+        locked { if activeInputLease == lease { releaseInputs(cancel: false) } }
+        deadman.cancel()
+    }
+    return try body(lease)
+}
+func checkLease(_ lease: UUID, _ initial: UInt64, _ human: Double) throws {
+    try checkInterruption(initial, human)
+    guard activeInputLease == lease else { throw Failure("Input lease ended; observe before retrying") }
+}
+func inputPause(until deadline: Double, initial: UInt64, human: Double) throws {
+    while now() < deadline {
+        try checkInterruption(initial, human)
+        Thread.sleep(forTimeInterval: min(0.025, max(0, deadline-now())))
+    }
+    try checkInterruption(initial, human)
+}
+func boundedAction(_ target: [String: Any], row: [String: Any], name: String,
+                   params: [String: Any], options: BoundedInput, admitted: UInt64) throws -> [String: Any] {
+    let endTarget = params["end_target"] as? [String: Any]
+    let endRow = try endTarget.map { try selected($0) } ?? row
+    try guardDeniedInput(row, options.denylist)
+    try guardDeniedInput(endRow, options.denylist)
+    let mouse = name == "drag" || params["kind"] as? String == "mouse"
+    let origin = params["origin"] as? [String: Any] ?? params
+    let start = try mouse ? boundedPoint(
+        origin, row: row, display: options.displaySpace,
+        x: name == "drag" && origin["from_x"] != nil ? "from_x" : "x",
+        y: name == "drag" && origin["from_y"] != nil ? "from_y" : "y") : CGPoint.zero
+    let end = try name == "drag" ? boundedPoint(params, row: endRow, display: options.displaySpace, x: "to_x", y: "to_y") : start
+    let path: [CGPoint] = name == "drag" ? (0...options.steps).map {
+        let f = Double($0)/Double(options.steps)
+        return CGPoint(x: start.x+(end.x-start.x)*f, y: start.y+(end.y-start.y)*f)
+    } : (mouse ? [start] : [])
+    // Validate every interpolation point before any focus, modifier, or button
+    // effect. Disconnected display layouts may contain non-display gaps.
+    for p in path { try onActiveDisplay(p) }
+    func guardPathDenylist() throws {
+        if !options.denylist.isEmpty {
+            for window in windowList() where window[kCGWindowIsOnscreen as String] as? Bool == true {
+                if path.contains(where: { bounds(window).contains($0) }) { try guardDeniedInput(window, options.denylist) }
+            }
+        }
+    }
+    try guardPathDenylist()
+    let modifiers = params["modifiers"] as? [String] ?? []
+    if params["modifiers"] != nil && !(params["modifiers"] is [String]) {
+        throw Failure("modifiers must be an array of key names", code: "invalid_request")
+    }
+    let modifierCodes: [String: CGKeyCode] = ["shift":56, "control":59, "ctrl":59, "alt":58, "option":58,
+                                             "command":55, "cmd":55, "meta":55]
+    let (_, modifierFlags, codes) = try parseKeys((modifiers + ["a"]).joined(separator: "+"))
+    guard Set(codes).count == codes.count else {
+        throw Failure("modifiers must be distinct", code: "invalid_request")
+    }
+    let keyName = (params["key"] as? String ?? "").lowercased()
+    let heldKey = modifierCodes[keyName] ?? keyCodes[keyName]
+    if !mouse && heldKey == nil { throw Failure("Key hold requires a supported key name", code: "invalid_request") }
+    var flags = modifierFlags
+    if !mouse, let heldKey, let flag = [CGKeyCode(55):CGEventFlags.maskCommand, 56:.maskShift, 58:.maskAlternate, 59:.maskControl][heldKey] {
+        flags.insert(flag)
+    }
+    let buttonName = params["button"] as? String ?? "left"
+    guard !mouse || ["left", "right"].contains(buttonName) else {
+        throw Failure("Bounded mouse button must be left or right", code: "invalid_request")
+    }
+    let button: CGMouseButton = buttonName == "right" ? .right : .left
+    let number = buttonName == "right" ? 1 : 0
+    guard eventTap != nil else {
+        throw Failure("Bounded input requires physical-input monitoring; no input sent", code: "unsupported")
+    }
+    return try native(target, admitted: admitted) { initial, human in
+        func guardTargets() throws {
+            try checkInterruption(initial, human)
+            let current = try selected(target)
+            guard bounds(current) == bounds(row) else { throw Failure("Source window moved; re-observe") }
+            try guardDeniedInput(current, options.denylist)
+            if let endTarget {
+                let currentEnd = try selected(endTarget)
+                guard bounds(currentEnd) == bounds(endRow) else { throw Failure("Destination window moved; re-observe") }
+                try guardDeniedInput(currentEnd, options.denylist)
+            }
+            try guardPathDenylist()
+            try checkInterruption(initial, human)
+        }
+        try guardTargets()
+        if mouse {
+            guard pointerHitsWindow(start, row: row, window: try axWindow(row)) else {
+                throw Failure("Source window is not the pointer recipient; no input sent")
+            }
+            if endTarget != nil {
+                guard pointerHitsWindow(end, row: endRow, window: try axWindow(endRow)) else {
+                    throw Failure("Destination window is covered; no input sent")
+                }
+            }
+        }
+        try checkInterruption(initial, human)
+        try withInputLease(options.duration) { lease in
+            let began = now()
+            var lastTargetCheckTime = began
+            try locked {
+                try checkLease(lease, initial, human)
+                if mouse && options.tolerance > 0 { pointerJitter = PointerJitter(anchor: start, tolerance: options.tolerance) }
+                for code in codes { try keyEvent(code, down: true, flags: flags) }
+                if mouse {
+                    guard let down = CGEvent(mouseEventSource: nil, mouseType: number == 1 ? .rightMouseDown : .leftMouseDown,
+                                             mouseCursorPosition: start, mouseButton: button) else { throw Failure("Cannot create pointer event") }
+                    down.flags = flags
+                    heldButtons.insert(number); emit(down)
+                } else if !codes.contains(heldKey!) { try keyEvent(heldKey!, down: true, flags: flags) }
+            }
+            if name == "drag" {
+                for index in 1..<path.count {
+                    // WindowServer queries are much slower than interpolation.
+                    // Keep cancellation per-event but limit target/denylist IPC.
+                    if now() - lastTargetCheckTime >= 0.025 {
+                        try guardTargets()
+                        lastTargetCheckTime = now()
+                    }
+                    try onActiveDisplay(path[index])
+                    try locked {
+                        try checkLease(lease, initial, human)
+                        guard let drag = CGEvent(mouseEventSource: nil, mouseType: number == 1 ? .rightMouseDragged : .leftMouseDragged,
+                                                 mouseCursorPosition: path[index], mouseButton: button) else { throw Failure("Cannot create drag event") }
+                        drag.flags = flags; emit(drag)
+                    }
+                    try inputPause(until: began+options.duration*Double(index)/Double(options.steps), initial: initial, human: human)
+                }
+                try guardTargets() // Final identity/denylist check before release.
+            } else {
+                while now() < began+options.duration {
+                    try guardTargets()
+                    if !mouse { try check(initial, human, target: target) }
+                    try inputPause(until: min(began+options.duration, now()+0.025), initial: initial, human: human)
+                }
+            }
+        }
+        try checkInterruption(initial, human)
+        guard locked({ heldKeys.isEmpty && heldButtons.isEmpty }) else {
+            throw Failure("Could not release all held input; retry cleanup before sending more input", code: "input_cleanup_failed")
+        }
+        return ["status":"dispatched", "delivery":"native-hid", "target":target, "input_scope":"desktop"]
+    }
+}
 func action(_ target: [String: Any], name: String, params: [String: Any], admitted: UInt64) throws -> [String: Any] {
     guard locked({ generation == admitted }) else { throw Failure("Action cancelled before dispatch") }
+    // Validate only new primitives, before resolving a target or activating an
+    // app. All legacy calls retain their owning backend's original semantics.
+    if boundedInputRequested(name, params) {
+        let options = try BoundedInput(name, params)
+        return try boundedAction(target, row: selected(target), name: name, params: params, options: options, admitted: admitted)
+    }
     if name == "clipboard_read" {
         return ["status":"completed","delivery":"pasteboard","text":NSPasteboard.general.string(forType:.string) ?? ""]
     }
@@ -1090,7 +1400,8 @@ func handle(_ request: [String: Any], admitted: UInt64) throws -> Any {
                 "screen_capture":CGPreflightScreenCaptureAccess(),"input_monitoring":eventTap != nil,
                 "secure_input_active":IsSecureEventInputEnabled(),
                 "display_capture":modernCapture,"region_capture":modernCapture,"overlay_exclusion":modernCapture,"secure_text_redaction":true,
-                "actions":["keys","type","click","hover","move","scroll","drag","accessibility","set_value","app_open","window_focus","window_close","window_minimize","clipboard_read","clipboard_write"],
+                "bounded_drag":true,"leased_hold":true,"provenance_jitter_filter":true,
+                "actions":["keys","type","click","hover","move","scroll","drag","hold","accessibility","set_value","app_open","window_focus","window_close","window_minimize","clipboard_read","clipboard_write"],
                 "input_features":["click_count":true,"key_repeat":true,"modifiers":true,"drag_path":true,"scroll_origin":true,"scroll_units":["pixels","lines","wheel_clicks"],"wheel_click_definition":"one Quartz line unit per click","hover":true],
                 "background_actions":["accessibility","set_value","window_close","window_minimize"],
                 "native_input_scope":"desktop","pointer_coordinates":"window-local-points",
@@ -1102,7 +1413,7 @@ func handle(_ request: [String: Any], admitted: UInt64) throws -> Any {
     case "observe": return try observe(target,params:params)
     case "action": return try action(target,name:request["action"] as? String ?? "",params:params,admitted:admitted)
     case "activity": return activity(target)
-    case "release_inputs": releaseInputs(); return ["released":true]
+    case "release_inputs": return releaseInputs()
     default: throw Failure("Unknown native helper method")
     }
 }
@@ -1111,6 +1422,16 @@ func reply(_ value: [String: Any]) {
     if let data=try? JSONSerialization.data(withJSONObject:value,options:[.sortedKeys]) {
         FileHandle.standardOutput.write(data); FileHandle.standardOutput.write(Data([10]))
     }
+}
+// Normal exit, transport EOF and catchable termination all release input.
+// SIGKILL / host power loss cannot execute cleanup code.
+atexit { releaseInputs() }
+let terminationSignals = [SIGTERM, SIGINT, SIGHUP].map { signum -> DispatchSourceSignal in
+    signal(signum, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: signum, queue: .global(qos: .userInteractive))
+    source.setEventHandler { releaseInputs(); exit(0) }
+    source.resume()
+    return source
 }
 startMonitor()
 DispatchQueue.global(qos:.userInitiated).async {

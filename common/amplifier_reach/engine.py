@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 
 from amplifier_reach import __version__, jobs
 from amplifier_reach.errors import AmplifierReachError, incomplete_result
+from amplifier_reach.native_input import INPUT_PROTOCOL_FEATURES
+from amplifier_reach.native_input import input_requirements as _input_requirements
 from amplifier_reach.state import Store, digest
 from amplifier_reach.state import access_mode as validate_access_mode
 
@@ -301,7 +303,7 @@ class Engine:
         if access_mode == "browser-only":
             return []
         if self.backend is not None:
-            features: list[str] = []
+            features: list[str] = list(getattr(self.backend, "input_protocol_features", ()))
             if callable(getattr(self.backend, "displays", None)):
                 features.append("display-region-capture")
             observe_fn = getattr(self.backend, "observe", None)
@@ -321,8 +323,10 @@ class Engine:
                 major = int((platform.mac_ver()[0] or "0").split(".")[0])
             except ValueError:
                 major = 0
+            features = list(INPUT_PROTOCOL_FEATURES) if major >= 13 else []
             if major >= 14:
-                return ["display-region-capture", "overlay-exclusion"]
+                features += ["display-region-capture", "overlay-exclusion"]
+            return features
         return []
 
     async def _native_capabilities(self):
@@ -1043,6 +1047,25 @@ class Engine:
                 f"Unknown method {method!r}. Run amplifier-reach methods for the supported interface.",
             )
         native = method == "desktop.action"
+        action = params.get("action", "")
+        arguments = params.get("params", {})
+        if native:
+            arguments = {} if arguments is None else arguments
+            if "denylist" in params:
+                if not isinstance(arguments, dict):
+                    raise AmplifierReachError(
+                        "invalid_request", "params must be an object.", details={"effect": "none"},
+                    )
+                arguments = {**arguments, "denylist": params["denylist"]}
+            requirements = _input_requirements(action, arguments)
+            if requirements:
+                capabilities = await self._native_capabilities()
+                if (any(capabilities.get(name) is not True for name in requirements)
+                        or (action == "hold" and "hold" not in capabilities.get("actions", []))):
+                    raise AmplifierReachError(
+                        "unsupported", "This backend does not support the requested bounded input primitive.",
+                        details={"effect": "none"},
+                    )
         target = (
             await self._target(params.get("target"), native)
             if method.endswith("action")
@@ -1050,6 +1073,12 @@ class Engine:
         )
         if not isinstance(target, dict):
             target = {"id": target}
+        if native and "denylist" in arguments:
+            denylist = _normalize_denylist(arguments["denylist"])
+            arguments = {**arguments, "denylist": denylist}
+            _check_sensitive_desktop_target(target, denylist)
+            if arguments.get("end_target"):
+                _check_sensitive_desktop_target(arguments["end_target"], denylist)
         scope = str(target.get("id", params.get("scope", "device")))
         scopes = [scope]
         if params.get("task"):
@@ -1057,8 +1086,6 @@ class Engine:
         snapshot = entry_snapshot
         lock_scope = "native-input" if native else scope
         lock = self._locks.setdefault(lock_scope, asyncio.Lock())
-        action = params.get("action", "")
-        arguments = params.get("params", {})
         waited = False
         if method.endswith("action"):
             # A busy shared desktop must not occupy the input lock while an

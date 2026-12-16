@@ -15,14 +15,20 @@ import threading
 import uuid
 from pathlib import Path
 
+from amplifier_reach.native_input import INPUT_PROTOCOL_FEATURES, input_requirements
+
 
 class NativeInputError(RuntimeError):
     def __init__(self, message, code=None):
         super().__init__(message)
         self.code = code
+        self.details = {"effect": "none"} if code == "unsupported" else {}
 
 
 class MacOSBackend:
+    # Static protocol declarations: health probes must never launch/compile the helper.
+    input_protocol_features = INPUT_PROTOCOL_FEATURES
+
     def __init__(self, state_dir: Path | None = None):
         self.state_dir = Path(state_dir or Path.home() / ".reach" / "macos")
         self._process = None
@@ -242,8 +248,19 @@ class MacOSBackend:
         return "desktop"
 
     def action(self, target: dict, action: str, params: dict) -> dict:
+        params = {} if params is None else params
         if self._cancel.is_set():
             raise RuntimeError("Amplifier Reach action cancelled before dispatch")
+        # A configured/packaged helper can be older than this Python adapter.
+        # Never let it silently ignore safety-relevant new drag arguments.
+        requirements = input_requirements(action, params)
+        if requirements:
+            capabilities = self.capabilities()
+            if (any(capabilities.get(name) is not True for name in requirements)
+                    or (action == "hold" and "hold" not in capabilities.get("actions", []))):
+                raise NativeInputError("Configured helper does not support this input primitive", "unsupported")
+        if "denylist" in params:
+            params = {**params, "denylist": list(params["denylist"] or [])}
         return self._request("action", target=target, action=action, params=params)
 
     def physical_activity(self, target=None):
@@ -264,7 +281,9 @@ class MacOSBackend:
 
     def release_inputs(self) -> None:
         if self._process is not None and self._process.poll() is None:
-            self._request("release_inputs", timeout=5)
+            result = self._request("release_inputs", timeout=5)
+            if result.get("released") is False:
+                raise NativeInputError(f"Native input cleanup is incomplete: {result}", "input_cleanup_failed")
 
     def close(self) -> None:
         process = self._process

@@ -12,6 +12,15 @@ not future authority. These rules apply to direct, scripted and model-backed use
 - Ordinary activity clears automatically. Re-observe before continuing; synthetic
   input must not indefinitely pause its own task. Report yielded/no-input separately
   from interrupted/partially delivered input.
+- Bounded drag and leased holds release on completion, error, interruption,
+  transport EOF and catchable process termination. An independent, operation-fenced
+  deadman releases at the requested duration plus 250 ms even if the action thread
+  is blocked. No software cleanup can run after SIGKILL, power loss or an OS failure.
+  Optional mouse jitter tolerance (0–8 display pixels, default zero) applies only
+  during bounded drag/mouse holds: tagged Reach events remain excluded; only
+  physical movement within both the anchor radius and cumulative operation-wide
+  motion budget is ignored. Any physical click, scroll or keyboard event still
+  interrupts immediately. Zero tolerance preserves ordinary activity attribution.
 - Interrupt cancels affected active and queued work, including background jobs
   in its scope. A job otherwise outlives its caller; the dashboard shows the
   person each running job's command and stops one on request. Late requests from that work
