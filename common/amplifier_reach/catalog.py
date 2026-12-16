@@ -41,8 +41,9 @@ METHODS = {
         "Operate the selected native window",
         {
             "target": "target object or ID",
-            "action": "key, type, click, move, scroll, drag, focus, open, close or platform UI action",
-            "params": "action arguments; mouse modifiers/count/path and scroll units are reported by system.capabilities",
+            "action": "key, type, click, move, scroll, drag, hold, focus, open, close or platform UI action",
+            "params": "action arguments; system.capabilities reports support. macOS 13+ bounded drag: {from_x,from_y,to_x,to_y,end_target?} in source/destination window-local points, OR coordinate_space:'display' for global top-left Quartz points (negative monitor origins allowed). Optional duration_ms integer 50..5000 (default 350), steps integer 2..120 (default 20), jitter_tolerance_px 0..8 display pixels (default 0). Uses endpoints only; omit all new parameters to preserve legacy x/y/origin/path/duration behavior. hold: {kind:'key',key,modifiers?,duration_ms} or {kind:'mouse',x,y,button?:'left'|'right',coordinate_space?:'window'|'display',duration_ms,jitter_tolerance_px?}; duration_ms required, max 5s. Holds always auto-release; no persistent key/button-down lease. Optional denylist in params refuses exact apps/titles or title:substring on both endpoints; unsupported primitives/filtering fail closed. Jitter uses an operation-wide cumulative physical-motion budget with display scaling; clicks, scroll and keyboard always interrupt",
+            "denylist": "optional action-level alias of params.denylist for drag/hold; explicit filtering applies in every access mode",
             "wait_seconds": "idle wait, default 10",
             "work": "work reference from the latest observation; needed once anything on this device has been interrupted",
             "viewer_activity": "optional activity value from control.activity for that direct viewer gesture; native activity and Stop still apply",

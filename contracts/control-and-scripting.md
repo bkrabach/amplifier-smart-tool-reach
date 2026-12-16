@@ -11,6 +11,14 @@ or hidden paid calls. CLI, MCP, UI, scripts and internal agents use that same pa
   Native fallback is available only to full-computer connections. Do not silently
   substitute CSS scaling for keyboard zoom, synthetic DOM keys for OS keys, or
   lossy input for unsupported modifiers/held actions.
+- Opt-in macOS bounded drag can name a destination window or use global top-left
+  display points. Validate both endpoints, window identity and active-display
+  bounds before input; explicit sensitive-window filtering covers source and
+  destination. Duration is 50–5000 ms and interpolation is 2–120 steps.
+  Legacy window-local drag/path/duration calls keep their previous semantics.
+  A leased key or mouse hold requires a 50–5000 ms duration and releases itself;
+  it never creates an indefinitely held input. These additions require advertised
+  backend support and full-computer access; unsupported requests send no input.
 - Existing-profile inventory includes windows/groups/tabs and lifecycle state;
   investigation includes frames, text/DOM/form/storage/scroll state, screenshots,
   MHTML, navigation/profile history, bookmarks, session summaries, reading list,
