@@ -23,6 +23,47 @@ def running(tmp_path):
     return context, engine, link, client
 
 
+def test_observe_only_cli_local_installation_and_remote_connections(tmp_path, capsys, monkeypatch):
+    context, engine, local, client = running(tmp_path / "target")
+    try:
+        state = ["--state-dir", str(tmp_path / "target")]
+        assert main([*state, "connect", "--name", "Observer", "--access-mode", "observe-only", "--json"]) == 0
+        connected = json.loads(capsys.readouterr().out)
+        assert connected["access_mode"] == "observe-only"
+        assert "read-only browser and desktop observation" in connected["guide"]
+        assert "desktop.observe" in connected["guide"]
+        assert "browser.open" not in connected["guide"]
+        assert "control.stop" not in connected["guide"]
+        assert engine.store.link_mode(connected["link_id"]) == "observe-only"
+        assert main([
+            *state, "installation", "link", "--name", "Observer integration",
+            "--access-mode", "observe-only", "--output-file", str(tmp_path / "integration.json"),
+        ]) == 0
+        installed = json.loads(capsys.readouterr().out)
+        assert installed["access_mode"] == "observe-only"
+
+        engine.store.set("connection", {"url": client.url, "remote": True})
+        monkeypatch.setattr("amplifier_reach.installation.network_addresses", lambda: ["127.0.0.1"])
+        prompt = engine.call("system.remote_prompt", {"access_mode": "observe-only"})
+        assert prompt["access_mode"] == "observe-only"
+        assert "read-only observation" in prompt["prompt"]
+        # Both remote CLI entry points accept and preserve the limited mode.
+        assert main([
+            "--state-dir", str(tmp_path / "remote"), "connect", "--name", "Remote Observer",
+            "--to", client.url, "--code", prompt["code"], "--access-mode", "observe-only", "--json",
+        ]) == 0
+        assert json.loads(capsys.readouterr().out)["access_mode"] == "observe-only"
+        code = engine.store.new_pairing_code(mode="observe-only")
+        assert main([
+            "--state-dir", str(tmp_path / "paired"), "pair", client.url,
+            "--code", code, "--access-mode", "observe-only",
+        ]) == 0
+        assert json.loads(capsys.readouterr().out)["access_mode"] == "observe-only"
+        assert engine.store.link_mode(local["link_id"]) == "full-computer"
+    finally:
+        context.__exit__(None, None, None)
+
+
 def test_connect_gives_the_assistant_its_own_named_link_and_a_guide_it_can_follow(tmp_path, capsys):
     context, engine, local, client = running(tmp_path)
     try:

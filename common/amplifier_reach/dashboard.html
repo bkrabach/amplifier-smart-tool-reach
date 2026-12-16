@@ -641,6 +641,7 @@
         <select id="accessMode">
           <option value="browser-only">The browser only</option>
           <option value="full-computer">Everything: browser, apps, files and programs</option>
+          <option value="observe-only">Observe only: browser and desktop, no input</option>
         </select>
       </div>
       <p>Give this message to your assistant. It connects itself.</p>
@@ -838,7 +839,7 @@
         if (!unknown || Date.now() - placesAsked < 5000) return;
         placesAsked = Date.now();
         const results = await Promise.allSettled([
-          accessMode === "full-computer" ? call("desktop.targets") : Promise.resolve([]),
+          accessMode !== "browser-only" ? call("desktop.targets") : Promise.resolve([]),
           call("browser.targets"),
         ]);
         for (const result of results)
@@ -1089,7 +1090,7 @@
         if (loadedVersion && info.version !== loadedVersion) location.reload();
       }
       async function links() {
-        if (accessMode !== "full-computer") { $("links").textContent = "This connection has browser-only access."; return; }
+        if (accessMode !== "full-computer") { $("links").textContent = `This connection has ${accessMode} access.`; return; }
         // This computer's own connection, which this page uses, is not an assistant and is not listed.
         const items = (await call("links.list")).filter((item) => item.name !== "This device");
         $("links").replaceChildren();
@@ -1098,7 +1099,8 @@
           return;
         }
         for (const item of items) {
-          const { row } = rowOf(item.name, (item.access_mode === "browser-only" ? "Browser only" : "Full access")
+          const { row } = rowOf(item.name, (item.access_mode === "observe-only" ? "Observe only"
+            : item.access_mode === "browser-only" ? "Browser only" : "Full access")
             + " · " + (item.last_used ? "used " + clock(item.last_used) : "not used yet"));
           const button = document.createElement("button");
           button.textContent = "Disconnect";

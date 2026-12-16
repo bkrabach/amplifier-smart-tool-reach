@@ -206,14 +206,33 @@ class MacOSBackend:
             raise ValueError("Unknown macOS permission kind")
         return self._request("request_permissions", params={"kind": kind})
 
+    def displays(self) -> list[dict]:
+        return self._request("displays")
+
     def targets(self) -> list[dict]:
         return self._request("targets")
 
     def foreground(self) -> dict:
         return self._request("foreground")
 
-    def observe(self, target: dict, screenshot: bool = True) -> dict:
-        return self._request("observe", target=target, params={"screenshot": screenshot})
+    def observe(
+        self,
+        target: dict,
+        screenshot: bool = True,
+        *,
+        accessibility: bool = True,
+        exclude_window_ids: list[int] | None = None,
+        denylist: list[str] | None = None,
+    ) -> dict:
+        params: dict = {
+            "screenshot": screenshot,
+            "accessibility": accessibility,
+        }
+        if exclude_window_ids:
+            params["exclude_window_ids"] = list(exclude_window_ids)
+        if denylist:
+            params["denylist"] = list(denylist)
+        return self._request("observe", target=target, params=params)
 
     def input_scope(self, target: dict, action: str, params: dict) -> str:
         if action in {"accessibility", "set_value", "window_close", "window_minimize"}:

@@ -12,7 +12,13 @@ real operation from the actual calling host without repeated setup rituals.
 - Pair through native authentication or an expiring single-use code. Authenticate
   control even on loopback and through tunnels. Remote control uses TLS with
   verified device identity. A tunnel encrypts its segment, not every caller.
-- Each connection is **browser-only** or **full-computer**. Full includes browser,
+- Each connection is **observe-only**, **browser-only** or **full-computer**.
+  Observe-only permits desktop/browser discovery and observation plus status
+  reads, never input, file/process APIs, pairing escalation or link administration.
+  It applies built-in sensitive-app/host filtering and private-tab refusal.
+  Explicit observation denylists apply in all modes; full-computer/browser-only
+  do not gain new built-in refusals. Existing connection and CLI defaults stay
+  unchanged. Full includes browser,
   native desktop, files and programs. Browser-only exposes browser operations and
   cannot escalate through native fallback, general process/file APIs or link
   administration. It is an API scope, not an OS sandbox or harmless-web guarantee.

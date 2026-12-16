@@ -397,8 +397,8 @@ def remote_prompt(store, access_mode="browser-only"):
     It carries a new one-use code. Whoever runs the command in it while the code is valid gets a link with
     that access, so the message is for the person to hand over and for nobody else.
     """
-    if access_mode not in {"browser-only", "full-computer"}:
-        raise AmplifierReachError("invalid_request", "Choose browser-only or full-computer access.")
+    if access_mode not in {"observe-only", "browser-only", "full-computer"}:
+        raise AmplifierReachError("invalid_request", "Choose observe-only, browser-only or full-computer access.")
     connection = store.get("connection", {}) or {}
     if not connection.get("remote") or not connection.get("url"):
         raise AmplifierReachError(
@@ -414,6 +414,8 @@ def remote_prompt(store, access_mode="browser-only"):
     quoted = " ".join(f'"{value}"' if " " in value else value for value in arguments)
     kind = {"Darwin": "a Mac", "Windows": "a Windows PC", "Linux": "a Linux computer"}.get(platform.system(), "a computer")
     scope = "its browser, apps, files and programs" if access_mode == "full-computer" else "its browser"
+    if access_mode == "observe-only":
+        scope = "read-only observation of its browser and desktop, without computer input, file or program access"
     return {
         "arguments": arguments, "addresses": addresses, "code": code,
         "fingerprint": connection.get("fingerprint"), "access_mode": access_mode,
@@ -450,8 +452,8 @@ def connect_remote(name, addresses, code, *, fingerprint=None, state_dir=None, a
     if not addresses or not code:
         raise AmplifierReachError("invalid_request", "Give the addresses after --to and the code after --code, "
                                   "as the message from the other computer has them.")
-    if access_mode not in {None, "browser-only", "full-computer"}:
-        raise AmplifierReachError("invalid_request", "Use --access-mode browser-only or full-computer.")
+    if access_mode not in {None, "observe-only", "browser-only", "full-computer"}:
+        raise AmplifierReachError("invalid_request", "Use --access-mode observe-only, browser-only or full-computer.")
     # The person at the other computer sees this name, so it also says where this assistant runs.
     here = socket.gethostname()
     shown = name if not here or here.lower() in name.lower() else f"{name} on {here}"
@@ -504,8 +506,8 @@ def connect(name, *, state_dir=None, access_mode="full-computer", executable=Non
     from amplifier_reach.catalog import assistant_guide
 
     name = _assistant_name(name)
-    if access_mode not in {"browser-only", "full-computer"}:
-        raise AmplifierReachError("invalid_request", "Use --access-mode browser-only or full-computer.")
+    if access_mode not in {"observe-only", "browser-only", "full-computer"}:
+        raise AmplifierReachError("invalid_request", "Use --access-mode observe-only, browser-only or full-computer.")
     root = Path(state_dir or state_directory()).expanduser().resolve()
     observed = ensure_running(root, executable=executable, timeout=timeout)
     if not observed.get("ready"):

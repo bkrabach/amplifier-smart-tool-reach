@@ -172,6 +172,7 @@ async function tabInfo(tab) {
     index: tab.index,
     active: tab.active,
     pinned: tab.pinned,
+    incognito: Boolean(tab.incognito),
     group_id: tab.groupId,
     discarded: !!tab.discarded,
     frozen: !!tab.frozen,
