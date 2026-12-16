@@ -85,6 +85,8 @@ async def test_connect_an_assistant_on_another_computer_gives_one_message_that_w
         narrow = await page.locator("#assistantPrompt").input_value()
         assert "releases/latest" in narrow and "--code" in narrow and "YOUR NAME" in narrow
         assert (await page.evaluate("navigator.clipboard.readText()")).replace("\r\n", "\n") == narrow
+        await page.locator("#accessMode").select_option("observe-only")
+        await expect(page.locator("#assistantPrompt")).to_have_value(re.compile("read-only observation"))
         # Asking for everything makes a new message with a new code.
         await page.locator("#accessMode").select_option("full-computer")
         await expect(page.locator("#assistantPrompt")).to_have_value(re.compile("apps, files and programs"))
@@ -111,11 +113,14 @@ async def test_connected_links_show_on_the_first_screen_with_when_each_was_last_
     async with dashboard(tmp_path) as (page, engine, _, _):
         claude = engine.store.create_link("Claude Desktop", mode="full-computer")
         engine.store.create_link("Idle helper", mode="browser-only")
+        engine.store.create_link("Observer", mode="observe-only")
         engine._link_seen[claude["link_id"]] = time.time() - 60
         await page.reload()
         rows = page.locator("#links .link-row")
         await expect(rows.filter(has_text="Claude Desktop").locator("small")).to_contain_text("Full access · used ")
         await expect(rows.filter(has_text="Idle helper")).to_contain_text("Browser only · not used yet")
+        await expect(rows.filter(has_text="Observer")).to_contain_text("Observe only · not used yet")
+        await expect(rows.filter(has_text="Observer")).not_to_contain_text("Full access")
         # This computer's own connection, which the page uses, is not listed among the assistants.
         engine.store.create_link("This device", mode="full-computer")
         await page.reload()

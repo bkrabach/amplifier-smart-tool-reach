@@ -74,10 +74,21 @@ or **Full computer use** when issuing the code: `observe-only` allows read-only
 discovery and observation (`desktop.displays`, `desktop.targets`, `desktop.foreground`,
 `desktop.observe`, `browser.profiles`, `browser.targets`, `browser.observe`, and
 status reads) and refuses every mutation; `full-computer` includes apps, files and
-programs. `desktop.observe` supports window targets, whole-display targets
-(`{kind: "display", display_id?}`), and screen regions (`{kind: "region", display_id?, rect}`),
-with automatic sensitive-target redaction, `AXSecureTextField` / Secure Event Input
-protection, and optional `exclude_window_ids` and `denylist` filtering. Tunnel
+programs. Existing defaults are unchanged. Built-in app/host sensitive-target
+filtering and private-tab refusal apply automatically only to `observe-only`;
+explicit `denylist` filtering applies in every mode. App names match exactly
+(case-insensitive, optional `.app` suffix), desktop window titles match exactly
+(or use an explicit `title:substring` selector),
+and browser hosts match the exact hostname or a subdomain, never URL paths/queries
+or page titles. `desktop.observe` supports window targets, whole-display targets
+(`{kind: "display", display_id?}`), and screen regions (`{kind: "region", display_id?, rect}`).
+Check backend capabilities: display/region capture and `exclude_window_ids` require
+macOS 14+; macOS 13 keeps its legacy window screenshot route. Unsupported backends
+refuse requested capture/filtering instead of silently dropping it.
+`AXSecureTextField` values are redacted; `secure_input_active` reports live Secure
+Event Input status without blocking unrelated observation. In the CLI helper,
+`desktop.displays.visible_frame` reports full display bounds (not Dock/menu-bar
+insets). Tunnel
 forwarding does not replace authentication.
 
 Read `amplifier-reach setup --help` for reusable prerequisite and extension setup.

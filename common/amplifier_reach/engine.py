@@ -12,6 +12,7 @@ import time
 import uuid
 from contextvars import ContextVar
 from pathlib import Path
+from urllib.parse import urlparse
 
 from amplifier_reach import __version__, jobs
 from amplifier_reach.errors import AmplifierReachError, incomplete_result
@@ -33,12 +34,12 @@ OBSERVE_ONLY_METHODS = frozenset({
     "browser.profiles",
     "browser.targets",
     "browser.observe",
-    "links.list",
 })
 
 DEFAULT_SENSITIVE_APPS = frozenset({
     "passwords",
     "1password",
+    "1password 7",
     "bitwarden",
     "keychain access",
     "lastpass",
@@ -55,16 +56,15 @@ DEFAULT_SENSITIVE_TITLE_PATTERNS = (
     "incognito",
 )
 
-DEFAULT_SENSITIVE_URL_PATTERNS = (
-    "1password.",
-    "bitwarden.",
-    "lastpass.",
-    "dashlane.",
-    "keepass",
-    "authy.",
-    "chrome://password-manager",
-    "edge://wallet",
-    "edge://settings/passwords",
+DEFAULT_SENSITIVE_HOSTS = (
+    "1password.com",
+    "bitwarden.com",
+    "lastpass.com",
+    "dashlane.com",
+    "keepass.info",
+    "authy.com",
+    "password-manager",
+    "wallet",
     "login.microsoftonline.com",
     "accounts.google.com",
     "appleid.apple.com",
@@ -91,8 +91,12 @@ def _normalize_denylist(extra):
     return normalized
 
 
-def _combined_denylist(extra_denylist):
-    combined = list(sorted(DEFAULT_SENSITIVE_APPS)) + list(DEFAULT_SENSITIVE_TITLE_PATTERNS)
+def _combined_denylist(extra_denylist, *, defaults=False):
+    combined = (
+        list(sorted(DEFAULT_SENSITIVE_APPS))
+        + ["title:" + pattern for pattern in DEFAULT_SENSITIVE_TITLE_PATTERNS]
+        if defaults else []
+    )
     seen = set(combined)
     for item in extra_denylist:
         if item not in seen:
@@ -101,17 +105,21 @@ def _combined_denylist(extra_denylist):
     return combined
 
 
-def _check_sensitive_desktop_target(target, extra_denylist):
-    app = str(target.get("app") or "").strip().lower()
+def _app_name(value):
+    return str(value or "").strip().lower().removesuffix(".app")
+
+
+def _check_sensitive_desktop_target(target, extra_denylist, *, defaults=False):
+    app = _app_name(target.get("app"))
     title = str(target.get("title") or "").strip().lower()
-    for sensitive in sorted(DEFAULT_SENSITIVE_APPS):
-        if app and (app == sensitive or sensitive in app):
+    for sensitive in _combined_denylist(extra_denylist, defaults=defaults):
+        if app and app == _app_name(sensitive):
             raise AmplifierReachError(
                 "sensitive_target_redacted",
                 f"Observation of sensitive application '{target.get('app')}' was refused.",
                 details={"effect": "none", "reason": "denylist", "matched": sensitive},
             )
-    for pattern in DEFAULT_SENSITIVE_TITLE_PATTERNS:
+    for pattern in DEFAULT_SENSITIVE_TITLE_PATTERNS if defaults else ():
         if title and pattern in title:
             raise AmplifierReachError(
                 "sensitive_target_redacted",
@@ -119,7 +127,9 @@ def _check_sensitive_desktop_target(target, extra_denylist):
                 details={"effect": "none", "reason": "denylist", "matched": pattern},
             )
     for pattern in extra_denylist:
-        if (app and pattern in app) or (title and pattern in title):
+        if title and (
+            title == pattern or (pattern.startswith("title:") and pattern[6:] and pattern[6:] in title)
+        ):
             raise AmplifierReachError(
                 "sensitive_target_redacted",
                 "Observation of denylisted target was refused.",
@@ -127,28 +137,31 @@ def _check_sensitive_desktop_target(target, extra_denylist):
             )
 
 
-def _first_match(text, patterns):
-    return next((pattern for pattern in patterns if pattern in text), None) if text else None
+def _host_match(url, hosts):
+    try:
+        hostname = (urlparse(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return None
+    if not hostname:
+        return None
+    return next((host for host in hosts if hostname == host or hostname.endswith("." + host)), None)
 
 
-def _check_sensitive_browser_target(target, extra_denylist):
+def _check_sensitive_browser_target(target, extra_denylist, *, defaults=False):
     if not isinstance(target, dict):
         return
-    if target.get("incognito") is True:
+    if defaults and target.get("incognito") is True:
         raise AmplifierReachError(
             "sensitive_target_redacted",
             "Observation of private or incognito browser tab was refused.",
             details={"effect": "none", "reason": "incognito"},
         )
-    title = str(target.get("title") or "").strip().lower()
     url = str(target.get("url") or "").strip().lower()
-    matched = (
-        _first_match(title, DEFAULT_SENSITIVE_TITLE_PATTERNS)
-        or _first_match(title, sorted(DEFAULT_SENSITIVE_APPS))
-        or _first_match(url, DEFAULT_SENSITIVE_URL_PATTERNS)
-        or _first_match(url, extra_denylist)
-        or _first_match(title, extra_denylist)
-    )
+    hosts = list(DEFAULT_SENSITIVE_HOSTS) if defaults else []
+    hosts.extend(extra_denylist)
+    matched = _host_match(url, hosts)
+    if defaults and url.rstrip("/") == "edge://settings/passwords":
+        matched = "edge://settings/passwords"
     if matched is not None:
         raise AmplifierReachError(
             "sensitive_target_redacted",
@@ -193,18 +206,28 @@ def _validate_region_target(target):
         )
 
 
-def _observe_kwargs(observe_fn, *, screenshot, accessibility, exclude_window_ids, denylist):
+def _observe_kwargs(observe_fn, *, screenshot, accessibility, exclude_window_ids, denylist, required=()):
     kwargs = {"screenshot": screenshot}
     try:
         sig = inspect.signature(observe_fn)
     except (TypeError, ValueError):
-        return kwargs
-    accepts_var = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-    if accepts_var or "accessibility" in sig.parameters:
+        sig = None
+    accepts_var = sig is not None and any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+    def supported(name):
+        return accepts_var or (sig is not None and name in sig.parameters)
+
+    for name in set(required) | ({"denylist"} if denylist else set()):
+        if not supported(name):
+            raise AmplifierReachError(
+                "unsupported", f"This platform backend does not support {name} filtering.",
+                details={"effect": "none"},
+            )
+    if supported("accessibility"):
         kwargs["accessibility"] = accessibility
-    if accepts_var or "exclude_window_ids" in sig.parameters:
+    if supported("exclude_window_ids"):
         kwargs["exclude_window_ids"] = exclude_window_ids
-    if accepts_var or "denylist" in sig.parameters:
+    if supported("denylist"):
         kwargs["denylist"] = denylist
     return kwargs
 
@@ -267,6 +290,16 @@ class Engine:
         if hasattr(self.backend, "set_cancel_event"):
             self.backend.set_cancel_event(self._cancel)
         return self.backend
+
+    async def _native_capabilities(self):
+        # Discovery remains usable when an optional native helper is unavailable.
+        # Missing/failed capability evidence must never advertise advanced capture.
+        try:
+            backend = self.native()
+            capabilities = await self._invoke(backend.capabilities)
+            return capabilities if isinstance(capabilities, dict) else {}
+        except Exception:
+            return {}
 
     def updates(self):
         if self._updates is None:
@@ -655,6 +688,16 @@ class Engine:
         if method == "system.info":
             identity = Path(__file__).parent / "build-info.json"
             boot = jobs.boot_identity()
+            native_caps = await self._native_capabilities() if access_mode != "browser-only" else {}
+            capture_features = []
+            if (
+                native_caps.get("display_capture") is True
+                and native_caps.get("region_capture") is True
+                and callable(getattr(self.backend, "displays", None))
+            ):
+                capture_features.append("display-region-capture")
+            if native_caps.get("overlay_exclusion") is True:
+                capture_features.append("overlay-exclusion")
             return {
                 "name": "Amplifier Reach",
                 "access_mode": access_mode,
@@ -671,8 +714,8 @@ class Engine:
                         "background-jobs",
                         "boot-identity",
                         "observe-only-mode",
-                        "display-region-capture",
                         "sensitive-redaction",
+                        *capture_features,
                     ],
                 },
                 "device_id": self.store.get("device_id"),
@@ -873,17 +916,26 @@ class Engine:
             if method.endswith("targets"):
                 return await self._invoke(backend.targets)
             extra_denylist = _normalize_denylist(params.get("denylist"))
+            sensitive_defaults = access_mode == "observe-only"
             snapshot = entry_snapshot
             if native:
                 raw_target = params.get("target")
                 is_display_or_region = isinstance(raw_target, dict) and raw_target.get("kind") in {"display", "region"}
-                if is_display_or_region:
-                    if raw_target.get("kind") == "region":
-                        _validate_region_target(raw_target)
-                    target = dict(raw_target)
-                else:
-                    target = await self._target(raw_target, True)
-                    _check_sensitive_desktop_target(target, extra_denylist)
+                if is_display_or_region or "exclude_window_ids" in params:
+                    native_caps = await self._native_capabilities()
+                    kind = raw_target.get("kind") if is_display_or_region else "window"
+                    capability = {"display": "display_capture", "region": "region_capture"}.get(kind)
+                    if (
+                        (capability and (
+                            native_caps.get(capability) is not True
+                            or not callable(getattr(backend, "displays", None))
+                        ))
+                        or ("exclude_window_ids" in params and native_caps.get("overlay_exclusion") is not True)
+                    ):
+                        raise AmplifierReachError(
+                            "unsupported", "This platform backend does not support the requested capture/filtering.",
+                            details={"effect": "none"},
+                        )
                 accessibility = params.get("accessibility", True)
                 if not isinstance(accessibility, bool):
                     raise AmplifierReachError(
@@ -897,22 +949,33 @@ class Engine:
                     screenshot=params.get("screenshot", True),
                     accessibility=accessibility,
                     exclude_window_ids=exclude_window_ids,
-                    denylist=_combined_denylist(extra_denylist),
+                    denylist=_combined_denylist(extra_denylist, defaults=sensitive_defaults),
+                    required=set(params) & {"exclude_window_ids", "denylist"},
                 )
+                if is_display_or_region:
+                    if raw_target.get("kind") == "region":
+                        _validate_region_target(raw_target)
+                    target = dict(raw_target)
+                else:
+                    target = await self._target(raw_target, True)
+                    _check_sensitive_desktop_target(target, extra_denylist, defaults=sensitive_defaults)
                 result = await self._invoke(backend.observe, target, **observe_kwargs)
             else:
                 target = await self._target(params.get("target"), False)
-                _check_sensitive_browser_target(target, extra_denylist)
+                _check_sensitive_browser_target(target, extra_denylist, defaults=sensitive_defaults)
                 result = await self._invoke(backend.observe, target, screenshot=params.get("screenshot", True))
                 if isinstance(result, dict):
+                    browser_target = result.get("target")
+                    browser_target = browser_target if isinstance(browser_target, dict) else {}
                     _check_sensitive_browser_target(
                         {
-                            **(result.get("target") if isinstance(result.get("target"), dict) else {}),
-                            "title": result.get("title", (result.get("target") or {}).get("title")),
-                            "url": result.get("url", (result.get("target") or {}).get("url")),
-                            "incognito": result.get("incognito", (result.get("target") or {}).get("incognito")),
+                            **browser_target,
+                            "title": result.get("title", browser_target.get("title")),
+                            "url": result.get("url", browser_target.get("url")),
+                            "incognito": result.get("incognito", browser_target.get("incognito")),
                         },
                         extra_denylist,
+                        defaults=sensitive_defaults,
                     )
             self._check_control([], snapshot)
             return {**result, "work": {"incarnation": self._incarnation, "generations": snapshot}}

@@ -76,6 +76,14 @@ test("ordinary live read is injection only and preserves auto-discard", async ()
   assert.equal((await execute(request("read"))).text, "unsaved");
   assert.deepEqual(calls, []);
 });
+test("tab metadata forwards incognito as a boolean", async () => {
+  for (const incognito of [true, false, undefined]) {
+    browser();
+    chrome.tabs.create = async () => ({ id: 3, windowId: 2, incognito });
+    const metadata = await execute(request("tab_open"));
+    assert.equal(metadata.incognito, Boolean(incognito));
+  }
+});
 test("expired request is not replayed", async () => {
   browser();
   const r = request("read");

@@ -16,25 +16,25 @@ METHODS = {
     "update.check": ("Ask the release address now and return the status. It reads the checksum list that every release publishes at a public download address: no GitHub API and no account", {}),
     "update.settings": ("Choose how updates happen and return the status", {"automatic": "optional true or false: install a newer release by itself once no assistant has worked for a minute (default true)", "interval_minutes": "optional whole number from 15 to 1440: how often the release address is asked (default 60; a day is the longest)"}),
     "update.install": ("Install the newest release now. A packaged installation downloads its system's package, checks it against the release's checksum list (on macOS also that the application is signed by the installed one's developer and notarized), then ends; the new version exchanges the folders, starts, and reloads the companion in connected Edge profiles. State, links and settings stay. If the new version does not answer, the version before it is put back and started. Refused with update_busy while an assistant works, update_unavailable for a source installation or a folder this account cannot replace, update_in_progress while one runs. Returns status installing at once; update.status then says how far it is (state) and, if it stopped, why (install_problem)", {"force": "optional true: install although an assistant is working; its work ends with the helper"}),
-    "system.remote_prompt": ("The message a person hands to an assistant on another computer so that it connects itself to this one: where to get the program, then one connect command with this computer's addresses, its certificate fingerprint and a new one-use code that is valid for fifteen minutes. The result also holds addresses, code and fingerprint by themselves, for a host that takes them as fields. Making a new message ends the code of the one before. Refused with remote_access_off while this computer accepts no connections from other computers", {"access_mode": "browser-only (default) or full-computer: what the assistant may use"}),
+    "system.remote_prompt": ("The message a person hands to an assistant on another computer so that it connects itself to this one: where to get the program, then one connect command with this computer's addresses, its certificate fingerprint and a new one-use code that is valid for fifteen minutes. The result also holds addresses, code and fingerprint by themselves, for a host that takes them as fields. Making a new message ends the code of the one before. Refused with remote_access_off while this computer accepts no connections from other computers", {"access_mode": "browser-only (default), observe-only or full-computer: what the assistant may use"}),
     "system.capabilities": ("Actual native and browser capabilities", {}),
     "native.request_permissions": (
         "Open native macOS capture/input/data-access setup for this Amplifier Reach app",
         {"kind": "all (default), accessibility, screen_capture, input_monitoring or files_and_folders"},
     ),
     "desktop.displays": (
-        "List connected displays with display_id, frame, visible_frame, scale, and is_main",
+        "List connected displays with display_id, frame, visible_frame, scale, and is_main; macOS CLI visible_frame is full display bounds",
         {},
     ),
     "desktop.targets": ("List desktops and native windows; Linux discovery is best effort, with per-display discovery status and explicit omissions", {}),
     "desktop.observe": (
-        "Capture the selected native window, display, or screen region with automatic sensitive-target redaction",
+        "Capture the selected native window, display, or screen region; built-in sensitive-target filtering applies only to observe-only. Check native capabilities: display/region capture and overlay exclusion require macOS 14+; macOS 13 retains window screenshots",
         {
             "target": "window target object or ID, {kind: 'display', display_id?}, or {kind: 'region', display_id?, rect: {x, y, width, height}}",
             "screenshot": "boolean, default true",
             "accessibility": "boolean, default true (set false for fast visual-only capture)",
             "exclude_window_ids": "optional list of CGWindowID integers to exclude via ScreenCaptureKit SCContentFilter",
-            "denylist": "optional list of extra app names, title substrings, or URL domains to redact/refuse in addition to defaults",
+            "denylist": "optional list of exact app names (case-insensitive, optional .app suffix), exact window titles, or title:substring selectors; honored in every mode; built-in app/title defaults apply only to observe-only",
         },
     ),
     "desktop.action": (
@@ -91,11 +91,11 @@ METHODS = {
         {"endpoint": "CDP HTTP/WebSocket URL"},
     ),
     "browser.observe": (
-        "Read structured page state and optional screenshot. If the picture is not taken in time the rest is still returned, with screenshot_error in place of screenshot. Refuses sensitive or private/incognito tabs",
+        "Read structured page state and optional screenshot. If the picture is not taken in time the rest is still returned, with screenshot_error in place of screenshot. Built-in sensitive-host and private/incognito refusal applies only to observe-only",
         {
             "target": "page target",
             "screenshot": "boolean, default true",
-            "denylist": "optional list of extra app names, title substrings, or URL domains to redact/refuse in addition to defaults",
+            "denylist": "optional list of hostnames to refuse in every mode: exact host or subdomain suffix, never URL path/query or page title",
         },
     ),
     "browser.action": (
@@ -232,17 +232,22 @@ def assistant_guide(*, name, access_mode, program, connection_file, device, wind
             return "& " + subprocess.list2cmdline([*base, *arguments])
         return shlex.join([*base, *arguments])
 
-    example = '{"url": "https://example.com"}'
-    piped = (f"'{example}' | {shell('call', 'browser.open', '--params', '-')}" if windows
-             else f"echo '{example}' | {shell('call', 'browser.open', '--params', '-')}")
+    observer = access_mode == "observe-only"
+    example = '{}' if observer else '{"url": "https://example.com"}'
+    example_method = "browser.targets" if observer else "browser.open"
+    piped = (f"'{example}' | {shell('call', example_method, '--params', '-')}" if windows
+             else f"echo '{example}' | {shell('call', example_method, '--params', '-')}")
     entry = json.dumps({"amplifier-reach": {"command": base[0], "args": [*base[1:], "mcp"]}}, indent=2)
     launch = (subprocess.list2cmdline if windows else shlex.join)([*base, "mcp"])
     full = access_mode == "full-computer"
-    look = ("browser.targets lists the browser pages you can use, desktop.targets the app windows" if full
+    look = ("browser.targets lists the browser pages you can use, desktop.targets the app windows" if full or observer
             else "browser.targets lists the browser pages you can use")
+    scope = "read-only browser and desktop observation" if observer else (
+        "its browser, apps, files and programs" if full else "its browser only"
+    )
     return "\n".join([
         f'Amplifier Reach: you are connected to {device} as "{name}" '
-        f'({"its browser, apps, files and programs" if full else "its browser only"}).',
+        f'({scope}).',
         f"The person at {that} sees that name beside what you do and can disconnect it at any time.",
         "",
         "Your connection is this program with these leading arguments. The file is your credential: keep it private.",
@@ -262,8 +267,10 @@ def assistant_guide(*, name, access_mode, program, connection_file, device, wind
         "   Codex's entry also serves the ChatGPT desktop app, and Copilot CLI's the GitHub Copilot app.",
         "   A server added this way is usually there from your next session; tell the person if you must be restarted.",
         "   With any other host, give its own way of adding a server that command and those arguments.",
-        "   You get three tools: amplifier_reach_methods (what you can do), amplifier_reach_call (do one thing)",
-        "   and amplifier_reach_interrupt (stop your work).",
+        ("   Use amplifier_reach_methods (discovery) and amplifier_reach_call (read-only calls)."
+         if observer else "   You get three tools: amplifier_reach_methods (what you can do), amplifier_reach_call (do one thing)"),
+        ("   Observe-only allows only discovery, observation and status reads; input and administration are refused."
+         if observer else "   and amplifier_reach_interrupt (stop your work)."),
         "   Or from a shell, with nothing to register. --params - reads the JSON parameters from standard input,",
         "   which avoids quoting trouble" + (". These lines are for PowerShell; in cmd.exe leave out the leading &:" if windows else ":"),
         "   " + shell("methods"),
@@ -273,16 +280,20 @@ def assistant_guide(*, name, access_mode, program, connection_file, device, wind
         f"   - Look first: {look}; system.capabilities says what {that} can do.",
         "   - browser.targets holds the browsers you opened and the tabs of the person's connected Edge profiles.",
         "     An empty list means there are none of either yet; it says nothing about other browsers they have open.",
-        "   - For web work open your own browser with browser.open, unless the person asked for their own signed-in",
-        "     Edge. browser.profiles lists their Edge profiles and says which are connected; only those can be used."
-        + (" On Windows browser.extension.load connects one for them." if full else ""),
-        "   - Observe, act, observe again" + (" (browser.observe, desktop.observe)." if full else " (browser.observe).")
-        + " An action reported as dispatched is not yet a result.",
-        "   - The person's keyboard and mouse come first. When an action is refused because they are active, wait,",
-        "     observe again and continue. Do not ask them to approve it again.",
-        "   - control.stop cancels your own running work."
-        + (" process.start runs a long program in the background; process.run waits for a short one." if full else ""),
-        *([] if full else ["   - This connection is browser only: desktop, file and program operations are refused."]),
+        *(["   - Read existing targets with browser.observe or desktop.observe; desktop.displays lists display geometry.",
+           "   - Built-in sensitive-app/host and private-tab filtering is active. Unsupported capture/filtering is refused."]
+          if observer else [
+              "   - For web work open your own browser with browser.open, unless the person asked for their own signed-in",
+              "     Edge. browser.profiles lists their Edge profiles and says which are connected; only those can be used."
+              + (" On Windows browser.extension.load connects one for them." if full else ""),
+              "   - Observe, act, observe again" + (" (browser.observe, desktop.observe)." if full else " (browser.observe).")
+              + " An action reported as dispatched is not yet a result.",
+              "   - The person's keyboard and mouse come first. When an action is refused because they are active, wait,",
+              "     observe again and continue. Do not ask them to approve it again.",
+              "   - control.stop cancels your own running work."
+              + (" process.start runs a long program in the background; process.run waits for a short one." if full else ""),
+          ]),
+        *([] if full or observer else ["   - This connection is browser only: desktop, file and program operations are refused."]),
         "   - The complete reference: " + (subprocess.list2cmdline if windows else shlex.join)([*program, "--help"]),
         "",
         f"4. Then tell the person, in one sentence, that you are connected to Amplifier Reach on {device}.",
@@ -313,18 +324,18 @@ def skill(capability=None):
 
 
 CAPABILITIES = {
-    "connect": "Connect an assistant, on this computer or with --to on another one. Give it its own named link, which the person can see and disconnect, start the helper quietly if it is not running, and print what the assistant needs to begin: the exact command for this installation, how to register it as an MCP server or call it from a shell, and how to work. --name is the assistant's own name, as the person should see it (required). --access-mode is full-computer (default) or browser-only. Running it again for the same name reuses its link. --json prints the same facts as JSON, with the guide under guide; the credential itself is only ever written to a private file. --prompt prints the short message a person can hand to any assistant so that it runs this command itself. To use another computer, run it where the assistant is with what that computer's Connect an assistant message gives: --to with one or more addresses (the first that answers is used), --code with its one-use code and --fingerprint with its certificate fingerprint; --access-mode may narrow what the code allows, the name gains \"on <this computer>\", and no helper needs to run here. Example: amplifier-reach connect --name \"Codex CLI\".",
+    "connect": "Connect an assistant, on this computer or with --to on another one. Give it its own named link, which the person can see and disconnect, start the helper quietly if it is not running, and print what the assistant needs to begin: the exact command for this installation, how to register it as an MCP server or call it from a shell, and how to work. --name is the assistant's own name, as the person should see it (required). --access-mode is full-computer (default), browser-only or observe-only. Running it again for the same name reuses its link. --json prints the same facts as JSON, with the guide under guide; the credential itself is only ever written to a private file. --prompt prints the short message a person can hand to any assistant so that it runs this command itself. To use another computer, run it where the assistant is with what that computer's Connect an assistant message gives: --to with one or more addresses (the first that answers is used), --code with its one-use code and --fingerprint with its certificate fingerprint; --access-mode may narrow what the code allows, the name gains \"on <this computer>\", and no helper needs to run here. Example: amplifier-reach connect --name \"Codex CLI\".",
     "connections": "List saved caller device names, identities and access modes without credentials or network requests. Example: amplifier-reach connections. This does not select another device or assert readiness.",
     "readiness": "Authenticate and inspect the selected helper, capabilities and connected profiles without input or permission prompts. Example: amplifier-reach --device laptop readiness. Returns status, ready, device, capabilities, profiles, issues and target_verified=false; a connection check is not an observed application result.",
     "diagnose": "Report in one place which program this is, what else on PATH answers to its name, and what it reaches. No arguments; global --device, --local, --connection-file and --state-dir select the connection. Example: amplifier-reach diagnose. Returns status (ok or attention), ready, caller {version, command, state_dir}, commands (every amplifier-reach and legacy reach on PATH with path, version and first_on_path), installation (the local helper as installation inspect sees it), autostart (the sign-in entry as installation autostart reports it), helper, boot, desktop and route as wait reports them, and findings. Each finding has code, severity (problem or note), message and a repair that leaves pairings and settings in place: stale_command or newer_command for a program of another version on PATH, two_state_folders, not_linked, unreachable, version_mismatch between caller and helper, other_autostart (a note: sign-in starts a helper with another program or state folder), and native readiness issues. Asking each program on PATH for its version runs it with --version; nothing else is started, changed or sent to a desktop. Exits nonzero when a finding is a problem.",
     "wait": "Wait, within a time limit, for the selected helper to answer, and report each fact separately. --timeout is 0 to 3600 seconds (default 60). --since BOOT_ID is the boot_id from a system.info taken before a restart was requested; the wait then lasts until the helper answers from a different boot. --require-native also waits for a ready native desktop. Example: amplifier-reach --device laptop call system.info (keep boot_id), request the restart however that device is restarted, then amplifier-reach --device laptop wait --since BOOT_ID --timeout 600. Returns status, ready, message, waited_seconds, helper {reachable, authenticated, version, started}, boot {changed, before, now}, desktop {ready, issues} and route {answered, detail}. An accepted restart request is not a restart: boot.changed is true only when the helper itself answers from a new boot. Status is ready, unreachable, not_restarted, restart_unknown, desktop_not_ready, or the error code of a helper that refused this caller. When the helper does not answer, Amplifier Reach cannot tell a device that is off or still starting from one waiting for sign-in or one without its helper, and says so; route.detail refused means the route's last hop is up with nothing listening. Exits nonzero unless ready. No input is sent and no permission prompt is raised.",
     "manage": "Create a one-use authenticated link to the selected helper. --section is workspace (default), profiles, access, connections or settings. Example: amplifier-reach --device laptop manage --section profiles. Returns url, expires_in, device_id, section and local_only. The ticket expires after 60 seconds; its same-mode browser session expires after 30 minutes or source-link revocation. Treat the URL as a temporary secret. Loopback URLs open only on that computer; remote browsers need normal HTTPS trust. No durable bearer is placed in the URL.",
-    "installation": "Inspect or quietly reuse/start the installed local helper; never install, update, stop or replace it. Example: amplifier-reach installation inspect; amplifier-reach installation ensure. Honors --state-dir; --executable selects an installed executable or Mac app; ensure accepts --remote (new listener only), --port (7331 default), --timeout (startup readiness only, 30 seconds default). Uncertain/revoked identity is preserved. installation link --name NAME --access-mode browser-only|full-computer --output-file PRIVATE creates a separately revocable link using existing full local authority, refuses overwriting the output file, and prints only its identity. Inspect links before retrying a lost enrollment response. installation autostart reads whether this user's sign-in starts the helper; --enable turns that on and --disable turns it off (add --remote to --enable for a remote listener). It is off unless enabled. The entry runs the same quiet start as ensure, on its default port and on the same state folder, so the device identity, pairings and settings are kept; nothing is started at the time of the command. A user has one entry: --enable points it at this program and state folder, and --disable removes it whichever installation wrote it, also after that program is gone. Windows uses this user's Run key, macOS a per-user launch agent, Linux the desktop session's autostart folder or, when the user has no desktop session, a systemd user unit; an entry that exists keeps its place until disabled. Returns status, enabled, mechanism, location, state_dir and, when enabled, current (false when the entry is for another program or state folder), remote (whether it also opens the remote listener) and message. Refuses with unsupported_path a path the entry cannot carry: on Linux one with a line break or, in a desktop session, a backslash, dollar sign or backtick; on Windows a command longer than 260 characters. Windows Startup apps and macOS Login Items each have their own switch that can turn the entry off; this command does not read those switches. Example: amplifier-reach installation autostart --enable --remote. Signing in remains the person's step; nothing unlocks or signs in the device.",
+    "installation": "Inspect or quietly reuse/start the installed local helper; never install, update, stop or replace it. Example: amplifier-reach installation inspect; amplifier-reach installation ensure. Honors --state-dir; --executable selects an installed executable or Mac app; ensure accepts --remote (new listener only), --port (7331 default), --timeout (startup readiness only, 30 seconds default). Uncertain/revoked identity is preserved. installation link --name NAME --access-mode observe-only|browser-only|full-computer --output-file PRIVATE creates a separately revocable link using existing full local authority, refuses overwriting the output file, and prints only its identity. Its default stays browser-only. Inspect links before retrying a lost enrollment response. installation autostart reads whether this user's sign-in starts the helper; --enable turns that on and --disable turns it off (add --remote to --enable for a remote listener). It is off unless enabled. The entry runs the same quiet start as ensure, on its default port and on the same state folder, so the device identity, pairings and settings are kept; nothing is started at the time of the command. A user has one entry: --enable points it at this program and state folder, and --disable removes it whichever installation wrote it, also after that program is gone. Windows uses this user's Run key, macOS a per-user launch agent, Linux the desktop session's autostart folder or, when the user has no desktop session, a systemd user unit; an entry that exists keeps its place until disabled. Returns status, enabled, mechanism, location, state_dir and, when enabled, current (false when the entry is for another program or state folder), remote (whether it also opens the remote listener) and message. Refuses with unsupported_path a path the entry cannot carry: on Linux one with a line break or, in a desktop session, a backslash, dollar sign or backtick; on Windows a command longer than 260 characters. Windows Startup apps and macOS Login Items each have their own switch that can turn the entry off; this command does not read those switches. Example: amplifier-reach installation autostart --enable --remote. Signing in remains the person's step; nothing unlocks or signs in the device.",
     "manifest": "Print installed Smart Tool metadata as JSON. No arguments. Example: amplifier-reach manifest.",
     "methods": "Print ordinary methods, arguments and descriptions as JSON. No arguments. Example: amplifier-reach methods.",
     "open": "Open this device's running Amplifier Reach dashboard in Microsoft Edge when installed, using its existing local connection. No arguments. Honors --state-dir and BROWSER; does not start another helper or pair again. Example: amplifier-reach open. Returns {status: opened}; unavailable helpers or browser launch failures exit nonzero.",
     "serve": "Start the persistent device helper. --host defaults to 127.0.0.1; --port to 7331. --tls is required for a remote listening address. --open opens the local dashboard. --remote adds a TLS listener on port+1 while keeping the default loopback dashboard; use it without --tls or a different --host. Example: amplifier-reach serve --open --remote. Prints connection and temporary pairing details, then runs until interrupted.",
-    "pair": "Link this caller to a helper. --access-mode selects browser-only or full-computer, within the code issuer's scope. Positional URL; --code required; --fingerprint is the device SHA256 fingerprint for self-signed TLS; --name labels this caller (default Amplifier Reach caller); omitted --access-mode inherits the code scope. --device selects the saved connection using the global default. Example: amplifier-reach --device laptop pair https://device:7332 --code 12345678 --fingerprint SHA256. Saves credentials in private per-user state, returns device identity without the token.",
+    "pair": "Link this caller to a helper. --access-mode selects observe-only, browser-only or full-computer, within the code issuer's scope. Positional URL; --code required; --fingerprint is the device SHA256 fingerprint for self-signed TLS; --name labels this caller (default Amplifier Reach caller); omitted --access-mode inherits the code scope. --device selects the saved connection using the global default. Example: amplifier-reach --device laptop pair https://device:7332 --code 12345678 --fingerprint SHA256. Saves credentials in private per-user state, returns device identity without the token.",
     "call": "Call any ordinary method. Positional METHOD; --params is a JSON object (default {}), or - to read that object from standard input when a shell's quoting would damage it; --request-id optionally reuses a known request ID. Example: amplifier-reach call desktop.targets. Results are JSON; mutation responses contain request_id, device_id and result. Errors, not_started and partial/uncertain receipts exit nonzero while preserving JSON on stdout; inspect the receipt and observed effect before retrying. Read amplifier-reach methods for method arguments and system.capabilities for the target's supported actions. For a program that may outlast one call, start a background job and follow it: amplifier-reach call process.start --request-id build-1 --params '{\"argv\":[\"make\",\"all\"]}', then amplifier-reach call process.wait --params '{\"job\":\"build-1\"}'. The job keeps running if this caller disconnects or the helper restarts; repeating the request ID returns it and never runs it again.",
     "interrupt": "Interrupt active and queued work in --scope (default device), including background jobs: a device Interrupt cancels every running job, scope task:ID those started with that task. Example: amplifier-reach interrupt --scope TARGET_ID. Releases held input, lists cancelled jobs under jobs and reports any uncertain effects. Returns the cancellation generation and affected scope; stopped is false. No persistent stopped lock: a fresh attempt may proceed after idle and observation without human Resume.",
     "stop": "Compatibility spelling for interrupt. Cancels current work; no persistent stopped lock or Resume requirement. --scope defaults to device. Example: amplifier-reach stop; returns the same cancellation receipt as interrupt.",

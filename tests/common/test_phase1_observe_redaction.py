@@ -185,6 +185,35 @@ def test_system_info_and_catalog_advertise_phase1_features(tmp_path):
     assert {"target", "screenshot", "accessibility", "exclude_window_ids", "denylist"} <= set(observe_args)
 
 
+@pytest.mark.parametrize("modern_capture", [True, False])
+def test_protocol_features_follow_backend_capabilities(tmp_path, modern_capture):
+    class VersionedNative(RecordingNative):
+        def capabilities(self):
+            return {
+                **super().capabilities(),
+                "display_capture": modern_capture,
+                "region_capture": modern_capture,
+                "overlay_exclusion": modern_capture,
+            }
+
+    engine = Engine(tmp_path, VersionedNative())
+    try:
+        features = engine.call("system.info")["protocol"]["features"]
+        assert ("display-region-capture" in features) is modern_capture
+        assert ("overlay-exclusion" in features) is modern_capture
+        if not modern_capture:
+            for params in [
+                {"target": {"kind": "display"}},
+                {"target": {"kind": "region"}},
+                {"target": {"id": "macos:window:10"}, "exclude_window_ids": [10]},
+            ]:
+                with pytest.raises(AmplifierReachError) as unsupported:
+                    engine.call("desktop.observe", params)
+                assert unsupported.value.code == "unsupported"
+    finally:
+        engine.close()
+
+
 def test_observe_only_allows_all_read_methods_and_reports_capabilities(tmp_path):
     native = RecordingNative()
     browser = RecordingBrowser()
@@ -204,7 +233,10 @@ def test_observe_only_allows_all_read_methods_and_reports_capabilities(tmp_path)
 
         assert engine.call("system.connection", access_mode="observe-only") == {}
         assert "generation" in engine.call("control.status", access_mode="observe-only")
-        assert engine.call("links.list", access_mode="observe-only") == []
+        with pytest.raises(AmplifierReachError) as links:
+            engine.call("links.list", access_mode="observe-only")
+        assert links.value.code == "access_denied"
+        assert "links.list" not in OBSERVE_ONLY_METHODS
         assert len(engine.call("desktop.displays", access_mode="observe-only")) == 1
         assert len(engine.call("desktop.targets", access_mode="observe-only")) == 1
         assert engine.call("desktop.foreground", access_mode="observe-only")["available"] is True
@@ -308,7 +340,7 @@ def test_observe_only_http_pairing_is_refused(tmp_path):
         ({"id": "w8", "app": "Microsoft Edge", "title": "Work — InPrivate"}, None),
         ({"id": "w9", "app": "Google Chrome", "title": "Incognito Tab"}, None),
         ({"id": "w10", "app": "CorporateBank", "title": "Dashboard"}, ["corporatebank"]),
-        ({"id": "w11", "app": "Notes", "title": "Top Secret Project X"}, ["project x"]),
+        ({"id": "w11", "app": "Notes", "title": "Top Secret Project X"}, ["title:project x"]),
     ],
 )
 def test_desktop_observe_refuses_sensitive_and_denylisted_windows_before_backend(tmp_path, window, extra_denylist):
@@ -319,7 +351,7 @@ def test_desktop_observe_refuses_sensitive_and_denylisted_windows_before_backend
         if extra_denylist is not None:
             params["denylist"] = extra_denylist
         with pytest.raises(AmplifierReachError) as redacted:
-            engine.call("desktop.observe", params)
+            engine.call("desktop.observe", params, access_mode="observe-only")
         assert redacted.value.code == "sensitive_target_redacted"
         assert redacted.value.details["effect"] == "none"
         assert redacted.value.details["reason"] == "denylist"
@@ -334,7 +366,8 @@ def test_desktop_observe_refuses_sensitive_and_denylisted_windows_before_backend
         ({"id": "t1", "title": "Docs", "url": "https://example.com", "incognito": True}, None, "incognito"),
         ({"id": "t2", "title": "1Password", "url": "https://my.1password.com/vaults"}, None, "denylist"),
         ({"id": "t3", "title": "Sign in", "url": "https://login.microsoftonline.com/common/oauth2"}, None, "denylist"),
-        ({"id": "t4", "title": "InPrivate Window", "url": "https://example.com"}, None, "denylist"),
+        ({"id": "t4", "title": "InPrivate Window", "url": "https://example.com", "incognito": True}, None, "incognito"),
+        ({"id": "t6", "title": "Vault", "url": "https://vault.bitwarden.com"}, None, "denylist"),
         ({"id": "t5", "title": "Payroll", "url": "https://payroll.internal.example/me"}, ["payroll.internal.example"], "denylist"),
     ],
 )
@@ -347,7 +380,7 @@ def test_browser_observe_refuses_sensitive_and_incognito_tabs(tmp_path, tab, ext
         if extra_denylist is not None:
             params["denylist"] = extra_denylist
         with pytest.raises(AmplifierReachError) as redacted:
-            engine.call("browser.observe", params)
+            engine.call("browser.observe", params, access_mode="observe-only")
         assert redacted.value.code == "sensitive_target_redacted"
         assert redacted.value.details["effect"] == "none"
         assert redacted.value.details["reason"] == expected_reason
@@ -369,7 +402,7 @@ def test_browser_observe_redacts_post_navigation_sensitive_result(tmp_path):
     engine.browser = browser
     try:
         with pytest.raises(AmplifierReachError) as redacted:
-            engine.call("browser.observe", {"target": "t1"})
+            engine.call("browser.observe", {"target": "t1"}, access_mode="observe-only")
         assert redacted.value.code == "sensitive_target_redacted"
         assert redacted.value.details["effect"] == "none"
     finally:
@@ -400,7 +433,7 @@ def test_display_and_region_observe_forwards_exclusions_accessibility_and_combin
         for app in DEFAULT_SENSITIVE_APPS:
             assert app in call["denylist"]
         for pattern in DEFAULT_SENSITIVE_TITLE_PATTERNS:
-            assert pattern in call["denylist"]
+            assert "title:" + pattern in call["denylist"]
         assert "customsecretapp" in call["denylist"]
         assert "payroll.example" in call["denylist"]
 
@@ -423,6 +456,138 @@ def test_display_and_region_observe_forwards_exclusions_accessibility_and_combin
         with pytest.raises(AmplifierReachError) as bad_exclude:
             engine.call("desktop.observe", {"target": {"kind": "display"}, "exclude_window_ids": [True]})
         assert bad_exclude.value.code == "invalid_request"
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("mode", ["full-computer", "browser-only", "observe-only"])
+@pytest.mark.parametrize("url", [
+    "https://docs.example.com/search?q=bitwarden",
+    "https://docs.example.com/bitwarden.com/vault",
+    "https://notbitwarden.com/",
+    "https://bitwarden.com.example.com/",
+])
+def test_browser_observe_does_not_match_query_path_page_title_or_unrelated_host(tmp_path, mode, url):
+    tab = {"id": "docs", "title": "How to choose strong passwords", "url": url}
+    engine = Engine(tmp_path, RecordingNative())
+    engine.browser = RecordingBrowser([tab])
+    try:
+        assert engine.call("browser.observe", {"target": "docs"}, access_mode=mode)["title"] == tab["title"]
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("mode", ["full-computer", "browser-only"])
+@pytest.mark.parametrize("url", [
+    "https://login.microsoftonline.com/common/oauth2",
+    "https://accounts.google.com/v3/signin",
+    "https://vault.bitwarden.com/",
+])
+def test_existing_browser_modes_have_no_new_builtin_refusals(tmp_path, mode, url):
+    tab = {"id": "signin", "title": "How to choose strong passwords", "url": url, "incognito": True}
+    engine = Engine(tmp_path, RecordingNative())
+    engine.browser = RecordingBrowser([tab])
+    try:
+        assert engine.call("browser.observe", {"target": "signin"}, access_mode=mode)["url"] == url
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("mode", ["full-computer", "browser-only", "observe-only"])
+def test_explicit_browser_host_denylist_applies_in_every_mode(tmp_path, mode):
+    tab = {"id": "payroll", "title": "Payroll", "url": "https://team.payroll.example.com/"}
+    engine = Engine(tmp_path, RecordingNative())
+    engine.browser = RecordingBrowser([tab])
+    try:
+        with pytest.raises(AmplifierReachError) as denied:
+            engine.call("browser.observe", {"target": "payroll", "denylist": ["PAYROLL.EXAMPLE.COM"]}, access_mode=mode)
+        assert denied.value.code == "sensitive_target_redacted"
+        assert engine.browser.observe_calls == []
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("mode", ["full-computer", "observe-only"])
+def test_explicit_desktop_app_denylist_is_exact_case_insensitive_and_app_suffix_normalized(tmp_path, mode):
+    native = RecordingNative()
+    engine = Engine(tmp_path, native)
+    try:
+        with pytest.raises(AmplifierReachError) as denied:
+            engine.call("desktop.observe", {"target": native.windows[0], "denylist": ["NOTES.APP"]}, access_mode=mode)
+        assert denied.value.code == "sensitive_target_redacted"
+        engine.call("desktop.observe", {"target": native.windows[0], "denylist": ["note"]}, access_mode=mode)
+        assert len(native.observe_calls) == 1
+    finally:
+        engine.close()
+
+
+def test_full_computer_desktop_has_no_new_default_denylist(tmp_path):
+    native = RecordingNative([{"id": "w1", "app": "Passwords.app", "title": "Privacy & Security"}])
+    engine = Engine(tmp_path, native)
+    try:
+        assert engine.call("desktop.observe", {"target": "w1"})["observed"]
+        assert native.observe_calls[-1]["denylist"] == []
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("app", ["Passwords", "1Password.app", "1Password 7", "Bitwarden"])
+def test_observe_only_sensitive_apps_are_exact_matches(tmp_path, app):
+    native = RecordingNative([{"id": "w1", "app": app, "title": "Vault"}])
+    engine = Engine(tmp_path, native)
+    try:
+        with pytest.raises(AmplifierReachError) as denied:
+            engine.call("desktop.observe", {"target": "w1"}, access_mode="observe-only")
+        assert denied.value.code == "sensitive_target_redacted"
+        # An unrelated app with a similar name/window title is not a vault.
+        engine.call("desktop.observe", {"target": {
+            "id": "w2", "app": app + " Documentation", "title": "How to choose strong passwords",
+        }}, access_mode="observe-only")
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("browser_target", ["tab-1", None, ["tab-1"]])
+def test_browser_observe_defensively_handles_non_dict_result_target(tmp_path, browser_target):
+    engine = Engine(tmp_path, RecordingNative())
+    engine.browser = RecordingBrowser(observed_override={"target": browser_target, "url": "https://docs.example.com"})
+    try:
+        assert engine.call("browser.observe", {"target": "tab-1"}, access_mode="observe-only")["url"] == "https://docs.example.com"
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("backend_platform", ["legacy", "windows", "linux"])
+def test_unsupported_capture_options_fail_closed_and_are_not_advertised(tmp_path, backend_platform):
+    class LegacyBackend:
+        def capabilities(self):
+            return {"platform": backend_platform}
+
+        def observe(self, target, screenshot=True):
+            return {"target": target, "legacy": True}
+
+        def release_inputs(self):
+            pass
+
+    engine = Engine(tmp_path, LegacyBackend())
+    window = {"id": "win-1", "app": "Notes"}
+    try:
+        features = engine.call("system.info")["protocol"]["features"]
+        assert "display-region-capture" not in features
+        assert "overlay-exclusion" not in features
+        assert engine.call("desktop.observe", {"target": window})["legacy"]
+        for params in [
+            {"target": {"kind": "display"}},
+            {"target": {"kind": "region", "rect": {"x": 0, "y": 0, "width": 10, "height": 10}}},
+            {"target": window, "exclude_window_ids": [123]},
+            {"target": window, "exclude_window_ids": []},
+            {"target": window, "denylist": ["Passwords"]},
+            {"target": window, "denylist": []},
+        ]:
+            with pytest.raises(AmplifierReachError) as unsupported:
+                engine.call("desktop.observe", params)
+            assert unsupported.value.code == "unsupported"
+            assert unsupported.value.details["effect"] == "none"
     finally:
         engine.close()
 
