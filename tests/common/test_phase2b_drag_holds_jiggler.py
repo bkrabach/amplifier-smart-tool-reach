@@ -49,6 +49,20 @@ class RecordingBackend:
         pass
 
 
+class WindowsLikeBackend(RecordingBackend):
+    """Legacy Windows coordinate spaces, without any Phase 2b capabilities."""
+
+    def __init__(self):
+        super().__init__(modern=False)
+
+    def action(self, target, action, params):
+        if action not in {"click", "move", "scroll", "drag"}:
+            raise AssertionError("Unexpected Windows pointer action")
+        if params.get("coordinate_space", "window") not in {"window", "screen"}:
+            raise AssertionError("Not a legacy Windows coordinate space")
+        return super().action(target, action, params)
+
+
 class Phase2bInputTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="reach-phase2b-test-")
@@ -140,16 +154,50 @@ class Phase2bInputTests(unittest.TestCase):
                                          "coordinate_space": "display"}),
                                ("drag", {"x": 1, "y": 2, "to_x": 3, "to_y": 4,
                                          "jitter_tolerance_px": 2}),
+                               ("drag", {"x": 1, "y": 2, "to_x": 3, "to_y": 4,
+                                         "jitter_tolerance_px": 0}),
                                ("drag", {"x": 1, "y": 2, "to_x": 3, "to_y": 4, "steps": 20})):
             with self.subTest(action=action, params=params):
                 self.refused(action, params, "unsupported")
         cap_calls = self.backend.cap_calls
         for legacy in ({"x": 1, "y": 2, "to_x": 3, "to_y": 4},
-                       {"path": [{"x": 1, "y": 2}, {"x": 3, "y": 4}], "duration": 10},
-                       {"x": 1, "y": 2, "to_x": 3, "to_y": 4, "jitter_tolerance_px": 0}):
+                       {"path": [{"x": 1, "y": 2}, {"x": 3, "y": 4}], "duration": 10}):
             self.call("drag", legacy)
             self.assertEqual(self.backend.calls[-1][2], legacy)
         self.assertEqual(self.backend.cap_calls, cap_calls)
+
+    def test_windows_screen_and_window_actions_pass_through_engine_unchanged(self):
+        self.backend = self.engine.backend = WindowsLikeBackend()
+        for space in ("screen", "window"):
+            for action in ("click", "move", "scroll", "drag"):
+                params = {"coordinate_space": space, "x": 10, "y": 20}
+                if action == "drag":
+                    params.update(to_x=30, to_y=40, duration=0.1)
+                if action == "scroll":
+                    params["delta_y"] = 5
+                with self.subTest(space=space, action=action):
+                    self.assertEqual(self.call(action, params)["result"]["status"], "dispatched")
+                    self.assertEqual(self.backend.calls[-1], (SOURCE, action, params))
+        self.assertEqual(len(self.backend.calls), 8)
+        self.assertEqual(self.backend.cap_calls, 0)
+
+    def test_windows_null_params_pass_through_engine_as_empty_objects(self):
+        self.backend = self.engine.backend = WindowsLikeBackend()
+        for action in ("click", "move", "scroll", "drag"):
+            with self.subTest(action=action):
+                self.assertEqual(self.call(action, None)["result"]["status"], "dispatched")
+                self.assertEqual(self.backend.calls[-1], (SOURCE, action, {}))
+                self.assertEqual(_input_requirements(action, None), set())
+        self.assertEqual(self.backend.cap_calls, 0)
+
+    def test_non_drag_extensions_remain_owned_by_the_backend(self):
+        for action in ("click", "move", "scroll", "keys", "accessibility"):
+            params = {"coordinate_space": "screen", "duration_ms": 0, "steps": -1,
+                      "jitter_tolerance_px": 999, "end_target": "backend-owned"}
+            with self.subTest(action=action):
+                self.call(action, params)
+                self.assertEqual(self.backend.calls[-1], (SOURCE, action, params))
+        self.assertEqual(self.backend.cap_calls, 0)
 
     def test_hold_requires_action_and_feature_not_one_or_the_other(self):
         for caps in ({"leased_hold": True, "actions": []}, {"actions": ["hold"]}):

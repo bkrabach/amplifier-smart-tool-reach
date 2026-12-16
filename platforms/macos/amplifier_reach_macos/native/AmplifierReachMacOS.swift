@@ -430,20 +430,29 @@ func emit(_ event: CGEvent) {
     event.setIntegerValueField(.eventSourceUserData, value: ownTag)
     event.post(tap: .cghidEventTap)
 }
-func releaseInputs(cancel: Bool = true) {
+@discardableResult
+func releaseInputs(cancel: Bool = true) -> [String: Any] {
     locked {
         if cancel { generation &+= 1 }
-        for key in heldKeys { if let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) { emit(e) } }
-        heldKeys.removeAll()
+        for key in heldKeys {
+            if let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) {
+                emit(e)
+                heldKeys.remove(key)
+            }
+        }
         let p = CGEvent(source:nil)?.location ?? .zero
         for button in heldButtons {
             let b: CGMouseButton = button == 1 ? .right : (button == 2 ? .center : .left)
             let type: CGEventType = button == 1 ? .rightMouseUp : (button == 2 ? .otherMouseUp : .leftMouseUp)
-            if let e = CGEvent(mouseEventSource:nil, mouseType:type, mouseCursorPosition:p, mouseButton:b) { emit(e) }
+            if let e = CGEvent(mouseEventSource:nil, mouseType:type, mouseCursorPosition:p, mouseButton:b) {
+                emit(e)
+                heldButtons.remove(button)
+            }
         }
-        heldButtons.removeAll()
         activeInputLease = nil
         pointerJitter = nil
+        return ["released":heldKeys.isEmpty && heldButtons.isEmpty,
+                "unreleased_keys":heldKeys.sorted(), "unreleased_buttons":heldButtons.sorted()]
     }
 }
 func checkInterruption(_ initial: UInt64, _ human: Double) throws {
@@ -891,9 +900,8 @@ func inputInteger(_ params: [String: Any], _ name: String, default fallback: Int
 }
 func boundedInputRequested(_ name: String, _ params: [String: Any]) -> Bool {
     name == "hold" || (name == "drag" && (
-        ["end_target", "duration_ms", "steps", "denylist"].contains { params[$0] != nil }
-        || params["coordinate_space"] as? String == "display"
-        || (params["jitter_tolerance_px"] as? Double ?? 0) > 0))
+        ["end_target", "duration_ms", "steps", "jitter_tolerance_px", "denylist"].contains { params[$0] != nil }
+        || params["coordinate_space"] as? String == "display"))
 }
 struct BoundedInput {
     let duration: Double
@@ -973,10 +981,12 @@ func guardDeniedInput(_ row: [String: Any], _ denylist: [String]) throws {
 func withInputLease<T>(_ duration: Double, _ body: (UUID) throws -> T) rethrows -> T {
     let lease = UUID()
     locked { activeInputLease = lease }
-    let deadman = DispatchWorkItem {
+    let deadman = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInteractive))
+    deadman.schedule(deadline: .now() + duration + 0.25, leeway: .milliseconds(5))
+    deadman.setEventHandler {
         locked { if activeInputLease == lease { releaseInputs() } }
     }
-    DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + duration + 0.25, execute: deadman)
+    deadman.resume()
     defer {
         locked { if activeInputLease == lease { releaseInputs(cancel: false) } }
         deadman.cancel()
@@ -1076,6 +1086,7 @@ func boundedAction(_ target: [String: Any], row: [String: Any], name: String,
         try checkInterruption(initial, human)
         try withInputLease(options.duration) { lease in
             let began = now()
+            var lastTargetCheckTime = began
             try locked {
                 try checkLease(lease, initial, human)
                 if mouse && options.tolerance > 0 { pointerJitter = PointerJitter(anchor: start, tolerance: options.tolerance) }
@@ -1089,7 +1100,12 @@ func boundedAction(_ target: [String: Any], row: [String: Any], name: String,
             }
             if name == "drag" {
                 for index in 1..<path.count {
-                    try guardTargets()
+                    // WindowServer queries are much slower than interpolation.
+                    // Keep cancellation per-event but limit target/denylist IPC.
+                    if now() - lastTargetCheckTime >= 0.025 {
+                        try guardTargets()
+                        lastTargetCheckTime = now()
+                    }
                     try onActiveDisplay(path[index])
                     try locked {
                         try checkLease(lease, initial, human)
@@ -1099,6 +1115,7 @@ func boundedAction(_ target: [String: Any], row: [String: Any], name: String,
                     }
                     try inputPause(until: began+options.duration*Double(index)/Double(options.steps), initial: initial, human: human)
                 }
+                try guardTargets() // Final identity/denylist check before release.
             } else {
                 while now() < began+options.duration {
                     try guardTargets()
@@ -1108,20 +1125,16 @@ func boundedAction(_ target: [String: Any], row: [String: Any], name: String,
             }
         }
         try checkInterruption(initial, human)
+        guard locked({ heldKeys.isEmpty && heldButtons.isEmpty }) else {
+            throw Failure("Could not release all held input; retry cleanup before sending more input", code: "input_cleanup_failed")
+        }
         return ["status":"dispatched", "delivery":"native-hid", "target":target, "input_scope":"desktop"]
     }
 }
 func action(_ target: [String: Any], name: String, params: [String: Any], admitted: UInt64) throws -> [String: Any] {
     guard locked({ generation == admitted }) else { throw Failure("Action cancelled before dispatch") }
-    // Validate new options even for direct helper clients, before resolving a
-    // target or activating an app. Legacy callers take the unchanged path below.
-    if params["jitter_tolerance_px"] != nil {
-        let tolerance = try inputNumber(params, "jitter_tolerance_px")
-        guard (0...8).contains(tolerance) else { throw Failure("jitter_tolerance_px must be 0 to 8", code: "invalid_request") }
-    }
-    if let space = params["coordinate_space"], !(space is String) || !["window", "display"].contains(space as? String ?? "") {
-        throw Failure("coordinate_space must be window or display", code: "invalid_request")
-    }
+    // Validate only new primitives, before resolving a target or activating an
+    // app. All legacy calls retain their owning backend's original semantics.
     if boundedInputRequested(name, params) {
         let options = try BoundedInput(name, params)
         return try boundedAction(target, row: selected(target), name: name, params: params, options: options, admitted: admitted)
@@ -1400,7 +1413,7 @@ func handle(_ request: [String: Any], admitted: UInt64) throws -> Any {
     case "observe": return try observe(target,params:params)
     case "action": return try action(target,name:request["action"] as? String ?? "",params:params,admitted:admitted)
     case "activity": return activity(target)
-    case "release_inputs": releaseInputs(); return ["released":true]
+    case "release_inputs": return releaseInputs()
     default: throw Failure("Unknown native helper method")
     }
 }

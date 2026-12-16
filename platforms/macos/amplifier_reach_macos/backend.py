@@ -248,6 +248,7 @@ class MacOSBackend:
         return "desktop"
 
     def action(self, target: dict, action: str, params: dict) -> dict:
+        params = {} if params is None else params
         if self._cancel.is_set():
             raise RuntimeError("Amplifier Reach action cancelled before dispatch")
         # A configured/packaged helper can be older than this Python adapter.
@@ -280,7 +281,9 @@ class MacOSBackend:
 
     def release_inputs(self) -> None:
         if self._process is not None and self._process.poll() is None:
-            self._request("release_inputs", timeout=5)
+            result = self._request("release_inputs", timeout=5)
+            if result.get("released") is False:
+                raise NativeInputError(f"Native input cleanup is incomplete: {result}", "input_cleanup_failed")
 
     def close(self) -> None:
         process = self._process

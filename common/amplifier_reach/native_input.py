@@ -12,7 +12,7 @@ INPUT_PROTOCOL_FEATURES = (
     "bounded-cross-window-drag", "leased-input-holds", "provenance-jitter-filter",
 )
 INPUT_OPTIONS = frozenset({
-    "end_target", "coordinate_space", "duration_ms", "steps", "jitter_tolerance_px", "denylist",
+    "end_target", "duration_ms", "steps", "jitter_tolerance_px", "denylist",
 })
 
 
@@ -59,11 +59,7 @@ def _hold(arguments):
         _invalid("hold kind must be key or mouse.")
 
 
-def _drag(arguments, space, tolerance):
-    bounded = bool({"end_target", "duration_ms", "steps", "denylist"}.intersection(arguments))
-    bounded = bounded or space == "display" or tolerance > 0
-    if not bounded:
-        return False
+def _drag(arguments):
     if "path" in arguments or "duration" in arguments:
         _invalid("Bounded drag uses endpoints and duration_ms, not legacy path/duration.")
     origin = arguments.get("origin", arguments)
@@ -88,12 +84,16 @@ def _destination(arguments, space):
 
 def input_requirements(action, arguments):
     """Return required capability flags after validating only opt-in extensions."""
+    arguments = {} if arguments is None else arguments
+    # Coordinate spaces such as Windows' "screen" predate these extensions.
+    # The owning backend, not this validator, defines every legacy action.
+    if action != "hold" and not (
+        action == "drag" and isinstance(arguments, dict)
+        and (INPUT_OPTIONS.intersection(arguments) or arguments.get("coordinate_space") == "display")
+    ):
+        return set()
     if not isinstance(arguments, dict):
         _invalid("params must be an object.")
-    if action != "hold" and not INPUT_OPTIONS.intersection(arguments):
-        return set()
-    if action not in ("drag", "hold"):
-        _invalid("Extended input parameters require drag or hold.")
     _integer(arguments, "duration_ms", 50, 5000)
     _integer(arguments, "steps", 2, 120)
     tolerance = arguments.get("jitter_tolerance_px", 0.0)
@@ -112,7 +112,7 @@ def input_requirements(action, arguments):
     if action == "hold":
         _hold(arguments)
         requirements.add("leased_hold")
-    elif _drag(arguments, space, tolerance):
+    elif _drag(arguments):
         requirements.add("bounded_drag")
     if tolerance > 0:
         requirements.add("provenance_jitter_filter")

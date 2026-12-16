@@ -1050,6 +1050,7 @@ class Engine:
         action = params.get("action", "")
         arguments = params.get("params", {})
         if native:
+            arguments = {} if arguments is None else arguments
             if "denylist" in params:
                 if not isinstance(arguments, dict):
                     raise AmplifierReachError(
