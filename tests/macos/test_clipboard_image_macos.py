@@ -335,37 +335,39 @@ class MacOSLiveClipboardHelperTests(unittest.TestCase):
             self.assertNotIn("error", seed)
             seed_cc = seed["result"]["change_count"]
 
-            # Pipeline a large image clipboard_write immediately followed by release_inputs.
-            # PNG decode + LZW TIFF encode takes longer than release_inputs' generation bump,
-            # so the generation fence inside withClipboardLock (or pre-dispatch) must abort
-            # without mutating the isolated test pasteboard.
+            # Pipeline a large image clipboard_write immediately followed by release_inputs
+            # across 8 rounds so both pre-dispatch and inside-clipboardLock fences are exercised
+            # deterministically without ever mutating the isolated test pasteboard.
             big_png_b64 = base64.b64encode(_make_png(2048, 2048)).decode()
-            write_req = json.dumps(
-                {
-                    "id": "cancel-write",
-                    "method": "action",
-                    "target": {},
-                    "action": "clipboard_write",
-                    "params": {"png_base64": big_png_b64},
-                }
-            )
-            release_req = json.dumps({"id": "cancel-release", "method": "release_inputs"})
-            proc.stdin.write(write_req + "\n" + release_req + "\n")
-            proc.stdin.flush()
+            for round_idx in range(8):
+                wid = f"cancel-write-{round_idx}"
+                rid = f"cancel-release-{round_idx}"
+                write_req = json.dumps(
+                    {
+                        "id": wid,
+                        "method": "action",
+                        "target": {},
+                        "action": "clipboard_write",
+                        "params": {"png_base64": big_png_b64},
+                    }
+                )
+                release_req = json.dumps({"id": rid, "method": "release_inputs"})
+                proc.stdin.write(write_req + "\n" + release_req + "\n")
+                proc.stdin.flush()
 
-            replies = {}
-            for _ in range(2):
-                line = proc.stdout.readline()
-                self.assertTrue(line, "helper closed stdout while waiting for replies")
-                parsed = json.loads(line)
-                replies[parsed["id"]] = parsed
+                replies = {}
+                for _ in range(2):
+                    line = proc.stdout.readline()
+                    self.assertTrue(line, "helper closed stdout while waiting for replies")
+                    parsed = json.loads(line)
+                    replies[parsed["id"]] = parsed
 
-            self.assertNotIn("error", replies["cancel-release"])
-            write_reply = replies["cancel-write"]
-            self.assertIn("error", write_reply, f"expected cancelled write error, got {write_reply}")
-            self.assertIn("cancelled", write_reply["error"].lower())
-            if "clipboard write" in write_reply["error"].lower():
-                self.assertEqual(write_reply.get("error_code"), "interrupted")
+                self.assertNotIn("error", replies[rid])
+                write_reply = replies[wid]
+                self.assertIn("error", write_reply, f"round {round_idx}: expected cancelled write error, got {write_reply}")
+                self.assertIn("cancelled", write_reply["error"].lower())
+                if "clipboard write" in write_reply["error"].lower():
+                    self.assertEqual(write_reply.get("error_code"), "interrupted")
 
             after = send(
                 {

@@ -1275,7 +1275,12 @@ class Engine:
                     backend = self.native() if native else self.browsers()
                     observation = unavailable = None
                     try:
-                        if native:
+                        is_display_or_region = (
+                            native
+                            and isinstance(target, dict)
+                            and target.get("kind") in {"display", "region"}
+                        )
+                        if is_display_or_region:
                             reobserve_denylist = (
                                 list(arguments["denylist"])
                                 if isinstance(arguments, dict) and arguments.get("denylist")
@@ -1286,9 +1291,6 @@ class Engine:
                                 if isinstance(arguments, dict) and arguments.get("exclude_window_ids")
                                 else []
                             )
-                            is_display_or_region = (
-                                isinstance(target, dict) and target.get("kind") in {"display", "region"}
-                            )
                             required_filters = set()
                             if reobserve_denylist:
                                 required_filters.add("denylist")
@@ -1297,7 +1299,7 @@ class Engine:
                             observe_kwargs = _observe_kwargs(
                                 backend.observe,
                                 screenshot=True,
-                                accessibility=not is_display_or_region,
+                                accessibility=False,
                                 exclude_window_ids=reobserve_exclude,
                                 denylist=reobserve_denylist,
                                 required=required_filters,

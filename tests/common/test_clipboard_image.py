@@ -306,6 +306,19 @@ class ClipboardImageEngineTests(unittest.TestCase):
         )
         self.assertEqual(legacy.observe_calls, [])
 
+        # Non-capture window actions on legacy-signature Linux/Windows backends retain their
+        # original reobserve_required recovery path (never failing with unsupported on denylist).
+        legacy_window = self._call_action(
+            WINDOW,
+            "click",
+            {"x": 10, "y": 10, "denylist": ["Passwords"], "exclude_window_ids": 5},
+        )["result"]
+        self.assertEqual(legacy_window["status"], "not_started")
+        self.assertEqual(legacy_window["code"], "reobserve_required")
+        self.assertEqual(legacy_window["effect"], "none")
+        self.assertEqual(len(legacy.observe_calls), 1)
+        self.assertEqual(legacy.observe_calls[-1], {"target": WINDOW, "screenshot": True})
+
     def test_catalog_documents_clipboard_image_operations(self):
         desc, args = METHODS["desktop.action"]
         text = desc + " " + " ".join(f"{k}:{v}" for k, v in args.items())
