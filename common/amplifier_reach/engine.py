@@ -184,6 +184,42 @@ def _validate_exclude_window_ids(value):
     return list(value)
 
 
+def _validate_idle_seconds(value):
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise AmplifierReachError(
+            "invalid_request",
+            "idle_seconds must be a finite number between 0 and 10.",
+            details={"effect": "none"},
+        )
+    seconds = float(value)
+    if not 0.0 <= seconds <= 10.0:
+        raise AmplifierReachError(
+            "invalid_request",
+            "idle_seconds must be between 0 and 10.",
+            details={"effect": "none"},
+        )
+    return seconds
+
+
+def _activity_sensor_unavailable(activity, field: str) -> bool:
+    if not isinstance(activity, dict):
+        return True
+    if activity.get("available") is False or activity.get("idle_available") is False:
+        return True
+    for key in ("physical_input_attribution", "source", "sensor", "attribution"):
+        value = activity.get(key)
+        if isinstance(value, str) and "unavailable" in value.lower():
+            return True
+    if activity.get("reason"):
+        return True
+    raw = activity.get(field, activity.get("idle_seconds"))
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        return True
+    return False
+
+
 def _validate_region_target(target):
     rect = target.get("rect")
     if not isinstance(rect, dict):
@@ -575,7 +611,10 @@ class Engine:
         snapshot=None,
         viewer_activity=None,
         browser_activity=False,
+        idle_seconds=None,
     ):
+        required_idle = self.idle_seconds if idle_seconds is None else idle_seconds
+        viewer_idle = max(self.idle_seconds, required_idle)
         start = time.monotonic()
         waited = False
         while True:
@@ -590,7 +629,9 @@ class Engine:
             activity_age = time.monotonic() - max(reported, self._activity.get("device", 0))
             if not native:
                 activity_age = min(activity_age, time.monotonic() - self._activity.get("browser", 0))
-            idle = activity_age
+            viewer_ready = activity_age >= viewer_idle
+            target_ready = True
+            effective_target_idle = required_idle
             if native:
                 backend = self.native()
                 required = (
@@ -601,28 +642,37 @@ class Engine:
                 if required != "none":
                     activity = await self._invoke(backend.activity, target)
                     field = "desktop_idle_seconds" if required == "desktop" else "target_idle_seconds"
-                    idle = min(idle, float(activity.get(field, activity.get("idle_seconds", 0))))
+                    if _activity_sensor_unavailable(activity, field):
+                        # Never let a missing/unavailable idle sensor pass an opt-in
+                        # lower idle threshold (e.g. idle_seconds=0.0): fail closed
+                        # by enforcing the helper's default idle threshold.
+                        effective_target_idle = max(required_idle, self.idle_seconds)
+                        target_ready = effective_target_idle <= 0.0
+                    else:
+                        target_ready = float(activity.get(field, activity.get("idle_seconds", 0))) >= required_idle
             elif browser_activity:
                 page_idle = await self._invoke(self.browsers().target_idle_seconds, target)
                 if page_idle is not None:
-                    idle = min(idle, page_idle)
-            if idle >= self.idle_seconds:
+                    target_ready = page_idle >= required_idle
+            if viewer_ready and target_ready:
                 return waited
             waited = True
             self._indicate("update", "waiting")
+            retry_after = viewer_idle if not viewer_ready else effective_target_idle
             if time.monotonic() - start >= wait_seconds:
                 raise AmplifierReachError(
                     "yielded",
                     "The target is being used. Retry automatically after idle; no new approval is needed.",
                     details={
                         "scope": scope,
-                        "retry_after": self.idle_seconds,
+                        "retry_after": retry_after,
                         "reobserve": True,
                         "effect": "none",
                         "generations": snapshot,
                     },
                 )
-            await asyncio.sleep(min(0.2, self.idle_seconds))
+            sleep_for = min(0.2, retry_after) if retry_after > 0 else 0.05
+            await asyncio.sleep(sleep_for)
 
     async def acall(self, method, params=None, *, request_id=None, access_mode="full-computer"):
         link = self._caller.get()  # set by the link boundary; a call's own steps (a batch) run in the same context
@@ -1049,6 +1099,24 @@ class Engine:
         native = method == "desktop.action"
         action = params.get("action", "")
         arguments = params.get("params", {})
+        idle_seconds = _validate_idle_seconds(params.get("idle_seconds")) if method.endswith("action") else None
+        if method == "browser.action":
+            arguments = {} if arguments is None else arguments
+            if not isinstance(arguments, dict):
+                raise AmplifierReachError(
+                    "invalid_request", "params must be an object.", details={"effect": "none"},
+                )
+            if "idle_seconds" in arguments:
+                nested_idle = _validate_idle_seconds(arguments["idle_seconds"])
+                if idle_seconds is None:
+                    idle_seconds = nested_idle
+            extra_browser_args = {}
+            if idle_seconds is not None:
+                extra_browser_args["idle_seconds"] = idle_seconds
+            if "wait_seconds" in params and "wait_seconds" not in arguments:
+                extra_browser_args["wait_seconds"] = params["wait_seconds"]
+            if extra_browser_args:
+                arguments = {**arguments, **extra_browser_args}
         if native:
             arguments = {} if arguments is None else arguments
             if "denylist" in params:
@@ -1099,6 +1167,7 @@ class Engine:
                 float(params.get("wait_seconds", 10)),
                 snapshot,
                 params.get("viewer_activity"),
+                idle_seconds=idle_seconds,
             )
         async with lock:
             cleanup = method in {"browser.close", "environment.close"}
@@ -1106,7 +1175,15 @@ class Engine:
                 self._check_control(scopes, snapshot)
             if method.endswith("action"):
                 await self._wait_ready(
-                    target, scopes, native, action, arguments, 0, snapshot, params.get("viewer_activity")
+                    target,
+                    scopes,
+                    native,
+                    action,
+                    arguments,
+                    0,
+                    snapshot,
+                    params.get("viewer_activity"),
+                    idle_seconds=idle_seconds,
                 )
             if method == "process.start":
                 # A repeated submission reads the job it already started; it never runs twice.

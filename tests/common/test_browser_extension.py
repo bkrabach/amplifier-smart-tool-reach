@@ -545,3 +545,489 @@ def test_macos_cli_setup_extension_routes_through_running_helper(tmp_path, monke
     result = setup.setup("extension", state_dir=tmp_path)
     assert routed == [("browser.extension.setup", None)]
     assert result == {"extension_directory": str(tmp_path / "ext"), "registered": True}
+
+
+async def test_exchange_long_poll_wakes_immediately_and_preserves_default_and_timeout(tmp_path):
+    import time
+
+    broker = ExtensionBroker(tmp_path)
+    target = {"profile_id": "profile", "connection_id": "one"}
+    # Default wait_ms=0 returns immediately when idle.
+    t0 = time.monotonic()
+    assert hello(broker) == {"commands": [], "cancel": [], "ack": []}
+    assert time.monotonic() - t0 < 0.05
+
+    # Explicit short wait_ms returns empty after timeout when no command arrives.
+    t0 = time.monotonic()
+    timed_out = await asyncio.to_thread(
+        broker.exchange,
+        {"profile_id": "profile", "connection_id": "one", "messages": [], "wait_ms": 80},
+    )
+    elapsed = time.monotonic() - t0
+    assert timed_out == {"commands": [], "cancel": [], "ack": []}
+    assert 0.05 <= elapsed < 0.5
+
+    # Long-poll wakes immediately (<50ms) when a command is enqueued.
+    poll_future = asyncio.create_task(
+        asyncio.to_thread(
+            broker.exchange,
+            {"profile_id": "profile", "connection_id": "one", "messages": [], "wait_ms": 4000},
+        )
+    )
+    await asyncio.sleep(0.03)
+    enqueue_at = time.monotonic()
+    cmd_task = asyncio.create_task(broker.command("tabs", target))
+    reply = await asyncio.wait_for(poll_future, timeout=1.0)
+    wake_latency = time.monotonic() - enqueue_at
+    assert wake_latency < 0.05
+    assert len(reply["commands"]) == 1
+    assert reply["commands"][0]["command"] == "tabs"
+
+    # Resolve the command and confirm immediate wakeup on reply too.
+    cmd_id = reply["commands"][0]["id"]
+    hello(broker, messages=[{"type": "result", "id": cmd_id, "ok": True, "result": ["ok"]}])
+    assert await asyncio.wait_for(cmd_task, timeout=0.5) == ["ok"]
+
+    # Validation of wait_ms and pull.
+    for bad_wait in (True, False, -1, -0.01, float("nan"), float("inf"), "100"):
+        with pytest.raises(ValueError):
+            broker.exchange({"profile_id": "profile", "connection_id": "one", "wait_ms": bad_wait})
+    with pytest.raises(ValueError):
+        broker.exchange({"profile_id": "profile", "connection_id": "one", "pull": "no"})
+    broker.close()
+
+
+async def test_exchange_long_poll_concurrent_push_never_drops_or_duplicates_commands(tmp_path):
+    broker = ExtensionBroker(tmp_path)
+    hello(broker)
+    target = {"profile_id": "profile", "connection_id": "one"}
+
+    # Start a long-poll receiver while pushing messages concurrently.
+    delivered_ids: list[str] = []
+
+    poll_task = asyncio.create_task(
+        asyncio.to_thread(
+            broker.exchange,
+            {"profile_id": "profile", "connection_id": "one", "messages": [], "wait_ms": 4000},
+        )
+    )
+    await asyncio.sleep(0.02)
+
+    # Push-only POST (pull=False) must return barrier ack immediately without consuming commands.
+    push_reply = broker.exchange(
+        {
+            "profile_id": "profile",
+            "connection_id": "one",
+            "messages": [{"type": "barrier", "id": "b1"}],
+            "wait_ms": 0,
+            "pull": False,
+        }
+    )
+    assert push_reply == {"commands": [], "cancel": [], "ack": ["b1"]}
+
+    # Enqueue 3 commands and also race a concurrent pull=True, wait_ms=0 call.
+    cmd_tasks = [asyncio.create_task(broker.command(f"op_{i}", target)) for i in range(3)]
+    concurrent_pull = broker.exchange(
+        {"profile_id": "profile", "connection_id": "one", "messages": [], "wait_ms": 0}
+    )
+    poll_reply = await asyncio.wait_for(poll_task, timeout=1.0)
+
+    for batch in (concurrent_pull["commands"], poll_reply["commands"]):
+        delivered_ids.extend(c["id"] for c in batch)
+
+    # Drain any remaining command (if one arrived right after poll_reply woke).
+    tail = hello(broker)
+    delivered_ids.extend(c["id"] for c in tail["commands"])
+
+    # Every command must be delivered exactly once (no drops, no duplicates).
+    assert len(delivered_ids) == 3
+    assert len(set(delivered_ids)) == 3
+
+    for cid in delivered_ids:
+        broker.exchange(
+            {
+                "profile_id": "profile",
+                "connection_id": "one",
+                "messages": [{"type": "result", "id": cid, "ok": True, "result": cid}],
+                "wait_ms": 0,
+                "pull": False,
+            }
+        )
+    results = await asyncio.wait_for(asyncio.gather(*cmd_tasks), timeout=1.0)
+    assert set(results) == set(delivered_ids)
+    broker.close()
+
+
+async def test_exchange_long_poll_wakes_immediately_on_supersede_and_close(tmp_path):
+    import time
+
+    broker = ExtensionBroker(tmp_path)
+    hello(broker, "one")
+
+    # Superseding connection wakes the waiting old connection immediately with disconnect.
+    old_poll = asyncio.create_task(
+        asyncio.to_thread(
+            broker.exchange,
+            {"profile_id": "profile", "connection_id": "one", "messages": [], "wait_ms": 4000},
+        )
+    )
+    await asyncio.sleep(0.02)
+    t0 = time.monotonic()
+    hello(broker, "two")
+    old_reply = await asyncio.wait_for(old_poll, timeout=1.0)
+    assert time.monotonic() - t0 < 0.05
+    assert old_reply == {"disconnect": True, "reason": "superseded_connection"}
+
+    # Closing the broker wakes the waiting current connection immediately with terminal disconnect.
+    cur_poll = asyncio.create_task(
+        asyncio.to_thread(
+            broker.exchange,
+            {"profile_id": "profile", "connection_id": "two", "messages": [], "wait_ms": 4000},
+        )
+    )
+    await asyncio.sleep(0.02)
+    t0 = time.monotonic()
+    broker.close()
+    cur_reply = await asyncio.wait_for(cur_poll, timeout=1.0)
+    assert time.monotonic() - t0 < 0.05
+    assert cur_reply == {"disconnect": True, "reason": "broker_closed"}
+
+
+async def test_broker_close_is_terminal_for_command_and_exchange(tmp_path):
+    import time
+
+    from amplifier_reach.errors import AmplifierReachError
+
+    broker = ExtensionBroker(tmp_path)
+    hello(broker, "one")
+    target = {"profile_id": "profile", "connection_id": "one"}
+
+    # Queue an outgoing command and then close before it is drained.
+    pending_cmd = asyncio.create_task(broker.command("tabs", target))
+    await asyncio.sleep(0.01)
+    broker.close()
+
+    with pytest.raises(ExtensionError) as cancelled:
+        await pending_cmd
+    assert cancelled.value.code == "human_requested"
+
+    # exchange() after close immediately returns terminal disconnect without draining commands/cancels.
+    t0 = time.monotonic()
+    reply_pull = broker.exchange(
+        {"profile_id": "profile", "connection_id": "one", "messages": [], "wait_ms": 4000, "pull": True}
+    )
+    assert time.monotonic() - t0 < 0.05
+    assert reply_pull == {"disconnect": True, "reason": "broker_closed"}
+
+    reply_push = broker.exchange(
+        {
+            "profile_id": "profile",
+            "connection_id": "one",
+            "messages": [{"type": "barrier", "id": "b1"}],
+            "wait_ms": 0,
+            "pull": False,
+        }
+    )
+    assert reply_push == {"disconnect": True, "reason": "broker_closed"}
+
+    # command() after close immediately raises AmplifierReachError("browser_disconnected", ...).
+    with pytest.raises(AmplifierReachError) as closed_err:
+        await broker.command("tabs", target)
+    assert closed_err.value.code == "browser_disconnected"
+
+
+def test_browser_host_eof_drains_queued_messages_before_clean_exit(tmp_path):
+    import http.server
+    import subprocess
+    import sys
+
+    from amplifier_reach.browser_host import host_launcher
+
+    if sys.platform == "win32":
+        pytest.skip("POSIX shim qualification; Windows console launcher qualified in package tests")
+
+    broker = ExtensionBroker(tmp_path)
+    recorded_payloads: list[dict] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            if not broker.authorize(token):
+                self.send_error(401)
+                return
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            recorded_payloads.append(data)
+            result = broker.exchange(data)
+            body = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    broker.configure_url(f"http://127.0.0.1:{server.server_port}")
+    launcher = host_launcher(tmp_path, sys.executable, tmp_path)
+
+    # Pre-pack hello + inventory + evidence frames and close stdin immediately (EOF).
+    stdin_buf = io.BytesIO()
+    write_frame(stdin_buf, {"type": "hello", "profile_id": "profile", "connection_id": "eof-drain"})
+    write_frame(stdin_buf, {"type": "inventory", "tabs": [{"tab_id": 42, "window_id": 1}]})
+    write_frame(stdin_buf, {"type": "evidence", "kind": "snapshot", "data": {"final": True}})
+    try:
+        completed = subprocess.run(
+            [str(launcher), f"chrome-extension://{extension_id()}/"],
+            input=stdin_buf.getvalue(),
+            capture_output=True,
+            timeout=5,
+        )
+        assert completed.returncode == 0
+        # All queued messages must have been drained via push (wait_ms=0, pull=False) before exit.
+        assert any(t["tab_id"] == 42 for t in broker.targets())
+        retained = broker.retained("profile")["events"]
+        assert len(retained) == 1
+        assert retained[0]["data"] == {"final": True}
+        pushes = [p for p in recorded_payloads if p.get("messages")]
+        assert pushes
+        assert all(p.get("wait_ms") == 0 and p.get("pull") is False for p in pushes)
+    finally:
+        broker.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_browser_host_failed_stdout_write_terminates_cleanly_without_hanging(tmp_path, monkeypatch):
+    import http.server
+    import sys
+
+    from amplifier_reach import browser_host
+
+    broker = ExtensionBroker(tmp_path)
+    polled = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if data.get("pull", True):
+                polled.set()
+                body = json.dumps({"commands": [{"id": "cmd1", "command": "tabs"}], "cancel": [], "ack": []}).encode()
+            else:
+                body = json.dumps({"commands": [], "cancel": [], "ack": []}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    broker.configure_url(f"http://127.0.0.1:{server.server_port}")
+
+    # Keep stdin open after hello so main() only exits if poller's write failure wakes it.
+    hello_buf = io.BytesIO()
+    write_frame(hello_buf, {"type": "hello", "profile_id": "profile", "connection_id": "broken-stdout"})
+    hello_bytes = hello_buf.getvalue()
+    release_stdin = threading.Event()
+
+    class BlockingStdinBuffer:
+        def __init__(self):
+            self._pos = 0
+
+        def read(self, n):
+            if self._pos < len(hello_bytes):
+                chunk = hello_bytes[self._pos : self._pos + n]
+                self._pos += len(chunk)
+                return chunk
+            release_stdin.wait(timeout=3.0)
+            return b""
+
+    class BrokenStdoutBuffer:
+        def write(self, _data):
+            raise BrokenPipeError("stdout closed")
+
+        def flush(self):
+            raise BrokenPipeError("stdout closed")
+
+    class FakeStream:
+        def __init__(self, buf):
+            self.buffer = buf
+
+    monkeypatch.setattr(sys, "stdin", FakeStream(BlockingStdinBuffer()))
+    monkeypatch.setattr(sys, "stdout", FakeStream(BrokenStdoutBuffer()))
+
+    result_box: list[int] = []
+    host_thread = threading.Thread(
+        target=lambda: result_box.append(
+            browser_host.main(state_dir=tmp_path, origin=f"chrome-extension://{extension_id()}/")
+        ),
+        daemon=True,
+    )
+    try:
+        host_thread.start()
+        host_thread.join(timeout=2.0)
+        assert polled.is_set()
+        assert not host_thread.is_alive(), "browser_host.main hung after poller stdout write failure"
+        assert result_box == [1]
+    finally:
+        release_stdin.set()
+        host_thread.join(timeout=2.0)
+        broker.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_browser_host_instant_empty_replies_do_not_spin_and_disconnect_exits_cleanly(tmp_path):
+    import http.server
+    import subprocess
+    import sys
+    import time
+
+    from amplifier_reach.browser_host import host_launcher
+
+    if sys.platform == "win32":
+        pytest.skip("POSIX shim qualification; Windows console launcher qualified in package tests")
+
+    broker = ExtensionBroker(tmp_path)
+    poll_count = 0
+    disconnect_now = threading.Event()
+    count_lock = threading.Lock()
+
+    class FastEmptyHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            nonlocal poll_count
+            _ = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if disconnect_now.is_set():
+                result = {"disconnect": True, "reason": "broker_closed"}
+            else:
+                with count_lock:
+                    poll_count += 1
+                # Simulate an older helper that ignores wait_ms and returns empty immediately.
+                result = {"commands": [], "cancel": [], "ack": []}
+            body = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FastEmptyHandler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    broker.configure_url(f"http://127.0.0.1:{server.server_port}")
+    launcher = host_launcher(tmp_path, sys.executable, tmp_path)
+    process = subprocess.Popen(
+        [str(launcher), f"chrome-extension://{extension_id()}/"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        write_frame(process.stdin, {"type": "hello", "profile_id": "profile", "connection_id": "spin-test"})
+        time.sleep(0.25)
+        with count_lock:
+            observed_polls = poll_count
+        # With the 0.05s spin guard, 0.25s produces at most ~6-8 polls (not hundreds/thousands).
+        assert 1 <= observed_polls <= 10, f"expected bounded polls under spin guard, got {observed_polls}"
+
+        # Broker-initiated disconnect emits one disconnect frame and stops cleanly (exit code 0).
+        disconnect_now.set()
+        frame = read_frame(process.stdout)
+        assert frame == {"disconnect": True, "reason": "broker_closed"}
+        assert read_frame(process.stdout) is None
+        assert process.wait(timeout=3) == 0
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.communicate(timeout=5)
+        broker.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+async def test_browser_host_pushes_incoming_messages_immediately_without_poll_delay(tmp_path):
+    import http.server
+    import subprocess
+    import sys
+    import time
+
+    from amplifier_reach.browser_host import host_launcher
+
+    if sys.platform == "win32":
+        pytest.skip("POSIX shim qualification; Windows console launcher qualified in package tests")
+    broker = ExtensionBroker(tmp_path)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            if not broker.authorize(token):
+                self.send_error(401)
+                return
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            result = broker.exchange(data)
+            body = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    broker.configure_url(f"http://127.0.0.1:{server.server_port}")
+    launcher = host_launcher(tmp_path, sys.executable, tmp_path)
+    process = subprocess.Popen(
+        [str(launcher), f"chrome-extension://{extension_id()}/"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        write_frame(process.stdin, {"type": "hello", "profile_id": "profile", "connection_id": "fast"})
+        write_frame(process.stdin, {"type": "inventory", "tabs": [{"tab_id": 11, "window_id": 1}]})
+        for _ in range(100):
+            if broker.targets():
+                break
+            await asyncio.sleep(0.01)
+        assert broker.targets()
+
+        # Run 3 back-to-back round-trips; with 200ms polling sleep each would take >=200-400ms.
+        # With long-poll + immediate push, all 3 combined must finish well under 300ms.
+        t0 = time.monotonic()
+        for seq in range(3):
+            task = asyncio.create_task(broker.command("tabs", broker.targets()[0]))
+            reply = await asyncio.wait_for(asyncio.to_thread(read_frame, process.stdout), 2)
+            assert len(reply["commands"]) == 1
+            cmd = reply["commands"][0]
+            write_frame(
+                process.stdin,
+                {"type": "result", "id": cmd["id"], "ok": True, "result": [{"seq": seq}]},
+            )
+            assert await asyncio.wait_for(task, 2) == [{"seq": seq}]
+        total_elapsed = time.monotonic() - t0
+        assert total_elapsed < 0.3, f"3 round-trips took {total_elapsed:.3f}s; expected <0.3s without 200ms sleep"
+    finally:
+        broker.close()
+        process.terminate()
+        process.communicate(timeout=5)
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
