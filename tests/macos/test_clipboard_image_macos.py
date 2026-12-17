@@ -1,6 +1,7 @@
 """macOS backend and compiled Swift helper tests for clipboard image and capture support."""
 
 import base64
+import concurrent.futures
 import hashlib
 import os
 import struct
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 import zlib
 from pathlib import Path
 from unittest.mock import patch
@@ -127,18 +129,22 @@ class MacOSLiveClipboardHelperTests(unittest.TestCase):
                 raise AssertionError(f"{name}: {result.stderr}")
             cls.binaries[name] = binary
 
+    def _helper_env(self) -> dict[str, str]:
+        return {
+            "AMPLIFIER_REACH_MACOS_HELPER": str(self.binaries["native"]),
+            "AMPLIFIER_REACH_TEST_PASTEBOARD": f"com.amplifier.reach.test.{os.getpid()}.{uuid.uuid4().hex}",
+        }
+
     def test_live_helper_clipboard_write_and_read_image(self):
         state_dir = self.path / "state-write"
-        with patch.dict(os.environ, {"AMPLIFIER_REACH_MACOS_HELPER": str(self.binaries["native"])}):
+        with patch.dict(os.environ, self._helper_env()):
             backend = MacOSBackend(state_dir)
-            prior_text = None
             try:
                 caps = backend.capabilities()
                 self.assertIs(caps.get("clipboard_image"), True)
                 self.assertIn("clipboard_capture", caps.get("actions", []))
 
                 before = backend.action({}, "clipboard_read", {})
-                prior_text = before.get("text", "")
                 self.assertEqual(before["status"], "completed")
                 self.assertEqual(before["delivery"], "pasteboard")
                 self.assertIsInstance(before["change_count"], int)
@@ -160,6 +166,7 @@ class MacOSLiveClipboardHelperTests(unittest.TestCase):
                 self.assertIs(readback["has_image"], True)
                 self.assertEqual(readback["image_width"], 14)
                 self.assertEqual(readback["image_height"], 9)
+                self.assertEqual(readback["change_count"], wrote["change_count"])
                 self.assertIn("public.png", readback["types"])
                 self.assertIn("public.tiff", readback["types"])
 
@@ -180,6 +187,27 @@ class MacOSLiveClipboardHelperTests(unittest.TestCase):
                 self.assertNotIn("image_width", read_text)
                 self.assertNotIn("image_height", read_text)
 
+                # Exercise concurrent clipboard reads/writes against the isolated test pasteboard.
+                png_b64 = base64.b64encode(png1).decode()
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                    futures = [
+                        pool.submit(
+                            backend.action,
+                            {},
+                            "clipboard_write",
+                            {"png_base64": png_b64} if idx % 2 == 0 else {"text": f"concurrent-{idx}"},
+                        )
+                        if idx % 3 != 2
+                        else pool.submit(backend.action, {}, "clipboard_read", {})
+                        for idx in range(12)
+                    ]
+                    for future in futures:
+                        res = future.result()
+                        self.assertEqual(res["status"], "completed")
+                        self.assertEqual(res["delivery"], "pasteboard")
+                        if res.get("has_image") is True:
+                            self.assertEqual((res["image_width"], res["image_height"]), (14, 9))
+
                 for bad in (
                     {"png_base64": "!!!"},
                     {"png_base64": base64.b64encode(b"not a png").decode()},
@@ -190,39 +218,52 @@ class MacOSLiveClipboardHelperTests(unittest.TestCase):
                         backend.action({}, "clipboard_write", bad)
                     self.assertEqual(caught.exception.code, "invalid_request")
             finally:
-                if prior_text is not None:
-                    backend.action({}, "clipboard_write", {"text": prior_text})
                 backend.close()
 
-    def test_live_helper_clipboard_capture_guards_and_region(self):
-        state_dir = self.path / "state-capture"
-        with patch.dict(os.environ, {"AMPLIFIER_REACH_MACOS_HELPER": str(self.binaries["native"])}):
+    def test_live_helper_clipboard_capture_guards(self):
+        state_dir = self.path / "state-capture-guards"
+        with patch.dict(os.environ, self._helper_env()):
             backend = MacOSBackend(state_dir)
-            prior_text = None
             try:
                 caps = backend.capabilities()
-                prior_text = backend.action({}, "clipboard_read", {}).get("text", "")
-
                 main_display = next(d for d in backend.displays() if d.get("is_main") is True)
                 fx, fy = main_display["frame"]["x"], main_display["frame"]["y"]
-                with self.assertRaises(NativeInputError) as oob:
-                    backend.action(
-                        {
-                            "kind": "region",
-                            "display_id": main_display["display_id"],
-                            "rect": {"x": fx + 999999, "y": fy + 999999, "width": 50, "height": 50},
-                        },
-                        "clipboard_capture",
-                        {},
-                    )
-                self.assertIn("outside the selected display bounds", str(oob.exception))
+
+                if caps.get("region_capture") is True:
+                    with self.assertRaises(NativeInputError) as oob:
+                        backend.action(
+                            {
+                                "kind": "region",
+                                "display_id": main_display["display_id"],
+                                "rect": {"x": fx + 999999, "y": fy + 999999, "width": 50, "height": 50},
+                            },
+                            "clipboard_capture",
+                            {},
+                        )
+                    self.assertIn("outside the selected display bounds", str(oob.exception))
+
+                    with self.assertRaises(NativeInputError) as bad_inc_region:
+                        backend.action(
+                            {"kind": "region", "rect": {"x": fx, "y": fy, "width": 50, "height": 50}},
+                            "clipboard_capture",
+                            {"include_overlays": "true"},
+                        )
+                    self.assertEqual(bad_inc_region.exception.code, "invalid_request")
+                else:
+                    with self.assertRaises(NativeInputError) as unsupported_region:
+                        backend.action(
+                            {
+                                "kind": "region",
+                                "display_id": main_display["display_id"],
+                                "rect": {"x": fx + 10, "y": fy + 10, "width": 50, "height": 50},
+                            },
+                            "clipboard_capture",
+                            {},
+                        )
+                    self.assertEqual(unsupported_region.exception.code, "unsupported")
 
                 with self.assertRaises(NativeInputError) as bad_inc:
-                    backend.action(
-                        {"kind": "region", "rect": {"x": fx, "y": fy, "width": 50, "height": 50}},
-                        "clipboard_capture",
-                        {"include_overlays": "true"},
-                    )
+                    backend.action({}, "clipboard_capture", {"include_overlays": "true"})
                 self.assertEqual(bad_inc.exception.code, "invalid_request")
 
                 for item in backend.targets():
@@ -242,31 +283,49 @@ class MacOSLiveClipboardHelperTests(unittest.TestCase):
                                 "clipboard_capture",
                                 {"exclude_window_ids": [item["window_id"]]},
                             )
-                        self.assertEqual(excluded.exception.code, "sensitive_target_redacted")
+                        expected_code = (
+                            "sensitive_target_redacted"
+                            if caps.get("overlay_exclusion") is True
+                            else "unsupported"
+                        )
+                        self.assertEqual(excluded.exception.code, expected_code)
                         break
-
-                if caps.get("screen_capture"):
-                    cap = backend.action(
-                        {
-                            "kind": "region",
-                            "display_id": main_display["display_id"],
-                            "rect": {"x": fx + 10, "y": fy + 10, "width": 80, "height": 60},
-                        },
-                        "clipboard_capture",
-                        {},
-                    )
-                    self.assertEqual(cap["status"], "completed")
-                    self.assertEqual(cap["delivery"], "pasteboard")
-                    self.assertGreater(cap["width"], 0)
-                    self.assertGreater(cap["height"], 0)
-                    self.assertGreater(cap["bytes"], 0)
-                    rb = backend.action({}, "clipboard_read", {})
-                    self.assertIs(rb["has_image"], True)
-                    self.assertEqual(rb["image_width"], cap["width"])
-                    self.assertEqual(rb["image_height"], cap["height"])
             finally:
-                if prior_text is not None:
-                    backend.action({}, "clipboard_write", {"text": prior_text})
+                backend.close()
+
+    def test_live_helper_clipboard_capture_region(self):
+        state_dir = self.path / "state-capture-region"
+        with patch.dict(os.environ, self._helper_env()):
+            backend = MacOSBackend(state_dir)
+            try:
+                caps = backend.capabilities()
+                if caps.get("region_capture") is not True:
+                    self.skipTest("region_capture requires macOS 14.0 or newer")
+                if not caps.get("screen_capture"):
+                    self.skipTest("Screen Recording not granted to unsigned scratch binary")
+
+                main_display = next(d for d in backend.displays() if d.get("is_main") is True)
+                fx, fy = main_display["frame"]["x"], main_display["frame"]["y"]
+                cap = backend.action(
+                    {
+                        "kind": "region",
+                        "display_id": main_display["display_id"],
+                        "rect": {"x": fx + 10, "y": fy + 10, "width": 80, "height": 60},
+                    },
+                    "clipboard_capture",
+                    {},
+                )
+                self.assertEqual(cap["status"], "completed")
+                self.assertEqual(cap["delivery"], "pasteboard")
+                self.assertGreater(cap["width"], 0)
+                self.assertGreater(cap["height"], 0)
+                self.assertGreater(cap["bytes"], 0)
+                rb = backend.action({}, "clipboard_read", {})
+                self.assertIs(rb["has_image"], True)
+                self.assertEqual(rb["image_width"], cap["width"])
+                self.assertEqual(rb["image_height"], cap["height"])
+                self.assertEqual(rb["change_count"], cap["change_count"])
+            finally:
                 backend.close()
 
 

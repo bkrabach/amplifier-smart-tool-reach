@@ -13,6 +13,7 @@ let ownTag: Int64 = 0x5245414348
 let stateLock = NSRecursiveLock()
 let inputLock = NSLock()
 let outputLock = NSLock()
+private let clipboardLock = NSLock()
 var generation: UInt64 = 0
 var lastHuman = ProcessInfo.processInfo.systemUptime
 var appHuman: [pid_t: Double] = [:]
@@ -672,36 +673,64 @@ func pasteboardImageDimensions(_ pb: NSPasteboard) -> (width: Int, height: Int)?
     }
     return nil
 }
+func withClipboardLock<T>(_ body: () throws -> T) rethrows -> T {
+    clipboardLock.lock()
+    defer { clipboardLock.unlock() }
+    return try body()
+}
+func activePasteboard() -> NSPasteboard {
+    if let raw = ProcessInfo.processInfo.environment["AMPLIFIER_REACH_TEST_PASTEBOARD"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !raw.isEmpty {
+        return NSPasteboard(name: NSPasteboard.Name(rawValue: raw))
+    }
+    return NSPasteboard.general
+}
 func writeImageToPasteboard(_ image: CGImage, pngData: Data) throws -> (changeCount: Int, sha256: String) {
     let tiffData = try encodeTIFF(image)
-    let pb = NSPasteboard.general
-    pb.clearContents()
+    let digest = sha256Hex(pngData)
     let item = NSPasteboardItem()
-    let pngOK = item.setData(pngData, forType: .png)
-    let tiffOK = item.setData(tiffData, forType: .tiff)
-    guard pngOK && tiffOK && pb.writeObjects([item]) else {
+    guard item.setData(pngData, forType: .png) && item.setData(tiffData, forType: .tiff) else {
         throw Failure("Clipboard image write failed")
     }
-    return (pb.changeCount, sha256Hex(pngData))
-}
-func clipboardRead() -> [String: Any] {
-    let pb = NSPasteboard.general
-    let rawTypes = (pb.types ?? []).map { $0.rawValue }
-    let sortedTypes = Array(Set(rawTypes).sorted().prefix(32))
-    let imageSize = pasteboardImageDimensions(pb)
-    var result: [String: Any] = [
-        "status": "completed",
-        "delivery": "pasteboard",
-        "text": pb.string(forType: .string) ?? "",
-        "change_count": pb.changeCount,
-        "types": sortedTypes,
-        "has_image": imageSize != nil,
-    ]
-    if let imageSize {
-        result["image_width"] = imageSize.width
-        result["image_height"] = imageSize.height
+    let changeCount = try withClipboardLock { () -> Int in
+        let pb = activePasteboard()
+        pb.clearContents()
+        guard pb.writeObjects([item]) else {
+            throw Failure("Clipboard image write failed")
+        }
+        return pb.changeCount
     }
-    return result
+    return (changeCount, digest)
+}
+func clipboardRead() throws -> [String: Any] {
+    try withClipboardLock {
+        let pb = activePasteboard()
+        for _ in 0..<3 {
+            let startCount = pb.changeCount
+            let rawTypes = (pb.types ?? []).map { $0.rawValue }
+            let sortedTypes = Array(Set(rawTypes).sorted().prefix(32))
+            let text = pb.string(forType: .string) ?? ""
+            let imageSize = pasteboardImageDimensions(pb)
+            let endCount = pb.changeCount
+            if endCount == startCount {
+                var result: [String: Any] = [
+                    "status": "completed",
+                    "delivery": "pasteboard",
+                    "text": text,
+                    "change_count": endCount,
+                    "types": sortedTypes,
+                    "has_image": imageSize != nil,
+                ]
+                if let imageSize {
+                    result["image_width"] = imageSize.width
+                    result["image_height"] = imageSize.height
+                }
+                return result
+            }
+        }
+        throw Failure("Clipboard changed concurrently while reading; retry clipboard_read", code: "clipboard_changed")
+    }
 }
 func clipboardWrite(_ params: [String: Any]) throws -> [String: Any] {
     let hasText = params["text"] != nil
@@ -715,11 +744,15 @@ func clipboardWrite(_ params: [String: Any]) throws -> [String: Any] {
         guard let text = params["text"] as? String else {
             throw Failure("clipboard_write requires text", code: "invalid_request")
         }
-        NSPasteboard.general.clearContents()
-        guard NSPasteboard.general.setString(text, forType: .string) else {
-            throw Failure("Clipboard write failed")
+        let changeCount = try withClipboardLock { () -> Int in
+            let pb = activePasteboard()
+            pb.clearContents()
+            guard pb.setString(text, forType: .string) else {
+                throw Failure("Clipboard write failed")
+            }
+            return pb.changeCount
         }
-        return ["status": "completed", "delivery": "pasteboard", "change_count": NSPasteboard.general.changeCount]
+        return ["status": "completed", "delivery": "pasteboard", "change_count": changeCount]
     }
     let maxImageBytes = 64 * 1024 * 1024
     let cgImage: CGImage
@@ -1384,7 +1417,7 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
         return try boundedAction(target, row: selected(target), name: name, params: params, options: options, admitted: admitted)
     }
     if name == "clipboard_read" {
-        return clipboardRead()
+        return try clipboardRead()
     }
     if name == "clipboard_write" {
         return try clipboardWrite(params)
