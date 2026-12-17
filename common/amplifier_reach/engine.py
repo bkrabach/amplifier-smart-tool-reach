@@ -1117,14 +1117,85 @@ class Engine:
                 extra_browser_args["wait_seconds"] = params["wait_seconds"]
             if extra_browser_args:
                 arguments = {**arguments, **extra_browser_args}
+        clipboard_capture_display_or_region = False
         if native:
             arguments = {} if arguments is None else arguments
+            if (
+                action in {"clipboard_capture", "clipboard_write"}
+                or any(k in params for k in ("denylist", "exclude_window_ids", "include_overlays"))
+            ) and not isinstance(arguments, dict):
+                raise AmplifierReachError(
+                    "invalid_request", "params must be an object.", details={"effect": "none"},
+                )
             if "denylist" in params:
-                if not isinstance(arguments, dict):
-                    raise AmplifierReachError(
-                        "invalid_request", "params must be an object.", details={"effect": "none"},
-                    )
                 arguments = {**arguments, "denylist": params["denylist"]}
+            if action == "clipboard_capture":
+                if "denylist" in arguments:
+                    arguments = {**arguments, "denylist": _normalize_denylist(arguments["denylist"])}
+                has_include = "include_overlays" in arguments or "include_overlays" in params
+                include_overlays = (
+                    arguments["include_overlays"]
+                    if "include_overlays" in arguments
+                    else params.get("include_overlays", False)
+                )
+                if not isinstance(include_overlays, bool):
+                    raise AmplifierReachError(
+                        "invalid_request",
+                        "include_overlays must be a boolean.",
+                        details={"effect": "none"},
+                    )
+                if has_include:
+                    arguments = {**arguments, "include_overlays": include_overlays}
+                has_exclude = "exclude_window_ids" in arguments or "exclude_window_ids" in params
+                raw_exclude = (
+                    arguments["exclude_window_ids"]
+                    if "exclude_window_ids" in arguments
+                    else params.get("exclude_window_ids")
+                )
+                exclude_window_ids = _validate_exclude_window_ids(raw_exclude) if has_exclude else []
+                if include_overlays:
+                    arguments = {k: v for k, v in arguments.items() if k != "exclude_window_ids"}
+                    effective_exclude = []
+                else:
+                    effective_exclude = exclude_window_ids
+                    if has_exclude:
+                        arguments = {**arguments, "exclude_window_ids": effective_exclude}
+                raw_target = params.get("target")
+                clipboard_capture_display_or_region = (
+                    isinstance(raw_target, dict) and raw_target.get("kind") in {"display", "region"}
+                )
+                if clipboard_capture_display_or_region and raw_target.get("kind") == "region":
+                    _validate_region_target(raw_target)
+                capabilities = await self._native_capabilities()
+                kind = raw_target.get("kind") if clipboard_capture_display_or_region else "window"
+                capture_cap = {"display": "display_capture", "region": "region_capture"}.get(kind)
+                if (
+                    capabilities.get("clipboard_image") is not True
+                    or "clipboard_capture" not in capabilities.get("actions", [])
+                    or (
+                        capture_cap
+                        and (
+                            capabilities.get(capture_cap) is not True
+                            or not callable(getattr(self.native(), "displays", None))
+                        )
+                    )
+                    or (bool(effective_exclude) and capabilities.get("overlay_exclusion") is not True)
+                ):
+                    raise AmplifierReachError(
+                        "unsupported",
+                        "This platform backend does not support the requested clipboard capture.",
+                        details={"effect": "none"},
+                    )
+            elif action == "clipboard_write" and any(
+                arguments.get(key) is not None for key in ("image_path", "png_base64")
+            ):
+                capabilities = await self._native_capabilities()
+                if capabilities.get("clipboard_image") is not True:
+                    raise AmplifierReachError(
+                        "unsupported",
+                        "This platform backend does not support clipboard image writes.",
+                        details={"effect": "none"},
+                    )
             requirements = _input_requirements(action, arguments)
             if requirements:
                 capabilities = await self._native_capabilities()
@@ -1135,9 +1206,13 @@ class Engine:
                         details={"effect": "none"},
                     )
         target = (
-            await self._target(params.get("target"), native)
-            if method.endswith("action")
-            else params.get("target", {})
+            dict(params.get("target"))
+            if clipboard_capture_display_or_region
+            else (
+                await self._target(params.get("target"), native)
+                if method.endswith("action")
+                else params.get("target", {})
+            )
         )
         if not isinstance(target, dict):
             target = {"id": target}

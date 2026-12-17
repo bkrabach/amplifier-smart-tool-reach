@@ -3,6 +3,7 @@ import AppKit
 import ApplicationServices
 import Carbon
 import CoreGraphics
+import CryptoKit
 import ImageIO
 import ScreenCaptureKit
 
@@ -621,6 +622,156 @@ func encodePNG(_ image: CGImage) throws -> Data {
     }
     return data as Data
 }
+func encodeTIFF(_ image: CGImage) throws -> Data {
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, "public.tiff" as CFString, 1, nil) else {
+        throw Failure("Cannot create in-memory TIFF encoder")
+    }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else {
+        throw Failure("In-memory TIFF encoding failed")
+    }
+    return data as Data
+}
+func sha256Hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+func optionalBool(_ params: [String: Any], _ name: String, default fallback: Bool) throws -> Bool {
+    guard let raw = params[name] else { return fallback }
+    guard let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+        throw Failure("\(name) must be a boolean", code: "invalid_request")
+    }
+    return number.boolValue
+}
+func decodeImageData(_ data: Data) -> (image: CGImage, isPNG: Bool)? {
+    guard !data.isEmpty,
+          let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          image.width > 0, image.height > 0 else {
+        return nil
+    }
+    let isPNG = (CGImageSourceGetType(source) as String?) == "public.png"
+    return (image, isPNG)
+}
+func pasteboardImageDimensions(_ pb: NSPasteboard) -> (width: Int, height: Int)? {
+    for type in [NSPasteboard.PasteboardType.png, NSPasteboard.PasteboardType.tiff] {
+        if let data = pb.data(forType: type), let decoded = decodeImageData(data) {
+            return (decoded.image.width, decoded.image.height)
+        }
+    }
+    if let nsImage = NSImage(pasteboard: pb) {
+        for rep in nsImage.representations {
+            if let bitmap = rep as? NSBitmapImageRep, bitmap.pixelsWide > 0, bitmap.pixelsHigh > 0 {
+                return (bitmap.pixelsWide, bitmap.pixelsHigh)
+            }
+        }
+        if let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           cgImage.width > 0, cgImage.height > 0 {
+            return (cgImage.width, cgImage.height)
+        }
+    }
+    return nil
+}
+func writeImageToPasteboard(_ image: CGImage, pngData: Data) throws -> (changeCount: Int, sha256: String) {
+    let tiffData = try encodeTIFF(image)
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    let item = NSPasteboardItem()
+    let pngOK = item.setData(pngData, forType: .png)
+    let tiffOK = item.setData(tiffData, forType: .tiff)
+    guard pngOK && tiffOK && pb.writeObjects([item]) else {
+        throw Failure("Clipboard image write failed")
+    }
+    return (pb.changeCount, sha256Hex(pngData))
+}
+func clipboardRead() -> [String: Any] {
+    let pb = NSPasteboard.general
+    let rawTypes = (pb.types ?? []).map { $0.rawValue }
+    let sortedTypes = Array(Set(rawTypes).sorted().prefix(32))
+    let imageSize = pasteboardImageDimensions(pb)
+    var result: [String: Any] = [
+        "status": "completed",
+        "delivery": "pasteboard",
+        "text": pb.string(forType: .string) ?? "",
+        "change_count": pb.changeCount,
+        "types": sortedTypes,
+        "has_image": imageSize != nil,
+    ]
+    if let imageSize {
+        result["image_width"] = imageSize.width
+        result["image_height"] = imageSize.height
+    }
+    return result
+}
+func clipboardWrite(_ params: [String: Any]) throws -> [String: Any] {
+    let hasText = params["text"] != nil
+    let hasPath = params["image_path"] != nil
+    let hasPNG = params["png_base64"] != nil
+    let providedCount = (hasText ? 1 : 0) + (hasPath ? 1 : 0) + (hasPNG ? 1 : 0)
+    guard providedCount == 1 else {
+        throw Failure("clipboard_write requires exactly one of text, image_path, or png_base64", code: "invalid_request")
+    }
+    if hasText {
+        guard let text = params["text"] as? String else {
+            throw Failure("clipboard_write requires text", code: "invalid_request")
+        }
+        NSPasteboard.general.clearContents()
+        guard NSPasteboard.general.setString(text, forType: .string) else {
+            throw Failure("Clipboard write failed")
+        }
+        return ["status": "completed", "delivery": "pasteboard", "change_count": NSPasteboard.general.changeCount]
+    }
+    let maxImageBytes = 64 * 1024 * 1024
+    let cgImage: CGImage
+    let pngData: Data
+    if hasPath {
+        guard let rawPath = params["image_path"] as? String,
+              !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Failure("clipboard_write image_path must be a non-empty file path", code: "invalid_request")
+        }
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded).resolvingSymlinksInPath()
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true else {
+            throw Failure("clipboard_write image_path must refer to an existing regular file", code: "invalid_request")
+        }
+        let size = values.fileSize ?? 0
+        guard size > 0 && size <= maxImageBytes else {
+            throw Failure("clipboard_write image_path file must be between 1 byte and 64 MiB", code: "invalid_request")
+        }
+        guard let fileData = try? Data(contentsOf: url),
+              let decoded = decodeImageData(fileData) else {
+            throw Failure("clipboard_write image_path is not a valid image file", code: "invalid_request")
+        }
+        cgImage = decoded.image
+        pngData = decoded.isPNG ? fileData : try encodePNG(decoded.image)
+    } else {
+        guard let rawB64 = params["png_base64"] as? String else {
+            throw Failure("clipboard_write png_base64 must be a base64-encoded PNG string", code: "invalid_request")
+        }
+        let trimmed = rawB64.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let rawData = Data(base64Encoded: trimmed),
+              !rawData.isEmpty, rawData.count <= maxImageBytes,
+              let decoded = decodeImageData(rawData),
+              decoded.isPNG else {
+            throw Failure("clipboard_write png_base64 is not a valid PNG image", code: "invalid_request")
+        }
+        cgImage = decoded.image
+        pngData = rawData
+    }
+    let written = try writeImageToPasteboard(cgImage, pngData: pngData)
+    return [
+        "status": "completed",
+        "delivery": "pasteboard",
+        "change_count": written.changeCount,
+        "has_image": true,
+        "image_width": cgImage.width,
+        "image_height": cgImage.height,
+        "bytes": pngData.count,
+        "sha256": written.sha256,
+    ]
+}
 @available(macOS 14.0, *)
 func captureWithScreenCaptureKit<T>(_ operation: @escaping @Sendable () async throws -> T) throws -> T {
     let semaphore = DispatchSemaphore(value: 0)
@@ -674,7 +825,7 @@ func parseRegionRect(_ target: [String: Any]) throws -> CGRect {
     }
     return CGRect(x: x, y: y, width: w, height: h)
 }
-func observeDisplayOrRegion(_ target: [String: Any], kind: String, screenshot: Bool, excludeWindowIDs: Set<Int>, denylist: [String]) throws -> [String: Any] {
+func resolveDisplayOrRegion(_ target: [String: Any], kind: String) throws -> (displayInfo: DisplayInfo, captureOrigin: CGRect) {
     guard #available(macOS 14.0, *) else {
         throw Failure("ScreenCaptureKit display/region capture requires macOS 14.0 or newer", code: "unsupported")
     }
@@ -697,20 +848,17 @@ func observeDisplayOrRegion(_ target: [String: Any], kind: String, screenshot: B
     } else {
         captureOrigin = displayInfo.frame
     }
-    var result: [String: Any] = [
-        "target": target,
-        "observed_at": ISO8601DateFormatter().string(from: Date()),
-        "observation_id": UUID().uuidString,
-        "coordinate_space": "global-screen-points",
-        "geometry": rectJSON(captureOrigin),
-        "display_id": Int(displayInfo.displayID),
-        "scale": displayInfo.scale,
-        "secure_input_active": IsSecureEventInputEnabled(),
-    ]
-    if !screenshot {
-        result["excluded_window_ids"] = Array(excludeWindowIDs).sorted()
-        result["denylist_excluded_count"] = 0
-        return result
+    return (displayInfo, captureOrigin)
+}
+func captureDisplayOrRegionImage(
+    displayInfo: DisplayInfo,
+    captureOrigin: CGRect,
+    isRegion: Bool,
+    excludeWindowIDs: Set<Int>,
+    denylist: [String]
+) throws -> (image: CGImage, excludedIDs: [Int], denylistExcludedCount: Int) {
+    guard #available(macOS 14.0, *) else {
+        throw Failure("ScreenCaptureKit display/region capture requires macOS 14.0 or newer", code: "unsupported")
     }
     guard CGPreflightScreenCaptureAccess() else {
         throw Failure("Screen Recording access is missing. Enable Amplifier Reach in System Settings > Privacy & Security > Screen Recording")
@@ -718,8 +866,7 @@ func observeDisplayOrRegion(_ target: [String: Any], kind: String, screenshot: B
     let targetDisplayID = displayInfo.displayID
     let displayFrame = displayInfo.frame
     let displayScale = displayInfo.scale
-    let isRegion = kind == "region"
-    let (image, excludedIDs, denylistExcludedCount): (CGImage, [Int], Int) = try captureWithScreenCaptureKit {
+    return try captureWithScreenCaptureKit {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let scDisplay = content.displays.first(where: { $0.displayID == targetDisplayID }) else {
             throw Failure("Selected macOS display is unavailable for ScreenCaptureKit capture")
@@ -757,6 +904,32 @@ func observeDisplayOrRegion(_ target: [String: Any], kind: String, screenshot: B
         let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
         return (cgImage, excludedNumbers, deniedCount)
     }
+}
+func observeDisplayOrRegion(_ target: [String: Any], kind: String, screenshot: Bool, excludeWindowIDs: Set<Int>, denylist: [String]) throws -> [String: Any] {
+    let (displayInfo, captureOrigin) = try resolveDisplayOrRegion(target, kind: kind)
+    var result: [String: Any] = [
+        "target": target,
+        "observed_at": ISO8601DateFormatter().string(from: Date()),
+        "observation_id": UUID().uuidString,
+        "coordinate_space": "global-screen-points",
+        "geometry": rectJSON(captureOrigin),
+        "display_id": Int(displayInfo.displayID),
+        "scale": displayInfo.scale,
+        "secure_input_active": IsSecureEventInputEnabled(),
+    ]
+    if !screenshot {
+        result["excluded_window_ids"] = Array(excludeWindowIDs).sorted()
+        result["denylist_excluded_count"] = 0
+        return result
+    }
+    let displayScale = displayInfo.scale
+    let (image, excludedIDs, denylistExcludedCount) = try captureDisplayOrRegionImage(
+        displayInfo: displayInfo,
+        captureOrigin: captureOrigin,
+        isRegion: kind == "region",
+        excludeWindowIDs: excludeWindowIDs,
+        denylist: denylist
+    )
     let bytes = try encodePNG(image)
     result["excluded_window_ids"] = excludedIDs
     result["denylist_excluded_count"] = denylistExcludedCount
@@ -874,6 +1047,77 @@ func observe(_ target: [String: Any], params: [String: Any]) throws -> [String: 
         ]
     }
     return result
+}
+func clipboardCapture(_ target: [String: Any], params: [String: Any]) throws -> [String: Any] {
+    let includeOverlays = try optionalBool(params, "include_overlays", default: false)
+    let excludeWindowIDs: Set<Int> = includeOverlays ? [] : parseExcludeWindowIDs(params)
+    let denylist = parseDenylist(params)
+    let kind = target["kind"] as? String ?? "window"
+    if kind == "display" || kind == "region" {
+        let (displayInfo, captureOrigin) = try resolveDisplayOrRegion(target, kind: kind)
+        let (image, excludedIDs, denylistExcludedCount) = try captureDisplayOrRegionImage(
+            displayInfo: displayInfo,
+            captureOrigin: captureOrigin,
+            isRegion: kind == "region",
+            excludeWindowIDs: excludeWindowIDs,
+            denylist: denylist
+        )
+        let pngData = try encodePNG(image)
+        let written = try writeImageToPasteboard(image, pngData: pngData)
+        return [
+            "status": "completed",
+            "delivery": "pasteboard",
+            "target": target,
+            "geometry": rectJSON(captureOrigin),
+            "display_id": Int(displayInfo.displayID),
+            "scale": displayInfo.scale,
+            "width": image.width,
+            "height": image.height,
+            "bytes": pngData.count,
+            "sha256": written.sha256,
+            "change_count": written.changeCount,
+            "excluded_window_ids": excludedIDs,
+            "denylist_excluded_count": denylistExcludedCount,
+        ]
+    }
+    let row = try selected(target)
+    let ownerName = row[kCGWindowOwnerName as String] as? String ?? ""
+    let windowTitle = row[kCGWindowName as String] as? String ?? ""
+    if isDeniedWindow(ownerName: ownerName, windowTitle: windowTitle, denylist: denylist) {
+        throw Failure("Capture of denylisted window refused", code: "sensitive_target_redacted")
+    }
+    let windowNumberInt = row[kCGWindowNumber as String] as? Int ?? 0
+    if excludeWindowIDs.contains(windowNumberInt) {
+        throw Failure("Selected window is excluded by exclude_window_ids", code: "sensitive_target_redacted")
+    }
+    guard CGPreflightScreenCaptureAccess() else {
+        throw Failure("Screen Recording access is missing. Enable Amplifier Reach in System Settings > Privacy & Security > Screen Recording")
+    }
+    let rowBounds = bounds(row)
+    let displayInfo = displayForRect(rowBounds, in: displayRecords())
+    let scale = displayInfo?.scale ?? 1.0
+    let image = try captureWindow(windowNumberInt, rowBounds: rowBounds, scale: scale)
+    let current = try selected(target)
+    guard bounds(current) == rowBounds else {
+        throw Failure("Window moved during capture; observe and retry")
+    }
+    let pngData = try encodePNG(image)
+    let written = try writeImageToPasteboard(image, pngData: pngData)
+    return [
+        "status": "completed",
+        "delivery": "pasteboard",
+        "target": target,
+        "geometry": rectJSON(rowBounds),
+        "display_id": displayInfo.map { Int($0.displayID) } ?? Int(CGMainDisplayID()),
+        "scale": scale,
+        "width": image.width,
+        "height": image.height,
+        "bytes": pngData.count,
+        "sha256": written.sha256,
+        "change_count": written.changeCount,
+        "excluded_window_ids": [Int](),
+        "denylist_excluded_count": 0,
+    ]
 }
 func point(_ params: [String: Any], _ row: [String: Any], x: String = "x", y: String = "y") throws -> CGPoint {
     guard let px = params[x] as? Double, let py = params[y] as? Double, px.isFinite, py.isFinite else { throw Failure("Pointer coordinates must be finite numbers in window-local points") }
@@ -1140,13 +1384,13 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
         return try boundedAction(target, row: selected(target), name: name, params: params, options: options, admitted: admitted)
     }
     if name == "clipboard_read" {
-        return ["status":"completed","delivery":"pasteboard","text":NSPasteboard.general.string(forType:.string) ?? ""]
+        return clipboardRead()
     }
     if name == "clipboard_write" {
-        guard let text = params["text"] as? String else { throw Failure("clipboard_write requires text") }
-        NSPasteboard.general.clearContents()
-        guard NSPasteboard.general.setString(text,forType:.string) else { throw Failure("Clipboard write failed") }
-        return ["status":"completed","delivery":"pasteboard","change_count":NSPasteboard.general.changeCount]
+        return try clipboardWrite(params)
+    }
+    if name == "clipboard_capture" {
+        return try clipboardCapture(target, params: params)
     }
     if name == "app_open" {
         guard let path = params["path"] as? String, path.hasSuffix(".app"), FileManager.default.fileExists(atPath:path) else { throw Failure("app_open requires the installed .app path") }
@@ -1400,8 +1644,9 @@ func handle(_ request: [String: Any], admitted: UInt64) throws -> Any {
                 "screen_capture":CGPreflightScreenCaptureAccess(),"input_monitoring":eventTap != nil,
                 "secure_input_active":IsSecureEventInputEnabled(),
                 "display_capture":modernCapture,"region_capture":modernCapture,"overlay_exclusion":modernCapture,"secure_text_redaction":true,
+                "clipboard_image":true,
                 "bounded_drag":true,"leased_hold":true,"provenance_jitter_filter":true,
-                "actions":["keys","type","click","hover","move","scroll","drag","hold","accessibility","set_value","app_open","window_focus","window_close","window_minimize","clipboard_read","clipboard_write"],
+                "actions":["keys","type","click","hover","move","scroll","drag","hold","accessibility","set_value","app_open","window_focus","window_close","window_minimize","clipboard_read","clipboard_write","clipboard_capture"],
                 "input_features":["click_count":true,"key_repeat":true,"modifiers":true,"drag_path":true,"scroll_origin":true,"scroll_units":["pixels","lines","wheel_clicks"],"wheel_click_definition":"one Quartz line unit per click","hover":true],
                 "background_actions":["accessibility","set_value","window_close","window_minimize"],
                 "native_input_scope":"desktop","pointer_coordinates":"window-local-points",
