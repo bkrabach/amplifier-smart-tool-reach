@@ -228,9 +228,9 @@ class AtSpiTree:
         return active[0] if active else None
 
     def nodes(
-        self, dest: str, path: str, *, max_depth: int = 12, max_nodes: int = 350, timeout: float = 4.0
+        self, dest: str, path: str, *, max_depth: int = 16, max_nodes: int = 800, timeout: float = 4.0
     ) -> list[dict[str, Any]]:
-        """Breadth-first traversal of accessible UI nodes within one window under a strict deadline."""
+        """Bounded traversal of accessible UI nodes within one window, prioritizing document web content."""
         deadline = time.monotonic() + timeout
         results: list[dict[str, Any]] = []
         queue: list[tuple[str, str, int]] = [(dest, path, 0)]
@@ -249,9 +249,16 @@ class AtSpiTree:
                 if depth >= max_depth or time.monotonic() >= deadline:
                     continue
                 try:
-                    for ch_bus, ch_path in self._get_children(bus, cur_bus, cur_path, deadline):
-                        if (ch_bus, ch_path) not in seen:
-                            queue.append((ch_bus, ch_path, depth + 1))
+                    children = [
+                        (ch_bus, ch_path, depth + 1)
+                        for ch_bus, ch_path in self._get_children(bus, cur_bus, cur_path, deadline)
+                        if (ch_bus, ch_path) not in seen
+                    ]
+                    if node.get("role") == "document web":
+                        # Walk page content immediately before trailing hidden browser toolbar chrome.
+                        queue = children + queue
+                    else:
+                        queue.extend(children)
                 except (DBusError, TimeoutError, OSError):
                     continue
         return results

@@ -63,10 +63,18 @@ def not_finished(reason, *, window_open=False):
     }
 
 
-def start_program(argv):
+def start_program(argv, *, env=None):
     """Start Edge and leave it running; it outlives this call and this helper."""
+    kwargs = {}
+    if env is not None:
+        kwargs["env"] = env
     subprocess.Popen(  # noqa: S603 - a fixed program with a validated profile name and our own file
-        argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        **kwargs,
     )
 
 
@@ -143,8 +151,11 @@ class _Setup:
         return None
 
     async def picker(self, known, window):
-        for target in await self.new_edge_windows(known):
-            if target.get("id") == window.get("id"):
+        is_picker = getattr(self.look, "is_picker_window", self.look.is_edge)
+        for target in await self.targets():
+            if target.get("id") in known or target.get("id") == window.get("id"):
+                continue
+            if not is_picker(target):
                 continue
             nodes = await self.nodes(target)
             if nodes and self.look.folder_picker(nodes):
@@ -248,14 +259,27 @@ class _Setup:
                 continue
             if attempts == 3:
                 return "not_confirmed"
-            attempts += bool(
-                await self.act(
-                    picker,
-                    "ui.set_value",
-                    {"selector": self.look.selector(controls["folder"]), "value": str(self.folder)},
+            if "folder" in controls and "confirm" in controls:
+                delivered = (
+                    await self.act(
+                        picker,
+                        "ui.set_value",
+                        {"selector": self.look.selector(controls["folder"]), "value": str(self.folder)},
+                    )
+                    and await self.act(picker, "ui.invoke", {"selector": self.look.selector(controls["confirm"])})
                 )
-                and await self.act(picker, "ui.invoke", {"selector": self.look.selector(controls["confirm"])})
-            )
+            elif "open_location" in controls:
+                delivered = (
+                    await self.act(picker, "key", {"keys": controls["open_location"]})
+                    and await self.act(picker, "type", {"text": str(self.folder) + "\n"})
+                )
+                if delivered:
+                    await pause(0.8)
+                    if await self.exists(picker):
+                        await self.act(picker, "key", {"keys": controls.get("confirm_key", "Return")})
+            else:
+                delivered = False
+            attempts += bool(delivered)
             await pause(1.0)
         return "computer_in_use" if self.yielded else "timed_out"
 
@@ -293,7 +317,15 @@ class _Setup:
         known = {t.get("id") for t in await self.targets()}
         before = dict(self.connected())
         self.page.write_text(PAGE, encoding="utf-8")
-        start_program(self.look.launch(self.program, self.profile_directory, self.page.as_uri() + "#" + self.marker))
+        argv = self.look.launch(self.program, self.profile_directory, self.page.as_uri() + "#" + self.marker)
+        launch_env = getattr(self.look, "launch_env", None)
+        if callable(launch_env):
+            try:
+                start_program(argv, env=launch_env())
+            except TypeError:
+                start_program(argv)
+        else:
+            start_program(argv)
         window = await self.own_window(known)
         if window is None:
             return not_finished("edge_did_not_open")

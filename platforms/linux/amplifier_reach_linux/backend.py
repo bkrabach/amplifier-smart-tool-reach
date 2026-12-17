@@ -710,9 +710,16 @@ class LinuxBackend:
             return
         if not (target.get("bus") and target.get("path")):
             raise RuntimeError("Wayland window action requires an AT-SPI2 window identity to verify focus.")
+        is_focused = getattr(self._atspi, "is_focused", None)
+        # If the window is already active/focused, do not fail when GTK4 returns NOT_SUPPORTED for GrabFocus.
+        if callable(is_focused):
+            try:
+                if is_focused(target["bus"], target["path"]):
+                    return
+            except Exception:
+                pass
         if not self._atspi.focus(target["bus"], target["path"]):
             raise RuntimeError(f"Could not focus selected Wayland window {target.get('id')}; input was not sent.")
-        is_focused = getattr(self._atspi, "is_focused", None)
         if callable(is_focused) and not is_focused(target["bus"], target["path"]):
             raise RuntimeError(
                 f"Selected Wayland window {target.get('id')} did not become active after GrabFocus; input was not sent."
@@ -725,9 +732,11 @@ class LinuxBackend:
             argv = params.get("argv")
             if not isinstance(argv, list) or not argv:
                 raise ValueError("open requires argv as a nonempty array.")
+            from amplifier_reach_linux.dbus_client import graphical_session_env
+
             proc = subprocess.Popen(
                 argv,
-                env=os.environ.copy(),
+                env=graphical_session_env(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
