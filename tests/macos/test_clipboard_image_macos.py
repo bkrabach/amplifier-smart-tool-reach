@@ -3,6 +3,7 @@
 import base64
 import concurrent.futures
 import hashlib
+import json
 import os
 import struct
 import subprocess
@@ -25,9 +26,12 @@ def _make_png(width: int, height: int) -> bytes:
         crc = zlib.crc32(tag + data) & 0xFFFFFFFF
         return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
 
-    raw = b"".join(b"\x00" + b"\x10\x90\xf0\xff" * width for _ in range(height))
+    row = b"\x00" + b"\x10\x90\xf0\xff" * width
+    compressor = zlib.compressobj(level=1)
+    idat_parts = [compressor.compress(row) for _ in range(height)]
+    idat_parts.append(compressor.flush())
     ihdr = struct.pack("!IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", b"".join(idat_parts)) + chunk(b"IEND", b"")
 
 
 class MacOSClipboardBackendTests(unittest.TestCase):
@@ -179,6 +183,30 @@ class MacOSLiveClipboardHelperTests(unittest.TestCase):
                 self.assertEqual(wrote_file["image_height"], 12)
                 self.assertEqual(wrote_file["sha256"], hashlib.sha256(png2).hexdigest())
 
+                # Verify TIFF representation on pasteboard is LZW-compressed rather than uncompressed.
+                pb_name = os.environ["AMPLIFIER_REACH_TEST_PASTEBOARD"]
+                flat_png = _make_png(512, 512)
+                wrote_flat = backend.action({}, "clipboard_write", {"png_base64": base64.b64encode(flat_png).decode()})
+                self.assertEqual((wrote_flat["image_width"], wrote_flat["image_height"]), (512, 512))
+                tiff_probe = subprocess.run(
+                    [
+                        "/usr/bin/swift",
+                        "-e",
+                        "import AppKit; import Foundation; "
+                        "let pb = NSPasteboard(name: NSPasteboard.Name(ProcessInfo.processInfo.arguments[1])); "
+                        "print(pb.data(forType: .tiff)?.count ?? -1)",
+                        pb_name,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(tiff_probe.returncode, 0, tiff_probe.stderr)
+                tiff_bytes = int(tiff_probe.stdout.strip())
+                # Uncompressed 512x512 RGBA TIFF is >1,048,576 bytes; LZW-compressed flat TIFF is <50 KB.
+                self.assertGreater(tiff_bytes, 0)
+                self.assertLess(tiff_bytes, 100_000)
+
                 wrote_text = backend.action({}, "clipboard_write", {"text": "reach-clipboard-check"})
                 self.assertEqual(wrote_text["status"], "completed")
                 read_text = backend.action({}, "clipboard_read", {})
@@ -211,6 +239,8 @@ class MacOSLiveClipboardHelperTests(unittest.TestCase):
                 for bad in (
                     {"png_base64": "!!!"},
                     {"png_base64": base64.b64encode(b"not a png").decode()},
+                    {"png_base64": base64.b64encode(_make_png(16385, 1)).decode()},
+                    {"png_base64": base64.b64encode(_make_png(9000, 9000)).decode()},
                     {"image_path": str(self.path)},
                     {"text": "a", "png_base64": base64.b64encode(png1).decode()},
                 ):
@@ -219,6 +249,145 @@ class MacOSLiveClipboardHelperTests(unittest.TestCase):
                     self.assertEqual(caught.exception.code, "invalid_request")
             finally:
                 backend.close()
+
+    def test_live_helper_display_id_validation_and_test_pasteboard_prefix(self):
+        state_dir = self.path / "state-validation"
+        with patch.dict(os.environ, self._helper_env()):
+            backend = MacOSBackend(state_dir)
+            try:
+                caps = backend.capabilities()
+                if caps.get("region_capture") is True:
+                    main_display = next(d for d in backend.displays() if d.get("is_main") is True)
+                    fx, fy = main_display["frame"]["x"], main_display["frame"]["y"]
+                    for bad_id in ("999", True, 1.5, -1):
+                        with self.subTest(bad_id=bad_id), self.assertRaises(NativeInputError) as caught:
+                            backend.action(
+                                {
+                                    "kind": "region",
+                                    "display_id": bad_id,
+                                    "rect": {"x": fx, "y": fy, "width": 50, "height": 50},
+                                },
+                                "clipboard_capture",
+                                {},
+                            )
+                        self.assertEqual(caught.exception.code, "invalid_request")
+
+                        with self.subTest(observe_bad_id=bad_id), self.assertRaises(NativeInputError) as obs_caught:
+                            backend.observe({"kind": "display", "display_id": bad_id}, screenshot=False)
+                        self.assertEqual(obs_caught.exception.code, "invalid_request")
+            finally:
+                backend.close()
+
+        # A non-prefixed AMPLIFIER_REACH_TEST_PASTEBOARD must be ignored (read-only check
+        # against NSPasteboard.general without mutating the user's clipboard).
+        general_cc_probe = subprocess.run(
+            ["/usr/bin/swift", "-e", "import AppKit; print(NSPasteboard.general.changeCount)"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(general_cc_probe.returncode, 0, general_cc_probe.stderr)
+        expected_general_cc = int(general_cc_probe.stdout.strip())
+        with patch.dict(
+            os.environ,
+            {
+                "AMPLIFIER_REACH_MACOS_HELPER": str(self.binaries["native"]),
+                "AMPLIFIER_REACH_TEST_PASTEBOARD": "not.a.reach.test.board",
+            },
+        ):
+            backend = MacOSBackend(self.path / "state-bad-pb")
+            try:
+                readback = backend.action({}, "clipboard_read", {})
+                self.assertEqual(readback["change_count"], expected_general_cc)
+            finally:
+                backend.close()
+
+    def test_live_helper_release_inputs_cancels_clipboard_write_without_mutating_pasteboard(self):
+        pb_name = f"com.amplifier.reach.test.{os.getpid()}.{uuid.uuid4().hex}"
+        env = dict(os.environ)
+        env["AMPLIFIER_REACH_TEST_PASTEBOARD"] = pb_name
+        proc = subprocess.Popen(
+            [str(self.binaries["native"])],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+            env=env,
+        )
+        try:
+            def send(req: dict) -> dict:
+                proc.stdin.write(json.dumps(req) + "\n")
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+                self.assertTrue(line, "helper closed stdout unexpectedly")
+                return json.loads(line)
+
+            seed = send(
+                {
+                    "id": "seed",
+                    "method": "action",
+                    "target": {},
+                    "action": "clipboard_write",
+                    "params": {"text": "sentinel-before-cancel"},
+                }
+            )
+            self.assertNotIn("error", seed)
+            seed_cc = seed["result"]["change_count"]
+
+            # Pipeline a large image clipboard_write immediately followed by release_inputs.
+            # PNG decode + LZW TIFF encode takes longer than release_inputs' generation bump,
+            # so the generation fence inside withClipboardLock (or pre-dispatch) must abort
+            # without mutating the isolated test pasteboard.
+            big_png_b64 = base64.b64encode(_make_png(2048, 2048)).decode()
+            write_req = json.dumps(
+                {
+                    "id": "cancel-write",
+                    "method": "action",
+                    "target": {},
+                    "action": "clipboard_write",
+                    "params": {"png_base64": big_png_b64},
+                }
+            )
+            release_req = json.dumps({"id": "cancel-release", "method": "release_inputs"})
+            proc.stdin.write(write_req + "\n" + release_req + "\n")
+            proc.stdin.flush()
+
+            replies = {}
+            for _ in range(2):
+                line = proc.stdout.readline()
+                self.assertTrue(line, "helper closed stdout while waiting for replies")
+                parsed = json.loads(line)
+                replies[parsed["id"]] = parsed
+
+            self.assertNotIn("error", replies["cancel-release"])
+            write_reply = replies["cancel-write"]
+            self.assertIn("error", write_reply, f"expected cancelled write error, got {write_reply}")
+            self.assertIn("cancelled", write_reply["error"].lower())
+            if "clipboard write" in write_reply["error"].lower():
+                self.assertEqual(write_reply.get("error_code"), "interrupted")
+
+            after = send(
+                {
+                    "id": "verify",
+                    "method": "action",
+                    "target": {},
+                    "action": "clipboard_read",
+                    "params": {},
+                }
+            )
+            self.assertNotIn("error", after)
+            self.assertEqual(after["result"]["text"], "sentinel-before-cancel")
+            self.assertIs(after["result"]["has_image"], False)
+            self.assertEqual(after["result"]["change_count"], seed_cc)
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+            proc.wait(timeout=5)
 
     def test_live_helper_clipboard_capture_guards(self):
         state_dir = self.path / "state-capture-guards"

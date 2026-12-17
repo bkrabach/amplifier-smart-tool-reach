@@ -624,15 +624,11 @@ func encodePNG(_ image: CGImage) throws -> Data {
     return data as Data
 }
 func encodeTIFF(_ image: CGImage) throws -> Data {
-    let data = NSMutableData()
-    guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, "public.tiff" as CFString, 1, nil) else {
-        throw Failure("Cannot create in-memory TIFF encoder")
-    }
-    CGImageDestinationAddImage(destination, image, nil)
-    guard CGImageDestinationFinalize(destination) else {
+    let rep = NSBitmapImageRep(cgImage: image)
+    guard let data = rep.tiffRepresentation(using: .lzw, factor: 0.0), !data.isEmpty else {
         throw Failure("In-memory TIFF encoding failed")
     }
-    return data as Data
+    return data
 }
 func sha256Hex(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -644,11 +640,30 @@ func optionalBool(_ params: [String: Any], _ name: String, default fallback: Boo
     }
     return number.boolValue
 }
+let maxImageDimension = 16384
+let maxImagePixels = 64_000_000
+func imageDimensionsWithinLimit(width: Int, height: Int) -> Bool {
+    guard width > 0, height > 0,
+          width <= maxImageDimension, height <= maxImageDimension else {
+        return false
+    }
+    let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+    return !overflow && pixels <= maxImagePixels
+}
 func decodeImageData(_ data: Data) -> (image: CGImage, isPNG: Bool)? {
     guard !data.isEmpty,
-          let source = CGImageSourceCreateWithData(data as CFData, nil),
-          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-          image.width > 0, image.height > 0 else {
+          let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+        return nil
+    }
+    if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+       let pw = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+       let ph = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue {
+        guard imageDimensionsWithinLimit(width: pw, height: ph) else {
+            return nil
+        }
+    }
+    guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          imageDimensionsWithinLimit(width: image.width, height: image.height) else {
         return nil
     }
     let isPNG = (CGImageSourceGetType(source) as String?) == "public.png"
@@ -678,15 +693,32 @@ func withClipboardLock<T>(_ body: () throws -> T) rethrows -> T {
     defer { clipboardLock.unlock() }
     return try body()
 }
-func activePasteboard() -> NSPasteboard {
+private let testPasteboardPrefix = "com.amplifier.reach.test."
+func testPasteboardName() -> NSPasteboard.Name? {
     if let raw = ProcessInfo.processInfo.environment["AMPLIFIER_REACH_TEST_PASTEBOARD"]?
         .trimmingCharacters(in: .whitespacesAndNewlines),
-       !raw.isEmpty {
-        return NSPasteboard(name: NSPasteboard.Name(rawValue: raw))
+       raw.hasPrefix(testPasteboardPrefix),
+       raw.count > testPasteboardPrefix.count {
+        return NSPasteboard.Name(rawValue: raw)
+    }
+    return nil
+}
+func activePasteboard() -> NSPasteboard {
+    if let name = testPasteboardName() {
+        return NSPasteboard(name: name)
     }
     return NSPasteboard.general
 }
-func writeImageToPasteboard(_ image: CGImage, pngData: Data) throws -> (changeCount: Int, sha256: String) {
+func releaseTestPasteboardIfConfigured() {
+    guard let name = testPasteboardName() else { return }
+    withClipboardLock {
+        NSPasteboard(name: name).releaseGlobally()
+    }
+}
+func writeImageToPasteboard(_ image: CGImage, pngData: Data, admitted: UInt64) throws -> (changeCount: Int, sha256: String) {
+    guard imageDimensionsWithinLimit(width: image.width, height: image.height) else {
+        throw Failure("Image dimensions exceed safety limits (\(maxImageDimension)px max side, \(maxImagePixels) max pixels)", code: "invalid_request")
+    }
     let tiffData = try encodeTIFF(image)
     let digest = sha256Hex(pngData)
     let item = NSPasteboardItem()
@@ -694,12 +726,19 @@ func writeImageToPasteboard(_ image: CGImage, pngData: Data) throws -> (changeCo
         throw Failure("Clipboard image write failed")
     }
     let changeCount = try withClipboardLock { () -> Int in
+        guard locked({ generation == admitted }) else {
+            throw Failure("Action cancelled before clipboard write", code: "interrupted")
+        }
         let pb = activePasteboard()
-        pb.clearContents()
+        let afterClear = pb.clearContents()
         guard pb.writeObjects([item]) else {
             throw Failure("Clipboard image write failed")
         }
-        return pb.changeCount
+        let finalCount = pb.changeCount
+        guard finalCount == afterClear else {
+            throw Failure("Clipboard changed concurrently during write; retry clipboard write", code: "clipboard_changed")
+        }
+        return finalCount
     }
     return (changeCount, digest)
 }
@@ -732,7 +771,7 @@ func clipboardRead() throws -> [String: Any] {
         throw Failure("Clipboard changed concurrently while reading; retry clipboard_read", code: "clipboard_changed")
     }
 }
-func clipboardWrite(_ params: [String: Any]) throws -> [String: Any] {
+func clipboardWrite(_ params: [String: Any], admitted: UInt64) throws -> [String: Any] {
     let hasText = params["text"] != nil
     let hasPath = params["image_path"] != nil
     let hasPNG = params["png_base64"] != nil
@@ -745,12 +784,19 @@ func clipboardWrite(_ params: [String: Any]) throws -> [String: Any] {
             throw Failure("clipboard_write requires text", code: "invalid_request")
         }
         let changeCount = try withClipboardLock { () -> Int in
+            guard locked({ generation == admitted }) else {
+                throw Failure("Action cancelled before clipboard write", code: "interrupted")
+            }
             let pb = activePasteboard()
-            pb.clearContents()
+            let afterClear = pb.clearContents()
             guard pb.setString(text, forType: .string) else {
                 throw Failure("Clipboard write failed")
             }
-            return pb.changeCount
+            let finalCount = pb.changeCount
+            guard finalCount == afterClear else {
+                throw Failure("Clipboard changed concurrently during write; retry clipboard write", code: "clipboard_changed")
+            }
+            return finalCount
         }
         return ["status": "completed", "delivery": "pasteboard", "change_count": changeCount]
     }
@@ -793,7 +839,7 @@ func clipboardWrite(_ params: [String: Any]) throws -> [String: Any] {
         cgImage = decoded.image
         pngData = rawData
     }
-    let written = try writeImageToPasteboard(cgImage, pngData: pngData)
+    let written = try writeImageToPasteboard(cgImage, pngData: pngData, admitted: admitted)
     return [
         "status": "completed",
         "delivery": "pasteboard",
@@ -858,12 +904,27 @@ func parseRegionRect(_ target: [String: Any]) throws -> CGRect {
     }
     return CGRect(x: x, y: y, width: w, height: h)
 }
+func parseOptionalDisplayID(_ target: [String: Any]) throws -> CGDirectDisplayID {
+    guard let raw = target["display_id"], !(raw is NSNull) else {
+        return CGMainDisplayID()
+    }
+    guard let number = raw as? NSNumber,
+          CFGetTypeID(number) != CFBooleanGetTypeID(),
+          !["d", "f"].contains(String(cString: number.objCType)) else {
+        throw Failure("display_id must be a non-negative integer", code: "invalid_request")
+    }
+    let value = number.int64Value
+    guard value >= 0, value <= Int64(UInt32.max) else {
+        throw Failure("display_id must be a valid unsigned 32-bit integer", code: "invalid_request")
+    }
+    return CGDirectDisplayID(value)
+}
 func resolveDisplayOrRegion(_ target: [String: Any], kind: String) throws -> (displayInfo: DisplayInfo, captureOrigin: CGRect) {
     guard #available(macOS 14.0, *) else {
         throw Failure("ScreenCaptureKit display/region capture requires macOS 14.0 or newer", code: "unsupported")
     }
     let allDisplays = displayRecords()
-    let requestedID = (target["display_id"] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    let requestedID = try parseOptionalDisplayID(target)
     guard let displayInfo = allDisplays.first(where: { $0.displayID == requestedID }) else {
         throw Failure("Selected macOS display_id \(requestedID) was not found; refresh displays with desktop.displays")
     }
@@ -1081,13 +1142,16 @@ func observe(_ target: [String: Any], params: [String: Any]) throws -> [String: 
     }
     return result
 }
-func clipboardCapture(_ target: [String: Any], params: [String: Any]) throws -> [String: Any] {
+func clipboardCapture(_ target: [String: Any], params: [String: Any], admitted: UInt64) throws -> [String: Any] {
     let includeOverlays = try optionalBool(params, "include_overlays", default: false)
     let excludeWindowIDs: Set<Int> = includeOverlays ? [] : parseExcludeWindowIDs(params)
     let denylist = parseDenylist(params)
     let kind = target["kind"] as? String ?? "window"
     if kind == "display" || kind == "region" {
         let (displayInfo, captureOrigin) = try resolveDisplayOrRegion(target, kind: kind)
+        guard locked({ generation == admitted }) else {
+            throw Failure("Action cancelled before clipboard capture", code: "interrupted")
+        }
         let (image, excludedIDs, denylistExcludedCount) = try captureDisplayOrRegionImage(
             displayInfo: displayInfo,
             captureOrigin: captureOrigin,
@@ -1096,7 +1160,7 @@ func clipboardCapture(_ target: [String: Any], params: [String: Any]) throws -> 
             denylist: denylist
         )
         let pngData = try encodePNG(image)
-        let written = try writeImageToPasteboard(image, pngData: pngData)
+        let written = try writeImageToPasteboard(image, pngData: pngData, admitted: admitted)
         return [
             "status": "completed",
             "delivery": "pasteboard",
@@ -1126,6 +1190,9 @@ func clipboardCapture(_ target: [String: Any], params: [String: Any]) throws -> 
     guard CGPreflightScreenCaptureAccess() else {
         throw Failure("Screen Recording access is missing. Enable Amplifier Reach in System Settings > Privacy & Security > Screen Recording")
     }
+    guard locked({ generation == admitted }) else {
+        throw Failure("Action cancelled before clipboard capture", code: "interrupted")
+    }
     let rowBounds = bounds(row)
     let displayInfo = displayForRect(rowBounds, in: displayRecords())
     let scale = displayInfo?.scale ?? 1.0
@@ -1135,7 +1202,7 @@ func clipboardCapture(_ target: [String: Any], params: [String: Any]) throws -> 
         throw Failure("Window moved during capture; observe and retry")
     }
     let pngData = try encodePNG(image)
-    let written = try writeImageToPasteboard(image, pngData: pngData)
+    let written = try writeImageToPasteboard(image, pngData: pngData, admitted: admitted)
     return [
         "status": "completed",
         "delivery": "pasteboard",
@@ -1420,10 +1487,10 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
         return try clipboardRead()
     }
     if name == "clipboard_write" {
-        return try clipboardWrite(params)
+        return try clipboardWrite(params, admitted: admitted)
     }
     if name == "clipboard_capture" {
-        return try clipboardCapture(target, params: params)
+        return try clipboardCapture(target, params: params, admitted: admitted)
     }
     if name == "app_open" {
         guard let path = params["path"] as? String, path.hasSuffix(".app"), FileManager.default.fileExists(atPath:path) else { throw Failure("app_open requires the installed .app path") }
@@ -1703,7 +1770,7 @@ func reply(_ value: [String: Any]) {
 }
 // Normal exit, transport EOF and catchable termination all release input.
 // SIGKILL / host power loss cannot execute cleanup code.
-atexit { releaseInputs() }
+atexit { releaseInputs(); releaseTestPasteboardIfConfigured() }
 let terminationSignals = [SIGTERM, SIGINT, SIGHUP].map { signum -> DispatchSourceSignal in
     signal(signum, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: signum, queue: .global(qos: .userInteractive))

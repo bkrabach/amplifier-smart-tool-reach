@@ -1275,7 +1275,36 @@ class Engine:
                     backend = self.native() if native else self.browsers()
                     observation = unavailable = None
                     try:
-                        observation = await self._invoke(backend.observe, target, screenshot=True)
+                        if native:
+                            reobserve_denylist = (
+                                list(arguments["denylist"])
+                                if isinstance(arguments, dict) and arguments.get("denylist")
+                                else []
+                            )
+                            reobserve_exclude = (
+                                list(arguments["exclude_window_ids"])
+                                if isinstance(arguments, dict) and arguments.get("exclude_window_ids")
+                                else []
+                            )
+                            is_display_or_region = (
+                                isinstance(target, dict) and target.get("kind") in {"display", "region"}
+                            )
+                            required_filters = set()
+                            if reobserve_denylist:
+                                required_filters.add("denylist")
+                            if reobserve_exclude:
+                                required_filters.add("exclude_window_ids")
+                            observe_kwargs = _observe_kwargs(
+                                backend.observe,
+                                screenshot=True,
+                                accessibility=not is_display_or_region,
+                                exclude_window_ids=reobserve_exclude,
+                                denylist=reobserve_denylist,
+                                required=required_filters,
+                            )
+                            observation = await self._invoke(backend.observe, target, **observe_kwargs)
+                        else:
+                            observation = await self._invoke(backend.observe, target, screenshot=True)
                     except Exception as error:
                         # A browser profile, or a tab that is asleep or between documents,
                         # has no page to view. Listing that profile or closing that tab

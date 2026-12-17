@@ -31,6 +31,7 @@ DISPLAY = {"kind": "display", "display_id": 1}
 class RecordingClipboardBackend:
     def __init__(self, *, capabilities=None, has_displays=True):
         self.calls = []
+        self.observe_calls = []
         self.cap_calls = 0
         self.targets_calls = 0
         self._has_displays = has_displays
@@ -68,6 +69,18 @@ class RecordingClipboardBackend:
     def targets(self):
         self.targets_calls += 1
         return [WINDOW, DENIED_WINDOW]
+
+    def observe(self, target, screenshot=True, *, accessibility=True, exclude_window_ids=None, denylist=None):
+        self.observe_calls.append(
+            {
+                "target": target,
+                "screenshot": screenshot,
+                "accessibility": accessibility,
+                "exclude_window_ids": exclude_window_ids,
+                "denylist": denylist,
+            }
+        )
+        return {"target": target, "observation_id": f"obs-{len(self.observe_calls)}"}
 
     def input_scope(self, target, action, params):
         if action in {"clipboard_read", "clipboard_write", "clipboard_capture"}:
@@ -241,6 +254,57 @@ class ClipboardImageEngineTests(unittest.TestCase):
             with self.subTest(target=target, params=params):
                 self._assert_refused(target, "clipboard_capture", params, "invalid_request", extra=extra)
         self.assertEqual(self.backend.cap_calls, 0)
+
+    def test_reobserve_after_control_stop_preserves_denylist_and_exclusions(self):
+        self.engine.call("control.stop", {"scope": "device"})
+
+        # Region clipboard_capture after Stop enters reobserve_required and must NEVER
+        # invoke observe() with unfiltered screenshot=True (denylist=None / exclude_window_ids=None).
+        fenced = self._call_action(
+            REGION,
+            "clipboard_capture",
+            {"denylist": ["Passwords"], "exclude_window_ids": [42]},
+        )["result"]
+        self.assertEqual(fenced["status"], "not_started")
+        self.assertEqual(fenced["code"], "reobserve_required")
+        self.assertEqual(fenced["effect"], "none")
+        self.assertEqual(self.backend.calls, [])
+        self.assertEqual(len(self.backend.observe_calls), 1)
+        obs_call = self.backend.observe_calls[-1]
+        self.assertEqual(obs_call["target"], REGION)
+        self.assertEqual(obs_call["denylist"], ["passwords"])
+        self.assertEqual(obs_call["exclude_window_ids"], [42])
+        self.assertIs(obs_call["accessibility"], False)
+
+        # When include_overlays=True, exclude_window_ids is stripped while denylist stays enforced.
+        fenced_overlays = self._call_action(
+            REGION,
+            "clipboard_capture",
+            {"include_overlays": True, "denylist": ["1Password"], "exclude_window_ids": [42]},
+        )["result"]
+        self.assertEqual(fenced_overlays["code"], "reobserve_required")
+        self.assertEqual(self.backend.calls, [])
+        obs_call = self.backend.observe_calls[-1]
+        self.assertEqual(obs_call["denylist"], ["1password"])
+        self.assertEqual(obs_call["exclude_window_ids"], [])
+
+        # A backend whose observe() lacks filter parameters must fail closed rather than
+        # leaking an unfiltered screenshot on reobserve_required.
+        class LegacyObserveBackend(RecordingClipboardBackend):
+            def observe(self, target, screenshot=True):
+                self.observe_calls.append({"target": target, "screenshot": screenshot})
+                return {"target": target}
+
+        legacy = LegacyObserveBackend()
+        self.engine.backend = legacy
+        self.backend = legacy
+        self._assert_refused(
+            REGION,
+            "clipboard_capture",
+            {"denylist": ["Passwords"], "exclude_window_ids": [42]},
+            "unsupported",
+        )
+        self.assertEqual(legacy.observe_calls, [])
 
     def test_catalog_documents_clipboard_image_operations(self):
         desc, args = METHODS["desktop.action"]
