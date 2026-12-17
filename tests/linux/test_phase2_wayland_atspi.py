@@ -526,3 +526,229 @@ def test_wayland_activity_crop_and_focus_guards(tmp_path, monkeypatch):
     assert session.active is False
     assert session._held_keysyms == []
     assert len(failing_bus_calls) <= 2
+
+
+def test_graphical_session_env_discovers_wayland_and_dbus(tmp_path):
+    """graphical_session_env populates missing Wayland/D-Bus vars from XDG_RUNTIME_DIR while respecting existing ones."""
+    from amplifier_reach_linux.dbus_client import graphical_session_env
+
+    runtime = tmp_path / "run_user"
+    runtime.mkdir()
+    (runtime / "bus").write_text("", encoding="utf-8")
+    (runtime / "wayland-0.lock").write_text("", encoding="utf-8")
+    (runtime / "wayland-1").write_text("", encoding="utf-8")
+    (runtime / "wayland-0").write_text("", encoding="utf-8")
+
+    env = graphical_session_env({"XDG_RUNTIME_DIR": str(runtime)})
+    assert env["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path={runtime / 'bus'}"
+    assert env["WAYLAND_DISPLAY"] == "wayland-0"
+
+    # Existing values are preserved untouched.
+    custom = graphical_session_env({"XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": "wayland-9", "DISPLAY": ":42"})
+    assert custom["WAYLAND_DISPLAY"] == "wayland-9"
+    assert custom["DISPLAY"] == ":42"
+
+
+def test_atspi_nodes_prioritizes_document_web_before_chrome(monkeypatch):
+    """AtSpiTree.nodes() explores document web content ahead of hundreds of trailing toolbar chrome buttons."""
+    from amplifier_reach_linux.atspi import AtSpiTree
+
+    tree = AtSpiTree()
+
+    class _FakeBus:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(tree, "_connect", lambda **kw: _FakeBus())
+
+    # Root has a document web node followed by 200 toolbar buttons; document web contains Developer mode.
+    children_map = {
+        "/root": [(":1.1", "/doc")] + [(":1.1", f"/chrome/{i}") for i in range(200)],
+        "/doc": [(":1.1", "/doc/dev-mode"), (":1.1", "/doc/load-unpacked")],
+    }
+    roles = {
+        "/root": ("frame", "Extensions - Microsoft Edge"),
+        "/doc": ("document web", "Extensions"),
+        "/doc/dev-mode": ("toggle button", "Developer mode"),
+        "/doc/load-unpacked": ("button", "Load unpacked"),
+    }
+
+    monkeypatch.setattr(tree, "_get_children", lambda bus, d, p, dl: children_map.get(p, []))
+    monkeypatch.setattr(
+        tree,
+        "_read_node",
+        lambda bus, d, p, dl: {
+            "id": f"atspi:{d}:{p}",
+            "bus": d,
+            "path": p,
+            "role": roles.get(p, ("push button", f"Chrome {p}"))[0],
+            "name": roles.get(p, ("push button", f"Chrome {p}"))[1],
+            "enabled": True,
+        },
+    )
+
+    nodes = tree.nodes(":1.1", "/root", max_nodes=30)
+    names = [n["name"] for n in nodes]
+    assert "Developer mode" in names
+    assert "Load unpacked" in names
+
+
+def test_wayland_window_focus_allows_already_focused_gtk4_window(tmp_path):
+    """An already-focused GTK4 window (e.g. Nautilus) is allowed even when GrabFocus returns False; unfocused still fails."""
+    from amplifier_reach_linux.backend import LinuxBackend
+
+    backend = LinuxBackend(state_dir=tmp_path)
+
+    class _Gtk4AtSpi:
+        def __init__(self, focused):
+            self._focused = focused
+            self.focus_called = False
+
+        def is_focused(self, bus, path):
+            return self._focused
+
+        def focus(self, bus, path):
+            self.focus_called = True
+            return False
+
+    win = {"id": "atspi::1.9:/nautilus", "kind": "window", "backend": "wayland", "bus": ":1.9", "path": "/nautilus"}
+
+    # Already active/focused: succeeds without failing on GTK4 GrabFocus NOT_SUPPORTED.
+    atspi_focused = _Gtk4AtSpi(focused=True)
+    backend._atspi = atspi_focused
+    backend._require_wayland_window_focus(win)
+    assert atspi_focused.focus_called is False
+
+    # Not focused and GrabFocus fails: still raises to prevent sending input to the wrong window.
+    atspi_unfocused = _Gtk4AtSpi(focused=False)
+    backend._atspi = atspi_unfocused
+    with pytest.raises(RuntimeError, match="Could not focus"):
+        backend._require_wayland_window_focus(win)
+    assert atspi_unfocused.focus_called is True
+
+
+def test_linux_unattended_edge_setup_with_gnome50_nautilus_picker(tmp_path, monkeypatch):
+    """End-to-end common/edge_setup.load() works unattended with Linux adapter + GNOME 50 Nautilus folder picker."""
+    import asyncio
+
+    from amplifier_reach import edge_setup as common_edge
+    from amplifier_reach_linux import edge_setup as linux_edge
+
+    launched = []
+    monkeypatch.setattr(common_edge, "pause", lambda _s: asyncio.sleep(0))
+
+    state = {
+        "edge_open": False,
+        "url": "",
+        "dev_mode": False,
+        "picker_open": False,
+        "location_bar": False,
+        "typed_path": "",
+        "connected": {},
+    }
+
+    def fake_start(argv, *, env=None):
+        launched.append((list(argv), env))
+        state["edge_open"] = True
+        state["url"] = argv[-1]
+
+    monkeypatch.setattr(common_edge, "start_program", fake_start)
+
+    async def fake_call(method, params):
+        if method == "desktop.targets":
+            targets = [{"id": "wayland:portal", "kind": "desktop", "backend": "wayland"}]
+            if state["edge_open"]:
+                targets.append(
+                    {
+                        "id": "atspi::1.354:/edge",
+                        "kind": "window",
+                        "app": "Microsoft Edge",
+                        "title": "Extensions - Microsoft Edge" if state["url"] == "edge://extensions" else "Amplifier Reach",
+                        "role": "frame",
+                    }
+                )
+            if state["picker_open"]:
+                targets.append(
+                    {
+                        "id": "atspi::1.368:/nautilus",
+                        "kind": "window",
+                        "app": "org.gnome.Nautilus",
+                        "title": "Select the extension directory.",
+                        "role": "window",
+                    }
+                )
+            return targets
+
+        if method == "desktop.observe":
+            tid = params["target"]["id"]
+            if tid == "atspi::1.354:/edge" and state["edge_open"]:
+                nodes = [
+                    {"id": "addr", "bus": ":1.354", "path": "/addr", "role": "entry", "name": "Address and search bar", "value": state["url"], "enabled": True},
+                ]
+                if state["url"] == "edge://extensions":
+                    nodes.append({"id": "doc", "bus": ":1.354", "path": "/doc", "role": "document web", "name": "Extensions"})
+                    nodes.append({"id": "dev", "bus": ":1.354", "path": "/dev", "role": "toggle button", "name": "Developer mode", "checked": state["dev_mode"], "enabled": True})
+                    if state["dev_mode"]:
+                        nodes.append({"id": "load", "bus": ":1.354", "path": "/load", "role": "button", "name": "Load unpacked", "enabled": True})
+                else:
+                    nodes.append({"id": "doc", "bus": ":1.354", "path": "/doc", "role": "document web", "name": common_edge.PAGE_TITLE})
+                return {"work": "w-edge", "accessibility": {"nodes": nodes}}
+            if tid == "atspi::1.368:/nautilus" and state["picker_open"]:
+                return {
+                    "work": "w-picker",
+                    "accessibility": {
+                        "nodes": [
+                            {"id": "naut", "bus": ":1.368", "path": "/nautilus", "role": "window", "name": "Select the extension directory.", "enabled": True}
+                        ]
+                    },
+                }
+            raise RuntimeError("window closed")
+
+        if method == "desktop.action":
+            tid = params["target"]["id"]
+            action = params["action"]
+            ap = params.get("params") or {}
+            sel = (ap.get("selector") or {}).get("path")
+            if tid == "atspi::1.354:/edge":
+                if action == "ui.set_value" and sel == "/addr":
+                    state["url"] = ap["value"]
+                elif action == "ui.toggle" and sel == "/dev":
+                    state["dev_mode"] = not state["dev_mode"]
+                elif action == "ui.invoke" and sel == "/load":
+                    state["picker_open"] = True
+                elif action == "key" and ap.get("keys") == linux_edge.CLOSE_WINDOW:
+                    state["edge_open"] = False
+            elif tid == "atspi::1.368:/nautilus":
+                if action == "key" and ap.get("keys") == "Control_L+l":
+                    state["location_bar"] = True
+                elif action == "type" and state["location_bar"]:
+                    state["typed_path"] = ap.get("text", "").strip()
+                elif action == "key" and ap.get("keys") == "Return" and state["typed_path"]:
+                    state["picker_open"] = False
+                    state["connected"]["profile-1"] = "conn-1"
+            return {"result": {"ok": True}}
+
+        raise AssertionError(f"Unexpected call {method}")
+
+    folder = tmp_path / "extension"
+    folder.mkdir()
+    page = tmp_path / "setup.html"
+    outcome = asyncio.run(
+        common_edge.load(
+            fake_call,
+            linux_edge,
+            profile_directory="Default",
+            folder=folder,
+            program="/opt/microsoft/msedge/msedge",
+            page=page,
+            connected=lambda: state["connected"],
+            budget=30.0,
+        )
+    )
+    assert outcome == {"status": "connected", "profile_ids": ["profile-1"], "window_closed": True}
+    assert launched and "--force-renderer-accessibility" in launched[0][0]
+    assert isinstance(launched[0][1], dict)
+    assert state["typed_path"] == str(folder)

@@ -7,11 +7,15 @@ so ``browser.extension.load`` works automatically on Ubuntu/Linux desktops.
 
 from __future__ import annotations
 
+from amplifier_reach_linux.dbus_client import graphical_session_env
+
 CLOSE_WINDOW = "Control_L+w"
 ZOOM_OUT = "Control_L+minus"
 ZOOM_RESET = "Control_L+0"
 
 _EDGE_NAMES = ("msedge", "microsoft-edge", "microsoft edge", "edge")
+_PICKER_APPS = ("nautilus", "xdg-desktop-portal", "zenity", "kdialog", "gtk")
+_PICKER_TITLE_HINTS = ("extension directory", "extension folder", "select folder", "choose folder", "select the extension")
 _TEXT_ROLES = {"entry", "text", "combo box"}
 _TOGGLE_ROLES = {"toggle button", "check box", "switch"}
 _BUTTON_ROLES = {"push button", "button"}
@@ -25,9 +29,34 @@ def is_edge(target: dict) -> bool:
     return any(name in app for name in _EDGE_NAMES) or "microsoft edge" in title
 
 
+def is_picker_window(target: dict) -> bool:
+    """True for Edge-owned or Linux desktop portal / Nautilus folder-chooser windows."""
+    if is_edge(target):
+        return True
+    role = str(target.get("role") or "").strip().lower()
+    app = str(target.get("app") or "").strip().lower()
+    title = str(target.get("title") or "").strip().lower()
+    if role in _PICKER_ROLES:
+        return True
+    if any(hint in app for hint in _PICKER_APPS) and any(h in title for h in _PICKER_TITLE_HINTS):
+        return True
+    return any(h in title for h in _PICKER_TITLE_HINTS)
+
+
 def launch(program: str, profile_directory: str, url: str) -> list[str]:
-    """Open one new Edge window for the selected profile."""
-    return [program, f"--profile-directory={profile_directory}", "--new-window", url]
+    """Open one new Edge window for the selected profile with AT-SPI2 renderer accessibility enabled."""
+    return [
+        program,
+        f"--profile-directory={profile_directory}",
+        "--force-renderer-accessibility",
+        "--new-window",
+        url,
+    ]
+
+
+def launch_env() -> dict[str, str]:
+    """Environment for launching Edge into the user's graphical Wayland/X11 session."""
+    return graphical_session_env()
 
 
 def selector(node: dict) -> dict:
@@ -86,23 +115,31 @@ def added_buttons(before: list[dict], after: list[dict]) -> list[dict]:
 
 
 def folder_picker(nodes: list[dict]) -> dict | None:
-    """Return {'folder': entry_node, 'confirm': button_node} for a Linux file chooser, or None."""
-    if not any(n.get("role") in _PICKER_ROLES for n in nodes):
-        return None
-    folder = None
-    for node in nodes:
-        if node.get("role") in _TEXT_ROLES and node.get("enabled", True):
-            name = str(node.get("name") or "").lower()
-            if any(hint in name for hint in ("location", "folder", "name", "path")):
-                folder = node
+    """Return folder-picker controls: direct {'folder', 'confirm'} nodes or GNOME Ctrl+L keyboard descriptor."""
+    has_dialog = any(n.get("role") in _PICKER_ROLES for n in nodes)
+    if has_dialog:
+        folder = None
+        for node in nodes:
+            if node.get("role") in _TEXT_ROLES and node.get("enabled", True):
+                name = str(node.get("name") or "").lower()
+                if any(hint in name for hint in ("location", "folder", "name", "path")):
+                    folder = node
+                    break
+        if folder is None:
+            folder = next((n for n in nodes if n.get("role") in _TEXT_ROLES and n.get("enabled", True)), None)
+        confirm = None
+        for btn in _plain_buttons(nodes):
+            if str(btn.get("name") or "").strip().lower().lstrip("_") in _CONFIRM_NAMES:
+                confirm = btn
                 break
-    if folder is None:
-        folder = next((n for n in nodes if n.get("role") in _TEXT_ROLES and n.get("enabled", True)), None)
-    confirm = None
-    for btn in _plain_buttons(nodes):
-        if str(btn.get("name") or "").strip().lower() in _CONFIRM_NAMES:
-            confirm = btn
-            break
-    if folder is None or confirm is None:
-        return None
-    return {"folder": folder, "confirm": confirm}
+        if folder is not None and confirm is not None:
+            return {"folder": folder, "confirm": confirm}
+
+    # GNOME 50 / Nautilus XDG FileChooser portal opens as role='window' without exposing a path entry
+    # until Ctrl+L is pressed.
+    for node in nodes:
+        role = str(node.get("role") or "").strip().lower()
+        name = str(node.get("name") or "").strip().lower()
+        if role in (_PICKER_ROLES | {"window", "frame"}) and any(h in name for h in _PICKER_TITLE_HINTS):
+            return {"open_location": "Control_L+l", "confirm_key": "Return"}
+    return None

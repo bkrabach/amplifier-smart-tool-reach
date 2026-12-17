@@ -95,11 +95,75 @@ def session_bus_address() -> str | None:
     addr = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
     if addr:
         return addr
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    getuid = getattr(os, "getuid", None)
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or (f"/run/user/{getuid()}" if callable(getuid) else "")
+    if not runtime_dir:
+        return None
     bus = os.path.join(runtime_dir, "bus")
     if os.path.exists(bus):
         return f"unix:path={bus}"
     return None
+
+
+def _discover_wayland_display(runtime_dir: str) -> str | None:
+    if not runtime_dir or not os.path.isdir(runtime_dir):
+        return None
+    try:
+        sockets = sorted(
+            name for name in os.listdir(runtime_dir) if name.startswith("wayland-") and not name.endswith(".lock")
+        )
+    except OSError:
+        return None
+    if "wayland-0" in sockets:
+        return "wayland-0"
+    return sockets[0] if sockets else None
+
+
+def _discover_x11_display(uid: int) -> str | None:
+    x11_dir = "/tmp/.X11-unix"
+    if not os.path.isdir(x11_dir):
+        return None
+    if os.path.exists(os.path.join(x11_dir, "X0")):
+        return ":0"
+    try:
+        names = sorted(os.listdir(x11_dir))
+    except OSError:
+        return None
+    for name in names:
+        if not name.startswith("X") or not name[1:].isdigit():
+            continue
+        try:
+            if os.stat(os.path.join(x11_dir, name)).st_uid == uid:
+                return f":{name[1:]}"
+        except OSError:
+            continue
+    return None
+
+
+def graphical_session_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return an environment with XDG_RUNTIME_DIR, DBUS, WAYLAND_DISPLAY, and DISPLAY populated when discoverable.
+
+    Needed when amplifier-reach runs from a systemd service or SSH shell whose environment lacks the active
+    Wayland/X11 display variables, so GUI apps like Microsoft Edge can open onto the user's desktop.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    getuid = getattr(os, "getuid", None)
+    uid = getuid() if callable(getuid) else None
+    runtime_dir = env.get("XDG_RUNTIME_DIR") or (f"/run/user/{uid}" if uid is not None else "")
+    if runtime_dir and os.path.isdir(runtime_dir):
+        env.setdefault("XDG_RUNTIME_DIR", runtime_dir)
+        bus = os.path.join(runtime_dir, "bus")
+        if not env.get("DBUS_SESSION_BUS_ADDRESS") and os.path.exists(bus):
+            env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+        if not env.get("WAYLAND_DISPLAY"):
+            wl = _discover_wayland_display(runtime_dir)
+            if wl:
+                env["WAYLAND_DISPLAY"] = wl
+    if not env.get("DISPLAY") and uid is not None:
+        disp = _discover_x11_display(uid)
+        if disp:
+            env["DISPLAY"] = disp
+    return env
 
 
 def parse_unix_address(address: str) -> str:
