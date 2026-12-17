@@ -900,6 +900,7 @@ def test_browser_host_instant_empty_replies_do_not_spin_and_disconnect_exits_cle
 
     broker = ExtensionBroker(tmp_path)
     poll_count = 0
+    first_poll = threading.Event()
     disconnect_now = threading.Event()
     count_lock = threading.Lock()
 
@@ -915,6 +916,7 @@ def test_browser_host_instant_empty_replies_do_not_spin_and_disconnect_exits_cle
             else:
                 with count_lock:
                     poll_count += 1
+                first_poll.set()
                 # Simulate an older helper that ignores wait_ms and returns empty immediately.
                 result = {"commands": [], "cancel": [], "ack": []}
             body = json.dumps(result).encode()
@@ -937,11 +939,17 @@ def test_browser_host_instant_empty_replies_do_not_spin_and_disconnect_exits_cle
     )
     try:
         write_frame(process.stdin, {"type": "hello", "profile_id": "profile", "connection_id": "spin-test"})
+        assert first_poll.wait(timeout=5.0), "browser host did not issue an initial poll in time"
+        with count_lock:
+            start_polls = poll_count
         time.sleep(0.25)
         with count_lock:
             observed_polls = poll_count
-        # With the 0.05s spin guard, 0.25s produces at most ~6-8 polls (not hundreds/thousands).
-        assert 1 <= observed_polls <= 10, f"expected bounded polls under spin guard, got {observed_polls}"
+        delta_polls = observed_polls - start_polls
+        # With the 0.05s spin guard, 0.25s produces at most ~6-8 additional polls (not hundreds/thousands).
+        assert 1 <= observed_polls and delta_polls <= 10, (
+            f"expected bounded polls under spin guard, got total={observed_polls}, delta={delta_polls}"
+        )
 
         # Broker-initiated disconnect emits one disconnect frame and stops cleanly (exit code 0).
         disconnect_now.set()
