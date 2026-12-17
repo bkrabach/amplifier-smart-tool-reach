@@ -181,14 +181,45 @@ class AmplifierReach:
                 if native.get("platform") == "macos":
                     known_ready = native.get("native") is True and "missing" in native.get("permission_setup", {}) and not missing
                 elif native.get("platform") == "linux":
-                    known_ready = native.get("native_input") is True and native.get("capture") is True
-                    if known_ready:
-                        known_ready = any(row.get("kind") == "desktop" and row.get("discovery", {}).get("status") == "complete"
-                                          for row in self.call("desktop.targets"))
+                    routes = native.get("routes") if isinstance(native.get("routes"), dict) else {}
+                    if routes:
+                        x11_ok = bool((routes.get("x11") or {}).get("native_input")) and bool((routes.get("x11") or {}).get("capture"))
+                        wl_ok = bool((routes.get("wayland") or {}).get("native_input")) and bool((routes.get("wayland") or {}).get("capture"))
+                        has_viable_route = x11_ok or wl_ok
+                    else:
+                        x11_ok = wl_ok = False
+                        has_viable_route = native.get("native_input") is True and native.get("capture") is True
+                    if has_viable_route:
+                        desktop_rows = [
+                            row for row in self.call("desktop.targets")
+                            if row.get("kind") == "desktop" and row.get("discovery", {}).get("status") == "complete"
+                        ]
+                        if routes:
+                            known_ready = any(
+                                (row.get("backend") == "wayland" and wl_ok) or (row.get("backend") != "wayland" and x11_ok)
+                                for row in desktop_rows
+                            )
+                        else:
+                            known_ready = bool(desktop_rows)
                 if missing or native.get("available") is False or native.get("native_input") is False or native.get("capture") is False:
-                    issues.append({"code": "native_setup_required", "message": "Finish native access setup on the selected device.", "missing": missing})
+                    issue = {"code": "native_setup_required", "message": "Finish native access setup on the selected device.", "missing": missing}
+                    if native.get("platform") == "linux":
+                        if native.get("wayland_session") is True:
+                            issue["wayland_session"] = True
+                        if isinstance(native.get("wayland_remedy"), str) and native["wayland_remedy"]:
+                            issue["remedy"] = native["wayland_remedy"]
+                    issues.append(issue)
                 elif not known_ready:
-                    issues.append({"code": "native_readiness_unknown", "message": "The helper has not established native session readiness. Select and observe an exact target before input."})
+                    issue = {
+                        "code": "native_readiness_unknown",
+                        "message": "The helper has not established native session readiness. Select and observe an exact target before input.",
+                    }
+                    if native.get("platform") == "linux":
+                        if native.get("wayland_session") is True:
+                            issue["wayland_session"] = True
+                        if isinstance(native.get("wayland_remedy"), str) and native["wayland_remedy"]:
+                            issue["remedy"] = native["wayland_remedy"]
+                    issues.append(issue)
         if profile_id is not None and not any(p.get("profile_id") == profile_id and p.get("connected") for p in profiles):
             issues.append({"code": "profile_disconnected", "message": "Connect the selected profile in Amplifier Reach."})
         return {"status": "needs_setup" if issues else "connected", "ready": not issues,

@@ -637,6 +637,14 @@ def diagnose(client=None, *, state_dir=None, executable=None, selection_error=No
             finding("other_autostart", False, report["autostart"]["message"],
                     f"If sign-in should start this program on {root}, run `{typed} installation autostart --enable`; "
                     "if the entry is a leftover, `--disable` removes it. Pairings stay as they are either way.")
+        elif (sys.platform.startswith("linux")
+              and report["autostart"].get("enabled") is True
+              and report["autostart"].get("mechanism") == "linux-systemd-user"
+              and _desktop_session()):
+            finding("systemd_desktop_autostart", False,
+                    "Sign-in uses a systemd user service on a graphical Linux desktop, which may not inherit desktop session environment variables.",
+                    f"Run `{typed} installation autostart --disable` then `{typed} installation autostart --enable` from your desktop session "
+                    "to switch to desktop autostart if the helper cannot see your display session. Pairings stay as they are.")
     except (AmplifierReachError, OSError, ValueError) as error:
         report["autostart"] = {"status": "unavailable", "enabled": None,
                                "error": error.as_dict() if isinstance(error, AmplifierReachError) else {"code": "unreadable", "message": str(error)}}

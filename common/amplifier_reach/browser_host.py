@@ -116,10 +116,19 @@ def extension_id():
     return "".join(chr(ord("a") + int(n, 16)) for n in digest)
 
 
-def discover_profiles(user_data_dir=None, *, force=False):
-    """Read browser-published Local State metadata; never start or copy a profile."""
-    root = _default_edge_root(user_data_dir)
-    if sys.platform == "darwin" and not force:
+def _linux_browser_roots() -> tuple[tuple[str, Path], ...]:
+    base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return (
+        ("Microsoft Edge", base / "microsoft-edge"),
+        ("Google Chrome", base / "google-chrome"),
+        ("Google Chrome for Testing", base / "google-chrome-for-testing"),
+        ("Chromium", base / "chromium"),
+        ("Chromium", Path.home() / "snap" / "chromium" / "common" / "chromium"),
+    )
+
+
+def _discover_root_profiles(root: Path, *, force=False, record_edge_access=False, browser_name=None):
+    if sys.platform == "darwin" and not force and record_edge_access:
         cached = _EDGE_DATA_ACCESS.get(str(root))
         if cached and cached[0] == "denied" and time.monotonic() - cached[1] < EDGE_DATA_DENIAL_COOLDOWN_SECONDS:
             return []
@@ -129,16 +138,19 @@ def discover_profiles(user_data_dir=None, *, force=False):
             # The browser writes this file as UTF-8. Read as bytes: the system's own text encoding
             # would garble a name outside ASCII, or fail on it, and then no profile would be listed.
             cache = json.loads((root / "Local State").read_bytes())["profile"]["info_cache"]
-            _record_edge_data_access(root, "allowed")
+            if record_edge_access:
+                _record_edge_data_access(root, "allowed")
             break
         except FileNotFoundError:
-            _record_edge_data_access(root, "not_installed")
+            if record_edge_access:
+                _record_edge_data_access(root, "not_installed")
             return []  # this browser has not run for this user
         except PermissionError as exc:
             if _is_macos_tcc_denial(exc):
                 # macOS App Data TCC denial (EPERM) is not a transient file-replace race;
                 # stop immediately instead of spamming repeated blocked-access prompts.
-                _record_edge_data_access(root, "denied")
+                if record_edge_access:
+                    _record_edge_data_access(root, "denied")
                 return []
             if attempt < 4:
                 time.sleep(0.1)
@@ -147,7 +159,8 @@ def discover_profiles(user_data_dir=None, *, force=False):
             if attempt < 4:
                 time.sleep(0.1)
         except (KeyError, TypeError):
-            _record_edge_data_access(root, "allowed")
+            if record_edge_access:
+                _record_edge_data_access(root, "allowed")
             return []
     if not isinstance(cache, dict):
         return []
@@ -155,17 +168,38 @@ def discover_profiles(user_data_dir=None, *, force=False):
     for directory, metadata in cache.items():
         if not isinstance(directory, str) or Path(directory).name != directory or directory in {".", ".."}:
             continue
-        profiles.append(
-            {
-                "discovery_id": hashlib.sha256(str(root / directory).encode()).hexdigest(),
-                "label": metadata.get("name", directory) if isinstance(metadata, dict) else directory,
-                "profile_directory": directory,
-                "user_data_dir": str(root),
-                "status": "discovered",
-                "connected": False,
-                "runtime_state": "unknown",
-                "association": "Not automatically associated with a connected extension identity.",
-            }
+        row = {
+            "discovery_id": hashlib.sha256(str(root / directory).encode()).hexdigest(),
+            "label": metadata.get("name", directory) if isinstance(metadata, dict) else directory,
+            "profile_directory": directory,
+            "user_data_dir": str(root),
+            "status": "discovered",
+            "connected": False,
+            "runtime_state": "unknown",
+            "association": "Not automatically associated with a connected extension identity.",
+        }
+        if browser_name:
+            row["browser"] = browser_name
+        profiles.append(row)
+    return profiles
+
+
+def discover_profiles(user_data_dir=None, *, force=False):
+    """Read browser-published Local State metadata; never start or copy a profile."""
+    if user_data_dir is not None or not sys.platform.startswith("linux"):
+        root = _default_edge_root(user_data_dir)
+        return _discover_root_profiles(root, force=force, record_edge_access=True)
+    profiles = []
+    for index, (browser_name, root) in enumerate(_linux_browser_roots()):
+        if index > 0 and not (root / "Local State").is_file():
+            continue
+        profiles.extend(
+            _discover_root_profiles(
+                root,
+                force=force,
+                record_edge_access=(index == 0),
+                browser_name=browser_name,
+            )
         )
     return profiles
 
@@ -339,7 +373,7 @@ def configure(state_dir, endpoint, executable, *, register=True, user_data_dir=N
         "native_host_manifest": str(manifest_path),
         "native_host_manifests": [str(path) for path in locations],
         "registered": register,
-        "next": "On Windows call browser.extension.load for each chosen Edge profile. Elsewhere open edge://extensions in the profile, enable Developer mode, and Load unpacked using the extension directory. Existing pages do not need reloading.",
+        "next": "On Windows and Linux desktops call browser.extension.load for each chosen Edge profile. Elsewhere open edge://extensions in the profile, enable Developer mode, and Load unpacked using the extension directory. Existing pages do not need reloading.",
     }
 
 

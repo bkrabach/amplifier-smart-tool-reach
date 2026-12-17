@@ -1,6 +1,7 @@
-"""X11 native input/capture. Wayland uses explicit capability reporting."""
+"""Linux native input/capture across X11, Wayland portals (RemoteDesktop/ScreenCast), and AT-SPI2."""
 
 import base64
+import io
 import json
 import math
 import os
@@ -14,11 +15,30 @@ from pathlib import Path
 
 from PIL import Image
 
+from amplifier_reach_linux import edge_setup as linux_edge_setup
 from amplifier_reach_linux.activity import InputMonitor
+from amplifier_reach_linux.atspi import AtSpiTree, discover_atspi_address, probe_atspi
 from amplifier_reach_linux.desktop import DesktopManager, x11_env
+from amplifier_reach_linux.wayland import (
+    WaylandPortalSession,
+    keysym_for_key,
+    probe_portal,
+    read_wayland_idle_seconds,
+)
 
 # How long X11 clients get to take a changed keymap before and after typing with it.
 KEYMAP_SETTLE_SECONDS = 0.25
+_PROBE_CACHE_TTL = 5.0
+_KEY_ALIASES = {
+    "Meta": "Super_L",
+    "Enter": "Return",
+    "Space": "space",
+    "Backspace": "BackSpace",
+    "ArrowLeft": "Left",
+    "ArrowRight": "Right",
+    "ArrowUp": "Up",
+    "ArrowDown": "Down",
+}
 
 
 class NativeCommandError(RuntimeError):
@@ -34,6 +54,8 @@ class ActivityInterrupted(RuntimeError):
 
 
 class LinuxBackend:
+    edge_setup = linux_edge_setup
+
     def __init__(self, state_dir=None):
         self.state_dir = Path(state_dir or Path.home() / ".local/state/reach")
         self.cancel = threading.Event()
@@ -44,20 +66,131 @@ class LinuxBackend:
         self._held_buttons = set()
         self._held_keys = set()
         self._input_lock = threading.RLock()
+        self._wayland = WaylandPortalSession(self.state_dir)
+        self._atspi = AtSpiTree()
+        self._probe_cache = None
 
     def set_cancel_event(self, event):
         self.cancel = event
 
-    def capabilities(self):
+    @staticmethod
+    def _detect_wayland_session() -> bool:
+        if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
+            return True
+        runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        try:
+            return any(Path(runtime_dir).glob("wayland-*"))
+        except OSError:
+            return False
+
+    def _probes(self):
+        now = time.monotonic()
+        if self._probe_cache is not None and now - self._probe_cache[0] < _PROBE_CACHE_TTL:
+            return self._probe_cache[1], self._probe_cache[2]
+        portal_info = probe_portal()
+        atspi_info = probe_atspi()
+        self._probe_cache = (now, portal_info, atspi_info)
+        return portal_info, atspi_info
+
+    @staticmethod
+    def _is_wayland_target(target) -> bool:
+        if not isinstance(target, dict):
+            return False
+        if target.get("private") or target.get("display"):
+            return False
+        if target.get("backend") == "wayland":
+            return True
+        tid = str(target.get("id") or "")
+        return tid.startswith(("wayland:", "atspi:"))
+
+    def request_permissions(self, kind="all"):
+        """Request persistent Wayland RemoteDesktop/ScreenCast portal consent or enable AT-SPI2."""
+        valid = {"all", "screen_capture", "input_monitoring", "accessibility", "wayland_portal"}
+        if kind not in valid:
+            raise ValueError(f"Unsupported Linux permission kind: {kind!r}. Choose from {sorted(valid)}.")
+        self._probe_cache = None
+        if kind == "accessibility":
+            addr = discover_atspi_address(enable=True)
+            return {
+                "granted": bool(addr),
+                "status": "ready" if addr else "unavailable",
+                "accessibility": bool(addr),
+                "atspi_address": addr,
+            }
+        portal_info = probe_portal()
+        if not portal_info.get("available"):
+            return {
+                "granted": False,
+                "status": "unavailable",
+                "wayland_native": False,
+                "message": "XDG Desktop Portal (RemoteDesktop/ScreenCast) is not available in this session.",
+                "remedy": "Run inside an active Wayland desktop session or create a private X11 desktop with environment.create.",
+            }
+        result = self._wayland.start(interactive=True)
+        atspi_addr = discover_atspi_address(enable=True)
+        self._probe_cache = None
         return {
+            **result,
+            "wayland_native": self._wayland.active,
+            "accessibility": bool(atspi_addr),
+        }
+
+    def capabilities(self):
+        portal_info, atspi_info = self._probes()
+        wayland_session = self._detect_wayland_session()
+        wayland_active = self._wayland.active
+        atspi_available = bool(atspi_info.get("available"))
+        x11_input = bool(shutil.which("xdotool"))
+        x11_capture = bool(shutil.which("scrot"))
+        wayland_capture = wayland_active and bool(portal_info.get("gstreamer_pipewire"))
+        actions = [
+            "key",
+            "keys",
+            "type",
+            "click",
+            "hover",
+            "move",
+            "scroll",
+            "drag",
+            "focus",
+            "open",
+            "close",
+            "clipboard.read",
+            "clipboard.write",
+        ]
+        if atspi_available:
+            actions.extend(["ui.invoke", "ui.press", "ui.toggle", "ui.set_value", "ui.focus"])
+        if wayland_active:
+            remedy = "Wayland portal session is active."
+        elif portal_info.get("available"):
+            remedy = (
+                "Call native.request_permissions to grant persistent Wayland desktop access, "
+                "or use an Amplifier Reach private desktop or browser protocol."
+            )
+        else:
+            remedy = "Use an Amplifier Reach private desktop or browser protocol on this build."
+        # Report coherent single-route native_input/capture rather than OR-ing unrelated routes.
+        native_input = wayland_active if wayland_active else x11_input
+        capture = wayland_capture if wayland_active else x11_capture
+        caps = {
             "platform": "linux",
-            "backend": "x11",
-            "native_input": bool(shutil.which("xdotool")),
-            "capture": bool(shutil.which("scrot")),
+            "backend": "wayland+x11" if (wayland_active or (wayland_session and portal_info.get("available"))) else "x11",
+            "native_input": native_input,
+            "capture": capture,
             "private_desktops": bool(shutil.which("Xvfb")),
-            "accessibility": False,
-            "activity_sensor": "xinput_xi2_raw" if shutil.which("xinput") else "idle_fallback",
-            "activity_limits": "XI2 excludes XTEST sources. Amplifier Reach viewer input is reported separately; other synthetic injectors are not physical activity.",
+            "accessibility": atspi_available,
+            "routes": {
+                "x11": {"native_input": x11_input, "capture": x11_capture},
+                "wayland": {"active": wayland_active, "native_input": wayland_active, "capture": wayland_capture},
+            },
+            "activity_sensor": (
+                "mutter_idle_monitor" if wayland_active else ("xinput_xi2_raw" if shutil.which("xinput") else "idle_fallback")
+            ),
+            "activity_limits": (
+                "Wayland uses GNOME Mutter IdleMonitor when available (fails closed otherwise); explicit control.stop cancels in-flight steps."
+                if wayland_active
+                else "XI2 excludes XTEST sources. Amplifier Reach viewer input is reported separately; other synthetic injectors are not physical activity."
+            ),
             "input_features": {
                 "click_count": True,
                 "key_repeat": True,
@@ -67,24 +200,18 @@ class LinuxBackend:
                 "scroll_units": ["wheel_clicks"],
                 "hover": True,
             },
-            "wayland_native": False,
-            "wayland_remedy": "Use an Amplifier Reach private desktop or browser protocol on this build.",
-            "actions": [
-                "key",
-                "keys",
-                "type",
-                "click",
-                "hover",
-                "move",
-                "scroll",
-                "drag",
-                "focus",
-                "open",
-                "close",
-                "clipboard.read",
-                "clipboard.write",
-            ],
+            "wayland_session": wayland_session,
+            "wayland_native": wayland_active,
+            "wayland_portal": {
+                "available": bool(portal_info.get("available")),
+                "interactive_ready": bool(portal_info.get("interactive_ready")),
+                "has_restore_token": bool(self._wayland.saved_restore_token()),
+                "gstreamer_pipewire": bool(portal_info.get("gstreamer_pipewire")),
+            },
+            "wayland_remedy": remedy,
+            "actions": actions,
         }
+        return caps
 
     def _env(self, target):
         display = target.get("display", os.environ.get("DISPLAY"))
@@ -199,12 +326,49 @@ class LinuxBackend:
                     result.append(item)
                 except (RuntimeError, OSError, ValueError, IndexError) as error:
                     omitted(error, window)
+        # Include active Wayland portal desktop and AT-SPI2 accessible windows.
+        # Never call self._wayland.start() passively here: an expired token could pop a consent dialog.
+        if self._wayland.active:
+            streams = self._wayland.streams()
+            if streams:
+                primary = streams[0]
+                result.append(
+                    {
+                        "id": "wayland:portal",
+                        "kind": "desktop",
+                        "backend": "wayland",
+                        "name": "Wayland desktop",
+                        "private": False,
+                        "streams": streams,
+                        "geometry": {
+                            "x": int(primary["x"]),
+                            "y": int(primary["y"]),
+                            "width": int(primary["width"]),
+                            "height": int(primary["height"]),
+                        },
+                        "discovery": {"status": "complete", "omissions": []},
+                    }
+                )
+            try:
+                for win in self._atspi.windows():
+                    win["backend"] = "wayland"
+                    result.append(win)
+            except Exception:
+                pass
         return result
 
     def foreground(self, display=None):
+        if display is None and self._wayland.active:
+            try:
+                win = self._atspi.foreground()
+                if win is not None:
+                    win["backend"] = "wayland"
+                    return {"available": True, "target": win, "route": "atspi.foreground"}
+            except Exception:
+                pass
         display = display or os.getenv("DISPLAY")
         if not display:
-            return {"available": False, "reason": "No current X11 display. Select an explicit private display or use browser control."}
+            return {"available": False, "reason": "No current X11 display. Select an explicit private display, grant Wayland access via native.request_permissions, or use browser control."}
         targets = self.targets()
         desktop = next((row for row in targets if row.get("display") == display and row.get("kind") == "desktop"), None)
         if desktop is None:
@@ -242,7 +406,104 @@ class LinuxBackend:
             ):
                 raise RuntimeError("The selected process was replaced. Select the intended window again.")
 
+    def _observe_wayland(self, target, screenshot=True):
+        streams = self._wayland.streams()
+        if screenshot and (not self._wayland.active or not streams):
+            raise RuntimeError(
+                "Wayland ScreenCast session is not active. Call native.request_permissions to grant access."
+            )
+        primary = streams[0] if streams else None
+        geometry = dict(target.get("geometry") or ({
+            "x": int(primary["x"]),
+            "y": int(primary["y"]),
+            "width": int(primary["width"]),
+            "height": int(primary["height"]),
+        } if primary else {"x": 0, "y": 0, "width": 0, "height": 0}))
+        accessibility = {"supported": False}
+        if target.get("bus") and target.get("path"):
+            try:
+                nodes = self._atspi.nodes(target["bus"], target["path"])
+                accessibility = {"supported": True, "nodes": nodes}
+            except Exception as exc:
+                accessibility = {"supported": True, "nodes": [], "error": str(exc)}
+        else:
+            _, atspi_info = self._probes()
+            if atspi_info.get("available"):
+                accessibility = {"supported": True}
+        result = {
+            "target": target,
+            "geometry": geometry,
+            "captured_at": time.time(),
+            "route": "wayland_portal",
+            "accessibility": accessibility,
+        }
+        if screenshot:
+            stream_idx = 0
+            if target.get("kind") == "window" and streams:
+                cx = float(geometry.get("x", 0)) + float(geometry.get("width", 0)) / 2.0
+                cy = float(geometry.get("y", 0)) + float(geometry.get("height", 0)) / 2.0
+                for idx, st in enumerate(streams):
+                    if st["x"] <= cx < st["x"] + st["width"] and st["y"] <= cy < st["y"] + st["height"]:
+                        stream_idx = idx
+                        break
+            png_bytes, logical_w, logical_h, stream = self._wayland.capture_png(stream_index=stream_idx)
+            with Image.open(io.BytesIO(png_bytes)) as im:
+                frame_w, frame_h = im.width, im.height
+                if target.get("kind") == "window":
+                    if geometry.get("width", 0) <= 0 or geometry.get("height", 0) <= 0:
+                        raise RuntimeError("Window geometry is empty; cannot crop Wayland capture safely.")
+                    sx = frame_w / max(1.0, float(logical_w))
+                    sy = frame_h / max(1.0, float(logical_h))
+                    rel_x = float(geometry["x"]) - float(stream["x"])
+                    rel_y = float(geometry["y"]) - float(stream["y"])
+                    x0 = max(0, int(round(rel_x * sx)))
+                    y0 = max(0, int(round(rel_y * sy)))
+                    x1 = min(frame_w, int(round((rel_x + float(geometry["width"])) * sx)))
+                    y1 = min(frame_h, int(round((rel_y + float(geometry["height"])) * sy)))
+                    if x1 <= x0 or y1 <= y0:
+                        raise RuntimeError(
+                            "Requested window bounds do not intersect the captured Wayland monitor stream."
+                        )
+                    cropped = im.crop((x0, y0, x1, y1))
+                    out = io.BytesIO()
+                    cropped.save(out, format="PNG")
+                    png_bytes = out.getvalue()
+                    out_w, out_h = cropped.width, cropped.height
+                else:
+                    out_w, out_h = frame_w, frame_h
+            result["screenshot"] = {
+                "mime_type": "image/png",
+                "base64": base64.b64encode(png_bytes).decode(),
+                "width": out_w,
+                "height": out_h,
+                "geometry": geometry,
+            }
+        return result
+
+    def _x11_accessibility(self, target):
+        if not target.get("window_id") or target.get("private"):
+            return {"supported": False}
+        _, atspi_info = self._probes()
+        if not atspi_info.get("available"):
+            return {"supported": False}
+        title = str(target.get("title") or "").strip()
+        if not title:
+            return {"supported": True, "nodes": []}
+        try:
+            matches = [
+                win for win in self._atspi.windows(timeout=2.0) if str(win.get("title") or "").strip() == title
+            ]
+            # Only bind AT-SPI2 nodes when the title uniquely identifies one accessible window.
+            if len(matches) == 1:
+                win = matches[0]
+                return {"supported": True, "nodes": self._atspi.nodes(win["bus"], win["path"], timeout=2.0)}
+        except Exception:
+            pass
+        return {"supported": True, "nodes": []}
+
     def observe(self, target, screenshot=True):
+        if self._is_wayland_target(target):
+            return self._observe_wayland(target, screenshot=screenshot)
         self._check(target)
         geometry = self._geometry(target)
         result = {
@@ -250,7 +511,7 @@ class LinuxBackend:
             "geometry": geometry,
             "captured_at": time.time(),
             "route": "x11_screen",
-            "accessibility": {"supported": False},
+            "accessibility": self._x11_accessibility(target),
         }
         if screenshot:
             fd, name = tempfile.mkstemp(suffix=".png")
@@ -322,6 +583,23 @@ class LinuxBackend:
         return {"available": False, "idle_seconds": 0.0, "source": "x11_sensor_unavailable"}
 
     def activity(self, target):
+        if self._is_wayland_target(target):
+            idle = read_wayland_idle_seconds()
+            if idle is None:
+                # Fail closed when no compositor idle monitor is available so we never bypass yield-to-person.
+                return {
+                    "idle_seconds": 0,
+                    "scope": "desktop",
+                    "physical_input_attribution": "wayland_idle_unavailable",
+                    "during_action_cancellation": False,
+                    "reason": "No Wayland idle monitor (org.gnome.Mutter.IdleMonitor) is available.",
+                }
+            return {
+                "idle_seconds": idle,
+                "scope": "desktop",
+                "physical_input_attribution": "mutter_idle_monitor",
+                "during_action_cancellation": False,
+            }
         try:
             monitor = self._monitor(target)
             if monitor.alive:
@@ -352,6 +630,11 @@ class LinuxBackend:
 
     def release_inputs(self):
         self.cancel.set()
+        wayland_error = None
+        try:
+            self._wayland.release_inputs()
+        except Exception as exc:
+            wayland_error = exc
         # Release only Amplifier Reach-held input on its active display. Releasing all
         # modifiers or all private displays can interfere with another caller.
         with self._input_lock:
@@ -368,14 +651,221 @@ class LinuxBackend:
                     except RuntimeError:
                         pass
                     self._held_buttons.discard(button)
+        if wayland_error is not None:
+            raise wayland_error
 
     def close(self):
-        self.release_inputs()
-        for monitor in list(self._monitors.values()):
-            monitor.close()
-        self._monitors.clear()
+        try:
+            self.release_inputs()
+        except Exception:
+            pass
+        finally:
+            self._wayland.close()
+            self._probe_cache = None
+            for monitor in list(self._monitors.values()):
+                monitor.close()
+            self._monitors.clear()
+
+    @staticmethod
+    def _resolve_ui_node(target, params):
+        params = params or {}
+        has_explicit = any(key in params for key in ("selector", "bus", "path", "id"))
+        if "selector" in params:
+            sel = params.get("selector")
+            if not isinstance(sel, dict):
+                raise ValueError("UI selector must be an object containing bus/path or id='bus|path'.")
+        else:
+            sel = params
+        bus = sel.get("bus") if isinstance(sel, dict) else None
+        path = sel.get("path") if isinstance(sel, dict) else None
+        raw_id = sel.get("id") if isinstance(sel, dict) else None
+        if (not bus or not path) and isinstance(raw_id, str) and "|" in raw_id:
+            bus, path = raw_id.split("|", 1)
+        if not has_explicit and (not bus or not path) and isinstance(target, dict):
+            bus = bus or target.get("bus")
+            path = path or target.get("path")
+        if not isinstance(bus, str) or not bus or not isinstance(path, str) or not path:
+            raise ValueError("UI actions require selector/bus/path (or id='bus|path') from an observed AT-SPI2 node.")
+        return bus, path
+
+    def _ui_action(self, target, action, params):
+        self._check_cancel()
+        bus, path = self._resolve_ui_node(target, params)
+        if action in {"ui.invoke", "ui.press", "ui.toggle"}:
+            ok = self._atspi.invoke(bus, path, int((params or {}).get("action_index", 0)))
+        elif action == "ui.set_value":
+            if "value" not in (params or {}):
+                raise ValueError("ui.set_value requires value.")
+            ok = self._atspi.set_value(bus, path, str(params["value"]))
+        elif action == "ui.focus":
+            ok = self._atspi.focus(bus, path)
+        else:
+            raise ValueError(f"Unsupported AT-SPI2 UI action: {action}")
+        if not ok:
+            raise RuntimeError(f"AT-SPI2 {action} did not succeed on {bus}{path}.")
+        return {"ok": True, "action": action, "route": "atspi"}
+
+    def _require_wayland_window_focus(self, target):
+        if target.get("kind") != "window":
+            return
+        if not (target.get("bus") and target.get("path")):
+            raise RuntimeError("Wayland window action requires an AT-SPI2 window identity to verify focus.")
+        if not self._atspi.focus(target["bus"], target["path"]):
+            raise RuntimeError(f"Could not focus selected Wayland window {target.get('id')}; input was not sent.")
+        is_focused = getattr(self._atspi, "is_focused", None)
+        if callable(is_focused) and not is_focused(target["bus"], target["path"]):
+            raise RuntimeError(
+                f"Selected Wayland window {target.get('id')} did not become active after GrabFocus; input was not sent."
+            )
+
+    def _wayland_action(self, target, action, params):
+        self._check_cancel()
+        params = params or {}
+        if action == "open":
+            argv = params.get("argv")
+            if not isinstance(argv, list) or not argv:
+                raise ValueError("open requires argv as a nonempty array.")
+            proc = subprocess.Popen(
+                argv,
+                env=os.environ.copy(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return {"pid": proc.pid, "route": "native_process"}
+        if action == "clipboard.read":
+            if shutil.which("wl-paste"):
+                out = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, timeout=5)
+                if out.returncode == 0:
+                    return {"text": out.stdout, "route": "wayland_clipboard"}
+            if shutil.which("xclip") and os.environ.get("DISPLAY"):
+                out = subprocess.run(["xclip", "-selection", "clipboard", "-o"], capture_output=True, text=True, timeout=5)
+                if out.returncode == 0:
+                    return {"text": out.stdout, "route": "x11_clipboard"}
+            raise NativeCommandError("Clipboard read unavailable on Wayland.", "Install wl-clipboard (wl-paste/wl-copy).")
+        if action == "clipboard.write":
+            text = str(params["text"])
+            if shutil.which("wl-copy"):
+                subprocess.run(["wl-copy"], input=text.encode("utf-8"), capture_output=True, timeout=5, check=True)
+                return {"written": True, "route": "wayland_clipboard"}
+            if shutil.which("xclip") and os.environ.get("DISPLAY"):
+                subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode("utf-8"), capture_output=True, timeout=5, check=True)
+                return {"written": True, "route": "x11_clipboard"}
+            raise NativeCommandError("Clipboard write unavailable on Wayland.", "Install wl-clipboard (wl-paste/wl-copy).")
+        if action == "focus":
+            self._require_wayland_window_focus(target)
+            return {"action": action, "target_id": target.get("id"), "route": "wayland_portal", "applied_at": time.time()}
+        if not self._wayland.active:
+            raise RuntimeError(
+                "Wayland RemoteDesktop session is not active. Call native.request_permissions to grant access."
+            )
+        if action == "close":
+            self._require_wayland_window_focus(target)
+            self._wayland.send_key_combo("Alt_L+F4", cancel_check=self._check_cancel)
+        elif action in {"key", "keys"}:
+            self._require_wayland_window_focus(target)
+            keys = params.get("keys", params.get("key"))
+            if isinstance(keys, str):
+                keys = [keys]
+            if not keys:
+                raise ValueError("key requires keys, a string or list of key combinations.")
+            repeat = params.get("repeat", 1)
+            if type(repeat) is not int or not 1 <= repeat <= 100:
+                raise ValueError("repeat must be an integer from 1 to 100.")
+            for combo in keys * repeat:
+                self._check_cancel()
+                normalized = "+".join(_KEY_ALIASES.get(tok, tok) for tok in str(combo).split("+"))
+                self._wayland.send_key_combo(normalized, cancel_check=self._check_cancel)
+        elif action == "type":
+            self._require_wayland_window_focus(target)
+            self._wayland.type_text(str(params["text"]), cancel_check=self._check_cancel)
+        elif action in {"move", "hover", "click", "drag", "scroll"}:
+            geom = target.get("geometry") or {"x": 0, "y": 0}
+            ox = float(geom.get("x", 0))
+            oy = float(geom.get("y", 0))
+            raw_mods = params.get("modifiers") or []
+            if isinstance(raw_mods, str):
+                raw_mods = [raw_mods]
+            mod_syms = [keysym_for_key(_KEY_ALIASES.get(str(m), str(m))) for m in raw_mods]
+            pressed_mods = []
+            try:
+                for sym in mod_syms:
+                    self._check_cancel()
+                    self._wayland.keyboard_keysym(sym, True)
+                    pressed_mods.append(sym)
+                if action in {"move", "hover"}:
+                    self._wayland.move_absolute(ox + float(params["x"]), oy + float(params["y"]))
+                elif action == "click":
+                    button = str(params.get("button", "left")).lower()
+                    count = params.get("count", 1)
+                    if type(count) is not int or not 1 <= count <= 5:
+                        raise ValueError("click count must be an integer from 1 to 5.")
+                    self._wayland.move_absolute(ox + float(params["x"]), oy + float(params["y"]))
+                    for _ in range(count):
+                        self._check_cancel()
+                        self._wayland.pointer_button(button, True)
+                        try:
+                            time.sleep(0.01)
+                        finally:
+                            self._wayland.pointer_button(button, False)
+                elif action == "drag":
+                    button = str(params.get("button", "left")).lower()
+                    raw_path = params.get("path")
+                    if isinstance(raw_path, list) and len(raw_path) >= 2:
+                        points = [(ox + float(pt["x"]), oy + float(pt["y"])) for pt in raw_path]
+                    else:
+                        points = [
+                            (ox + float(params.get("from_x", params.get("x", 0))), oy + float(params.get("from_y", params.get("y", 0)))),
+                            (ox + float(params["to_x"]), oy + float(params["to_y"])),
+                        ]
+                    steps = max(2, min(40, int(params.get("steps", 10))))
+                    self._wayland.move_absolute(points[0][0], points[0][1])
+                    self._wayland.pointer_button(button, True)
+                    try:
+                        for p0, p1 in zip(points, points[1:]):
+                            for step in range(1, steps + 1):
+                                self._check_cancel()
+                                self._wayland.move_absolute(
+                                    p0[0] + (p1[0] - p0[0]) * step / steps,
+                                    p0[1] + (p1[1] - p0[1]) * step / steps,
+                                )
+                                time.sleep(0.01)
+                    finally:
+                        self._wayland.pointer_button(button, False)
+                elif action == "scroll":
+                    if params.get("units") not in (None, "wheel_clicks"):
+                        raise ValueError("Linux scroll supports integer wheel_clicks only.")
+                    origin = params.get("origin")
+                    if isinstance(origin, dict) and "x" in origin and "y" in origin:
+                        self._wayland.move_absolute(ox + float(origin["x"]), oy + float(origin["y"]))
+                    elif "x" in params and "y" in params:
+                        self._wayland.move_absolute(ox + float(params["x"]), oy + float(params["y"]))
+                    direction = str(params.get("direction", "down")).lower()
+                    amount = params.get("amount", 3)
+                    if type(amount) is not int or not 1 <= amount <= 100:
+                        raise ValueError("scroll amount must be an integer from 1 to 100.")
+                    if direction in {"up", "down"}:
+                        self._wayland.scroll_discrete("vertical", -amount if direction == "up" else amount)
+                    elif direction in {"left", "right"}:
+                        self._wayland.scroll_discrete("horizontal", -amount if direction == "left" else amount)
+                    else:
+                        raise ValueError(f"Unsupported scroll direction: {direction!r}")
+            finally:
+                for sym in reversed(pressed_mods):
+                    try:
+                        self._wayland.keyboard_keysym(sym, False)
+                    except Exception:
+                        pass
+        else:
+            raise ValueError(f"Unsupported Wayland desktop action: {action}")
+        self._synthetic["wayland"] = time.monotonic()
+        return {"action": action, "target_id": target.get("id"), "route": "wayland_portal", "applied_at": time.time()}
 
     def action(self, target, action, params):
+        if action.startswith("ui."):
+            return self._ui_action(target, action, params)
+        if self._is_wayland_target(target):
+            return self._wayland_action(target, action, params)
         with self._input_lock:
             self._active_target = dict(target)
             self._physical_interrupted = False

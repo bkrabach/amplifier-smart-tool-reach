@@ -385,6 +385,64 @@ def stop_programs(folder, seconds=15):
     return len(pids)
 
 
+def _is_recognized_sibling_binary(resolved_target: Path, installed: Path) -> bool:
+    """True only for an older versioned or rollback amplifier-reach binary beside installed."""
+    install_root = installed.parent.resolve()
+    if resolved_target.name != installed.name or not resolved_target.is_relative_to(install_root):
+        return False
+    try:
+        rel = resolved_target.relative_to(install_root).parts
+    except ValueError:
+        return False
+    # Recognized layouts:
+    # 1) <install_root>/<version>/amplifier-reach/amplifier-reach (e.g. 0.6.2/amplifier-reach/amplifier-reach)
+    if len(rel) == 3 and rel[1] == installed.name and rel[2] == installed.name and numbers(rel[0]) is not None:
+        return True
+    # 2) <install_root>/amplifier-reach.rollback-<version>/amplifier-reach
+    if len(rel) == 2 and rel[0].startswith(installed.name + ".rollback-") and rel[1] == installed.name:
+        return True
+    return False
+
+
+def _refresh_linux_bin_links(installed: Path, *, log=print):
+    """Repoint existing user-bin symlinks that target a recognized older version/rollback sibling."""
+    if not sys.platform.startswith("linux"):
+        return []
+    target = program_in(installed)
+    if not target.is_file():
+        return []
+    candidates = []
+    xdg_bin = os.environ.get("XDG_BIN_HOME")
+    if xdg_bin:
+        candidates.append(Path(xdg_bin).expanduser() / "amplifier-reach")
+    candidates.append(Path.home() / ".local" / "bin" / "amplifier-reach")
+    seen = set()
+    refreshed = []
+    for link in candidates:
+        key = os.path.abspath(str(link))
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if not link.is_symlink():
+                continue
+            raw = os.readlink(link)
+            resolved_target = (link.parent / raw).resolve()
+            if resolved_target == target.resolve():
+                continue
+            if not _is_recognized_sibling_binary(resolved_target, installed):
+                continue
+            tmp = link.with_name(f".{link.name}.new-{os.getpid()}")
+            tmp.unlink(missing_ok=True)
+            os.symlink(str(target), str(tmp))
+            os.replace(str(tmp), str(link))
+            refreshed.append(str(link))
+            log(f"updated symlink {link} -> {target}")
+        except OSError as error:
+            log(f"could not refresh symlink {link}: {error}")
+    return refreshed
+
+
 def apply(*, installed, staged, state_dir, old_pids, from_version, to_version, remote, port, log=print, patience=90):
     """Exchange the installed folder for the staged one. Runs in the staged program, not in the old helper.
 
@@ -441,6 +499,7 @@ def apply(*, installed, staged, state_dir, old_pids, from_version, to_version, r
         return finish("not_installed", reason=f"The new files could not be put in place: {error}")
     _start(installed, state_dir, remote=remote, port=port)
     if _answers(installed, state_dir, to_version, seconds=patience):
+        _refresh_linux_bin_links(installed, log=log)
         return finish("installed")
     # The new helper did not come up: back to the one that worked.
     stop_programs(installed)

@@ -19,8 +19,8 @@ METHODS = {
     "system.remote_prompt": ("The message a person hands to an assistant on another computer so that it connects itself to this one: where to get the program, then one connect command with this computer's addresses, its certificate fingerprint and a new one-use code that is valid for fifteen minutes. The result also holds addresses, code and fingerprint by themselves, for a host that takes them as fields. Making a new message ends the code of the one before. Refused with remote_access_off while this computer accepts no connections from other computers", {"access_mode": "browser-only (default), observe-only or full-computer: what the assistant may use"}),
     "system.capabilities": ("Actual native and browser capabilities", {}),
     "native.request_permissions": (
-        "Open native macOS capture/input/data-access setup for this Amplifier Reach app",
-        {"kind": "all (default), accessibility, screen_capture, input_monitoring or files_and_folders"},
+        "Open native macOS capture/input/data-access setup or request persistent Linux Wayland portal (RemoteDesktop/ScreenCast) access for Amplifier Reach",
+        {"kind": "all (default), accessibility, screen_capture, input_monitoring, files_and_folders (macOS) or wayland_portal (Linux)"},
     ),
     "desktop.displays": (
         "List connected displays with display_id, frame, visible_frame, scale, and is_main; macOS CLI visible_frame is full display bounds",
@@ -66,8 +66,8 @@ METHODS = {
         "Developer mode when needed, loads the staged folder, waits for the profile to connect and closes its window. "
         "When Edge is not yet running in that profile, starting it there makes Edge bring back the profile's previous "
         "windows, as it does whenever the profile starts; they stay open. "
-        "It uses this device's screen with ordinary desktop operations and no model, yields to the person and stops on "
-        "Interrupt. Windows only for now. The result has status connected, or not_finished with reason, message and next "
+        "It uses this device's screen with ordinary desktop operations and no model, yields to detected human activity and stops on "
+        "Interrupt. Supported on Windows and Linux (via AT-SPI2 on an active X11 or Wayland desktop). The result has status connected, or not_finished with reason, message and next "
         "(the steps to finish by hand) plus extension_directory; on other systems reason is unsupported",
         {
             "profile_directory": "profile_directory of a discovered row from browser.profiles; optional when Edge has one profile",

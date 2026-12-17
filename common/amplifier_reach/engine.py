@@ -1527,7 +1527,7 @@ class Engine:
                 backend = None
             look = getattr(backend, "edge_setup", None)
             program = installed_edge()
-            found = discover_profiles()
+            found = [item for item in discover_profiles() if item.get("browser", "Microsoft Edge") == "Microsoft Edge"]
             wanted = params.get("profile_directory", found[0]["profile_directory"] if len(found) == 1 else None)
             profile = next((item for item in found if item["profile_directory"] == wanted), None)
             if look is None:
