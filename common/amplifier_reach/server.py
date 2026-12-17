@@ -418,6 +418,8 @@ def serve(host="127.0.0.1", port=7331, state_dir=None, tls=False, open_browser=F
             and indicator_process.poll() is None
         ):
             indicator_process.terminate()
+        if engine.browser is not None and hasattr(engine.browser, "extension"):
+            engine.browser.extension.close()
         if secondary:
             secondary.shutdown()
             secondary.server_close()

@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import inspect
 import json
+import math
 import os
 import secrets
 import threading
@@ -19,7 +20,10 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from amplifier_reach.errors import AmplifierReachError
 from amplifier_reach.state import write_durable
+
+MAX_EXCHANGE_WAIT_MS = 5000
 
 
 class ExtensionError(RuntimeError):
@@ -34,6 +38,17 @@ class _Pending:
     event: threading.Event = field(default_factory=threading.Event)
     sent: bool = False
     result: dict | None = None
+    _loop: asyncio.AbstractEventLoop | None = None
+    _async_event: asyncio.Event | None = None
+
+    def resolve(self, result: dict) -> None:
+        self.result = result
+        self.event.set()
+        if self._loop is not None and self._async_event is not None:
+            try:
+                self._loop.call_soon_threadsafe(self._async_event.set)
+            except RuntimeError:
+                pass
 
 
 class ExtensionBroker:
@@ -41,6 +56,8 @@ class ExtensionBroker:
         self.path = Path(state_dir) / "browser-extension"
         self.path.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._conditions: dict[tuple[str, str], threading.Condition] = {}
+        self._closed = False
         self._profiles = {}
         self._looked = {}  # when each companion identity was last looked for among Edge's profiles
         self._pending = {}
@@ -204,27 +221,83 @@ class ExtensionBroker:
             "headless": False,
         }
 
+    def _condition(self, profile_id: str, connection_id: str) -> threading.Condition:
+        key = (profile_id, connection_id)
+        cond = self._conditions.get(key)
+        if cond is None:
+            cond = threading.Condition(self._lock)
+            self._conditions[key] = cond
+        return cond
+
+    def _notify(self, profile_id: str, connection_id: str | None = None) -> None:
+        if connection_id is not None:
+            cond = self._conditions.get((profile_id, connection_id))
+            if cond is not None:
+                cond.notify_all()
+            return
+        for (pid, _), cond in self._conditions.items():
+            if pid == profile_id:
+                cond.notify_all()
+
+    def _notify_all(self) -> None:
+        for cond in self._conditions.values():
+            cond.notify_all()
+
+    def _drain_outgoing(self, profile_id: str, connection_id: str) -> tuple[list[dict], list[str]]:
+        commands = []
+        for pending in self._pending.values():
+            e = pending.envelope
+            if (
+                e["profile_id"] == profile_id
+                and e["connection_id"] == connection_id
+                and not pending.sent
+                and not pending.event.is_set()
+            ):
+                pending.sent = True
+                commands.append(e)
+        return commands, self._cancels.pop(profile_id, [])
+
     def exchange(self, payload):
         """Authenticated local host poll; server must authorize before calling."""
         profile_id, connection_id = payload.get("profile_id"), payload.get("connection_id")
         for value in (profile_id, connection_id):
             if not isinstance(value, str) or len(value) > 100 or not value:
                 raise ValueError("A profile and fresh connection identity are required.")
+        raw_wait = payload.get("wait_ms", 0)
+        if raw_wait is None:
+            wait_ms = 0.0
+        elif isinstance(raw_wait, bool) or not isinstance(raw_wait, (int, float)) or not math.isfinite(raw_wait):
+            raise ValueError("wait_ms must be a finite number.")
+        else:
+            wait_ms = float(raw_wait)
+            if wait_ms < 0:
+                raise ValueError("wait_ms must be non-negative.")
+            wait_ms = min(wait_ms, float(MAX_EXCHANGE_WAIT_MS))
+        pull = payload.get("pull", True)
+        if not isinstance(pull, bool):
+            raise ValueError("pull must be a boolean.")
         with self._lock:
+            if self._closed:
+                return {"disconnect": True, "reason": "broker_closed"}
             if (profile_id, connection_id) in self._retired:
                 return {"disconnect": True, "reason": "superseded_connection"}
             previous = self._profiles.get(profile_id)
             if previous and previous["connection_id"] != connection_id:
-                self._retired.add((profile_id, previous["connection_id"]))
+                old_key = (profile_id, previous["connection_id"])
+                self._retired.add(old_key)
                 for pending in self._pending.values():
                     if pending.envelope["profile_id"] == profile_id and not pending.event.is_set():
-                        pending.result = {
-                            "ok": False,
-                            "code": "connection_changed",
-                            "error": "Browser connection changed; inspect current state before retrying.",
-                            "outcome": "unknown" if pending.sent else "not_started",
-                        }
-                        pending.event.set()
+                        pending.resolve(
+                            {
+                                "ok": False,
+                                "code": "connection_changed",
+                                "error": "Browser connection changed; inspect current state before retrying.",
+                                "outcome": "unknown" if pending.sent else "not_started",
+                            }
+                        )
+                old_cond = self._conditions.pop(old_key, None)
+                if old_cond is not None:
+                    old_cond.notify_all()
             profile = (
                 previous
                 if previous and previous["connection_id"] == connection_id
@@ -249,25 +322,34 @@ class ExtensionBroker:
                         and not pending.event.is_set()
                         and pending.envelope["connection_id"] == connection_id
                     ):
-                        pending.result = message
-                        pending.event.set()
+                        pending.resolve(message)
                 elif kind == "evidence":
                     self._persist(profile_id, message)
             acknowledgments = [
                 m["id"] for m in messages if m.get("type") == "barrier" and isinstance(m.get("id"), str)
             ]
-            commands = []
-            for pending in self._pending.values():
-                e = pending.envelope
-                if (
-                    e["profile_id"] == profile_id
-                    and e["connection_id"] == connection_id
-                    and not pending.sent
-                    and not pending.event.is_set()
-                ):
-                    pending.sent = True
-                    commands.append(e)
-            return {"commands": commands, "cancel": self._cancels.pop(profile_id, []), "ack": acknowledgments}
+            if not pull:
+                return {"commands": [], "cancel": [], "ack": acknowledgments}
+            commands, cancels = self._drain_outgoing(profile_id, connection_id)
+            if wait_ms > 0 and not commands and not cancels and not acknowledgments and not self._closed:
+                deadline = time.monotonic() + (wait_ms / 1000.0)
+                cond = self._condition(profile_id, connection_id)
+                while not self._closed:
+                    if (profile_id, connection_id) in self._retired:
+                        return {"disconnect": True, "reason": "superseded_connection"}
+                    commands, cancels = self._drain_outgoing(profile_id, connection_id)
+                    if commands or cancels:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    cond.wait(timeout=remaining)
+                if self._closed:
+                    return {"disconnect": True, "reason": "broker_closed"}
+                if (profile_id, connection_id) in self._retired:
+                    return {"disconnect": True, "reason": "superseded_connection"}
+                profile["seen"] = time.monotonic()
+            return {"commands": commands, "cancel": cancels, "ack": acknowledgments}
 
     def _persist(self, profile_id, message):
         # Opaque directory prevents profile-provided path traversal.
@@ -301,6 +383,12 @@ class ExtensionBroker:
         params = dict(params or {})
         profile_id = target.get("profile_id")
         with self._lock:
+            if self._closed:
+                raise AmplifierReachError(
+                    "browser_disconnected",
+                    "Browser extension bridge is closed.",
+                    details={"effect": "none", "outcome": "not_started"},
+                )
             profile = self._profiles.get(profile_id)
             if not profile or time.monotonic() - profile["seen"] >= 15:
                 raise ExtensionError(
@@ -323,8 +411,13 @@ class ExtensionBroker:
                 "args": params,
                 "expires_at": time.time() + timeout,
             }
-            pending = _Pending(envelope)
+            pending = _Pending(
+                envelope,
+                _loop=asyncio.get_running_loop(),
+                _async_event=asyncio.Event(),
+            )
             self._pending[request_id] = pending
+            self._notify(profile_id, profile["connection_id"])
         try:
             deadline = time.monotonic() + timeout
             while not pending.event.is_set():
@@ -338,7 +431,14 @@ class ExtensionBroker:
                         "Browser reply did not arrive; inspect before retrying.",
                         outcome="unknown" if pending.sent else "not_started",
                     )
-                await asyncio.sleep(0.025)
+                remaining = min(0.025, max(0.0, deadline - time.monotonic()))
+                if remaining > 0 and pending._async_event is not None:
+                    try:
+                        await asyncio.wait_for(pending._async_event.wait(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(0)
             value = pending.result
             if not value.get("ok"):
                 raise ExtensionError(
@@ -351,6 +451,7 @@ class ExtensionBroker:
             with self._lock:
                 if not pending.event.is_set():
                     self._cancels.setdefault(profile_id, []).append(request_id)
+                    self._notify(profile_id)
                 self._pending.pop(request_id, None)
 
     def cancel_all(self):
@@ -358,10 +459,18 @@ class ExtensionBroker:
             for request_id, pending in self._pending.items():
                 if not pending.event.is_set():
                     self._cancels.setdefault(pending.envelope["profile_id"], []).append(request_id)
-                    pending.result = {
-                        "ok": False,
-                        "code": "human_requested",
-                        "error": "Current browser work was interrupted.",
-                        "outcome": "unknown" if pending.sent else "not_started",
-                    }
-                    pending.event.set()
+                    pending.resolve(
+                        {
+                            "ok": False,
+                            "code": "human_requested",
+                            "error": "Current browser work was interrupted.",
+                            "outcome": "unknown" if pending.sent else "not_started",
+                        }
+                    )
+            self._notify_all()
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            self.cancel_all()
+            self._notify_all()

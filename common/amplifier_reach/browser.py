@@ -661,12 +661,12 @@ class BrowserManager:
             "attribution": "trusted DOM input outside Amplifier Reach input; best effort",
         }
 
-    async def _idle(self, record: _Page, wait_seconds: float):
+    async def _idle(self, record: _Page, wait_seconds: float, idle_seconds: float = 1.0):
         deadline = time.monotonic() + wait_seconds
         while True:
             self._check_cancel(self._target(record))
             activity = await self.activity(self._target(record))
-            if activity["idle_seconds"] is None or activity["idle_seconds"] >= 1.0:
+            if activity["idle_seconds"] is None or activity["idle_seconds"] >= idle_seconds:
                 return
             if time.monotonic() >= deadline:
                 raise BrowserError(
@@ -849,8 +849,28 @@ class BrowserManager:
         record.observed_epoch = observed_epoch
         return result
 
-    async def action(self, target: dict, action: str, params: dict | None = None) -> dict:
+    async def action(
+        self,
+        target: dict,
+        action: str,
+        params: dict | None = None,
+        *,
+        idle_seconds: float | None = None,
+    ) -> dict:
         params = dict(params or {})
+        raw_idle = params.pop("idle_seconds", None)
+        if idle_seconds is None:
+            idle_seconds = raw_idle
+        if idle_seconds is not None:
+            if (
+                isinstance(idle_seconds, bool)
+                or not isinstance(idle_seconds, (int, float))
+                or not math.isfinite(idle_seconds)
+                or not 0.0 <= float(idle_seconds) <= 10.0
+            ):
+                raise BrowserError("invalid_request", "idle_seconds must be a finite number between 0 and 10.")
+            idle_seconds = float(idle_seconds)
+        wait_seconds = params.pop("wait_seconds", 10)
         if action == "scroll" and params.get("units", params.get("scroll_units", "pixels")) != "pixels":
             raise BrowserError(
                 "unsupported_scroll_units",
@@ -888,7 +908,9 @@ class BrowserManager:
                     **{k: target[k] for k in ("observed_activity", "page_document") if k in target},
                     **params,
                 }
-                value = await self._extension_command(action, target, params)
+                if idle_seconds is not None and "idle_ms" not in params:
+                    params["idle_ms"] = int(round(idle_seconds * 1000))
+                value = await self._extension_command(action, target, params, idle_seconds=idle_seconds)
             return {
                 "status": value.get("status", "completed")
                 if isinstance(value, dict) and action in {"archive", "archive_convert"}
@@ -945,7 +967,11 @@ class BrowserManager:
         }
         async with record.lock:
             if not read_only:
-                await self._idle(record, max(0, float(params.get("wait_seconds", 10))))
+                await self._idle(
+                    record,
+                    max(0, float(wait_seconds)),
+                    1.0 if idle_seconds is None else idle_seconds,
+                )
                 changed_activity = record.last_activity > record.last_observed_activity
                 changed_page = record.observed_epoch >= 0 and record.epoch != record.observed_epoch
                 coordinates = action in {"click", "hover"} and ("x" in params or "y" in params)
@@ -1252,8 +1278,10 @@ class BrowserManager:
             for modifier in reversed(held):
                 await page.keyboard.up(modifier)
 
-    async def _extension_command(self, command, target, params):
+    async def _extension_command(self, command, target, params, *, idle_seconds: float | None = None):
         from .browser_extension import ExtensionError
+
+        required_idle = 1.0 if idle_seconds is None else idle_seconds
 
         async def sample():
             value = self._activity_sensor(target)
@@ -1285,11 +1313,15 @@ class BrowserManager:
                         "Physical activity monitoring was lost during browser input; observe before choosing new work.",
                         outcome="unknown",
                     )
+                now_idle = float(now["idle_seconds"])
                 changed = (
                     sensor.get("activity_marker") is not None
                     and now.get("activity_marker") != sensor["activity_marker"]
+                ) or (
+                    sensor.get("activity_marker") is None
+                    and now_idle < float(sensor["idle_seconds"])
                 )
-                if changed or float(now["idle_seconds"]) < 1:
+                if changed or now_idle < required_idle:
                     raise BrowserError(
                         "activity_interrupted",
                         "Human input overlapped browser protocol input. Wait for idle and observe; do not replay this input.",
@@ -1303,12 +1335,18 @@ class BrowserManager:
                 if activity.get("tab_active") and activity.get("window_focused"):
                     probe = await sample()
                     if probe.get("available"):
-                        if float(probe["idle_seconds"]) < 1:
+                        if float(probe["idle_seconds"]) < required_idle:
                             raise BrowserError(
                                 "user_active",
                                 "You are using this browser window. Retry after idle and a fresh observation.",
                             )
                         sensor = probe
+                    elif idle_seconds is not None and required_idle < 1.0:
+                        raise BrowserError(
+                            "activity_monitor_unavailable",
+                            "Physical activity monitoring is unavailable for focused browser input; cannot lower idle_seconds.",
+                            outcome="none",
+                        )
             result = await self.extension.command(command, target, params, check)
             await check(target, force=True)
             if protocol_input and isinstance(result, dict):
@@ -1344,7 +1382,7 @@ class BrowserManager:
                 await record.page.close()
             await self._end_if_empty(record.browser_id)
             return {"status": "completed", "closed": record.page_id}
-        self.extension.cancel_all()
+        self.extension.close()
         for browser_id, browser in list(self._browsers.items()):
             if browser.owned:
                 del self._browsers[browser_id]

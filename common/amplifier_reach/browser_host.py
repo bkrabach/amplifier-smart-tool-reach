@@ -27,6 +27,8 @@ ASSET_FILES = ("manifest.json", "background.js", "page.js", "options.html", "opt
 ICON_FILES = ("icon-16.png", "icon-32.png", "icon-48.png", "icon-128.png")
 MACOS_EDGE_PERMISSION_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
 EDGE_DATA_DENIAL_COOLDOWN_SECONDS = 60.0
+LONG_POLL_WAIT_MS = 4000
+EXCHANGE_HTTP_TIMEOUT_SECONDS = 12
 _EDGE_DATA_ACCESS: dict[str, tuple[str, float]] = {}
 
 
@@ -377,8 +379,18 @@ def configure(state_dir, endpoint, executable, *, register=True, user_data_dir=N
     }
 
 
+def _read_exact(stream, size: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = stream.read(size - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 def read_frame(stream):
-    header = stream.read(4)
+    header = _read_exact(stream, 4)
     if not header:
         return None
     if len(header) != 4:
@@ -386,7 +398,7 @@ def read_frame(stream):
     length = struct.unpack("=I", header)[0]
     if length > 16 * 1024 * 1024:
         raise ValueError("Native message exceeds transport limit")
-    data = stream.read(length)
+    data = _read_exact(stream, length)
     if len(data) != length:
         raise ValueError("Incomplete native message")
     return json.loads(data)
@@ -412,8 +424,12 @@ def main(state_dir=None, origin=None):
     if sys.platform == "win32":
         import msvcrt
 
-        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
-        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
+        for stream in (sys.stdin, sys.stdout):
+            if hasattr(stream, "fileno"):
+                try:
+                    msvcrt.setmode(stream.fileno(), os.O_BINARY)
+                except (OSError, ValueError):
+                    pass
     if state_dir is None:
         from .state import state_directory
 
@@ -436,13 +452,67 @@ def main(state_dir=None, origin=None):
     if urlsplit(config["endpoint"]).hostname not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("Browser host must connect to the local helper.")
     token = (folder / "host-token").read_text().strip()
-    incoming, lock, stopped = [], threading.Lock(), threading.Event()
-    identity = {}
-    fragments = {}
+    incoming: list[dict] = []
+    lock = threading.Lock()
+    has_work = threading.Condition(lock)
+    stdout_lock = threading.Lock()
+    stopped = threading.Event()
+    stdin_eof = threading.Event()
+    stop_poll = threading.Event()
+    failed = threading.Event()
+    disconnected = False
+    identity: dict = {}
+    fragments: dict = {}
+
+    def emit_frame(value: dict) -> None:
+        with stdout_lock:
+            if disconnected:
+                return
+            for piece in chunks(value):
+                write_frame(sys.stdout.buffer, piece)
+
+    def disconnect_once(reason: str, *, is_error: bool) -> None:
+        nonlocal disconnected
+        if is_error:
+            failed.set()
+        with stdout_lock:
+            if not disconnected:
+                disconnected = True
+                try:
+                    for piece in chunks({"disconnect": True, "reason": reason}):
+                        write_frame(sys.stdout.buffer, piece)
+                except Exception:
+                    pass
+        with has_work:
+            stopped.set()
+            stop_poll.set()
+            has_work.notify_all()
+
+    def handle_reply(reply: dict) -> bool:
+        if not isinstance(reply, dict):
+            return True
+        if reply.get("disconnect"):
+            disconnect_once(str(reply.get("reason") or "disconnected"), is_error=False)
+            return False
+        if reply.get("commands") or reply.get("cancel") or reply.get("ack"):
+            emit_frame(reply)
+        return True
+
+    def post_exchange(opener, payload: dict) -> dict:
+        req = urllib.request.Request(
+            config["endpoint"],
+            data=json.dumps(payload).encode(),
+            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        )
+        with opener.open(req, timeout=EXCHANGE_HTTP_TIMEOUT_SECONDS) as response:
+            return json.load(response)
 
     def reader():
+        # Use raw unbuffered stdin when available so a blocked daemon reader does not
+        # hold BufferedReader's C lock during interpreter shutdown on broker disconnect.
+        stdin_stream = getattr(sys.stdin.buffer, "raw", sys.stdin.buffer)
         try:
-            while (message := read_frame(sys.stdin.buffer)) is not None:
+            while (message := read_frame(stdin_stream)) is not None:
                 if "chunk" in message:
                     key = message["chunk"]
                     parts = fragments.setdefault(key, {})
@@ -451,7 +521,7 @@ def main(state_dir=None, origin=None):
                         continue
                     message = json.loads("".join(parts[i] for i in range(len(parts))))
                     del fragments[key]
-                with lock:
+                with has_work:
                     if message.get("type") == "hello":
                         identity.update(
                             profile_id=message["profile_id"],
@@ -461,31 +531,81 @@ def main(state_dir=None, origin=None):
                         )
                     else:
                         incoming.append(message)
+                    has_work.notify_all()
+        except Exception:
+            failed.set()
         finally:
-            stopped.set()
+            with has_work:
+                stdin_eof.set()
+                stop_poll.set()
+                has_work.notify_all()
+
+    def poller():
+        poll_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        while True:
+            with has_work:
+                while not identity and not stopped.is_set() and not stdin_eof.is_set():
+                    has_work.wait()
+                if stopped.is_set() or stdin_eof.is_set():
+                    return
+                payload = {**identity, "messages": [], "wait_ms": LONG_POLL_WAIT_MS}
+            started = time.monotonic()
+            try:
+                reply = post_exchange(poll_opener, payload)
+            except Exception:
+                if stopped.is_set() or stdin_eof.is_set():
+                    return
+                # Never replay result/command messages after a lost HTTP reply. Reconnect
+                # starts a new browser generation and old work becomes uncertain.
+                disconnect_once("local_helper_unavailable", is_error=True)
+                return
+            try:
+                if not handle_reply(reply):
+                    return
+            except Exception:
+                if stopped.is_set() or stdin_eof.is_set():
+                    return
+                disconnect_once("stdout_write_failed", is_error=True)
+                return
+            empty = not isinstance(reply, dict) or not (
+                reply.get("commands") or reply.get("cancel") or reply.get("ack")
+            )
+            if empty and (time.monotonic() - started) < 0.05:
+                if stop_poll.wait(0.05):
+                    return
 
     threading.Thread(target=reader, daemon=True).start()
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    while not stopped.wait(0.2):
-        with lock:
-            if not identity:
-                continue
+    threading.Thread(target=poller, daemon=True).start()
+    push_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    while True:
+        with has_work:
+            while not stopped.is_set() and not stdin_eof.is_set() and (not identity or not incoming):
+                has_work.wait()
+            if stopped.is_set():
+                break
+            if not identity or not incoming:
+                stopped.set()
+                stop_poll.set()
+                has_work.notify_all()
+                break
             messages = list(incoming)
             incoming.clear()
-            payload = {**identity, "messages": messages}
-        req = urllib.request.Request(
-            config["endpoint"],
-            data=json.dumps(payload).encode(),
-            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
-        )
+            payload = {**identity, "messages": messages, "wait_ms": 0, "pull": False}
         try:
-            with opener.open(req, timeout=10) as response:
-                reply = json.load(response)
-            for piece in chunks(reply):
-                write_frame(sys.stdout.buffer, piece)
+            reply = post_exchange(push_opener, payload)
         except Exception:
+            if stopped.is_set():
+                break
             # Never replay result/command messages after a lost HTTP reply. Reconnect
             # starts a new browser generation and old work becomes uncertain.
-            write_frame(sys.stdout.buffer, {"disconnect": True, "reason": "local_helper_unavailable"})
+            disconnect_once("local_helper_unavailable", is_error=True)
             return 1
-    return 0
+        try:
+            if not handle_reply(reply):
+                break
+        except Exception:
+            if stopped.is_set():
+                break
+            disconnect_once("stdout_write_failed", is_error=not stdin_eof.is_set())
+            break
+    return 1 if failed.is_set() else 0

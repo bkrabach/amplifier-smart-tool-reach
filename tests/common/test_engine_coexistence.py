@@ -245,3 +245,507 @@ def test_interrupted_helper_hands_a_work_reference_for_browser_targets_without_a
         assert stale.value.code == "stale_target"
     finally:
         engine.close()
+
+
+def test_action_idle_seconds_override_and_default_behavior(tmp_path):
+    import time
+
+    from amplifier_reach.catalog import METHODS
+
+    assert "idle_seconds" in METHODS["desktop.action"][1]
+    assert "idle_seconds" in METHODS["browser.action"][1]
+
+    class ConfigurableNative(Native):
+        def __init__(self):
+            super().__init__()
+            self.desktop_idle = 0.0
+
+        def activity(self, target):
+            return {"desktop_idle_seconds": self.desktop_idle}
+
+    class SimpleBrowser:
+        def __init__(self):
+            self.actions = []
+
+        async def observe(self, target, **_):
+            return {"target": target, "title": "live"}
+
+        async def action(self, target, action, params):
+            self.actions.append((target.get("id"), action))
+            return {"status": "completed"}
+
+        async def close(self):
+            pass
+
+    native = ConfigurableNative()
+    engine = Engine(tmp_path, native, idle_seconds=2.0)
+    engine.browser = SimpleBrowser()
+    try:
+        # Omitting idle_seconds preserves exact 2.0s default.
+        with pytest.raises(AmplifierReachError) as yielded:
+            engine.call("desktop.action", {"target": {"id": "busy"}, "action": "click", "wait_seconds": 0})
+        assert yielded.value.code == "yielded"
+        assert yielded.value.details["retry_after"] == 2.0
+        assert native.effects == []
+
+        # Explicit idle_seconds=0.0 executes immediately even when OS idle is 0.0.
+        t0 = time.monotonic()
+        res = engine.call(
+            "desktop.action",
+            {"target": {"id": "busy"}, "action": "click", "idle_seconds": 0.0, "wait_seconds": 0},
+        )
+        assert time.monotonic() - t0 < 0.2
+        assert res["result"]["delivered"] == "busy"
+        assert native.effects == ["busy"]
+
+        # Intermediate bounded idle_seconds (e.g., 0.5) is honored.
+        native.desktop_idle = 0.2
+        with pytest.raises(AmplifierReachError) as yielded_half:
+            engine.call(
+                "desktop.action",
+                {"target": {"id": "busy"}, "action": "click", "idle_seconds": 0.5, "wait_seconds": 0},
+            )
+        assert yielded_half.value.code == "yielded"
+        assert yielded_half.value.details["retry_after"] == 0.5
+
+        native.desktop_idle = 0.6
+        res2 = engine.call(
+            "desktop.action",
+            {"target": {"id": "busy"}, "action": "click", "idle_seconds": 0.5, "wait_seconds": 0},
+        )
+        assert res2["result"]["delivered"] == "busy"
+
+        # browser.action also accepts bounded idle_seconds.
+        b_res = engine.call(
+            "browser.action",
+            {"target": {"kind": "browser", "id": "page"}, "action": "click", "idle_seconds": 0.0},
+        )
+        assert b_res["result"]["status"] == "completed"
+        assert engine.browser.actions == [("page", "click")]
+    finally:
+        engine.close()
+
+
+def test_action_idle_seconds_validation_rejects_invalid_values(tmp_path):
+    class SimpleBrowser:
+        def __init__(self):
+            self.actions = []
+
+        async def action(self, target, action, params):
+            self.actions.append((target.get("id"), action))
+            return {"status": "completed"}
+
+        async def close(self):
+            pass
+
+    native = Native()
+    native.busy = False
+    engine = Engine(tmp_path, native, idle_seconds=2.0)
+    engine.browser = SimpleBrowser()
+    invalid_values = [True, False, -0.01, -1, 10.01, 100, float("nan"), float("inf"), float("-inf"), "0", []]
+    try:
+        for bad in invalid_values:
+            with pytest.raises(AmplifierReachError) as desktop_err:
+                engine.call(
+                    "desktop.action",
+                    {"target": {"id": "win"}, "action": "click", "idle_seconds": bad},
+                )
+            assert desktop_err.value.code == "invalid_request"
+            assert desktop_err.value.details["effect"] == "none"
+
+            with pytest.raises(AmplifierReachError) as browser_err:
+                engine.call(
+                    "browser.action",
+                    {"target": {"kind": "browser", "id": "page"}, "action": "click", "idle_seconds": bad},
+                )
+            assert browser_err.value.code == "invalid_request"
+            assert browser_err.value.details["effect"] == "none"
+        assert native.effects == []
+        assert engine.browser.actions == []
+    finally:
+        engine.close()
+
+
+def test_action_idle_seconds_zero_still_enforces_stop_fences_and_viewer_activity(tmp_path):
+    class SimpleBrowser:
+        def __init__(self):
+            self.actions = []
+
+        async def observe(self, target, **_):
+            return {"target": target, "title": "fresh"}
+
+        async def action(self, target, action, params):
+            self.actions.append((target.get("id"), action))
+            return {"status": "completed"}
+
+        async def close(self):
+            pass
+
+    native = Native()
+    engine = Engine(tmp_path, native, idle_seconds=0.5)
+    engine.browser = SimpleBrowser()
+    desktop_target = {"id": "busy"}
+    browser_target = {"kind": "browser", "id": "page"}
+    try:
+        # 1. Active human viewer gesture (control.activity) MUST still yield even with idle_seconds=0.0.
+        engine.call("control.activity", {"scope": "busy"})
+        with pytest.raises(AmplifierReachError) as desktop_yielded:
+            engine.call(
+                "desktop.action",
+                {"target": desktop_target, "action": "click", "idle_seconds": 0.0, "wait_seconds": 0},
+            )
+        assert desktop_yielded.value.code == "yielded"
+        assert desktop_yielded.value.details["effect"] == "none"
+        assert desktop_yielded.value.details["retry_after"] == 0.5
+        assert native.effects == []
+
+        engine.call("control.activity", {"scope": "page"})
+        with pytest.raises(AmplifierReachError) as browser_yielded:
+            engine.call(
+                "browser.action",
+                {"target": browser_target, "action": "click", "idle_seconds": 0.0, "wait_seconds": 0},
+            )
+        assert browser_yielded.value.code == "yielded"
+        assert browser_yielded.value.details["effect"] == "none"
+        assert engine.browser.actions == []
+
+        # 2. Explicit Stop + interrupt epochs + work fences MUST still hold with idle_seconds=0.0.
+        desktop_obs = engine.call("desktop.observe", {"target": desktop_target})
+        browser_obs = engine.call("browser.observe", {"target": browser_target})
+        engine.call("control.stop", {"scope": "device"})
+
+        # Stale work reference from before Stop is rejected with human_requested.
+        with pytest.raises(AmplifierReachError) as stopped_desktop:
+            engine.call(
+                "desktop.action",
+                {
+                    "target": desktop_target,
+                    "action": "click",
+                    "idle_seconds": 0.0,
+                    "wait_seconds": 0,
+                    "work": desktop_obs["work"],
+                },
+            )
+        assert stopped_desktop.value.code == "human_requested"
+        assert stopped_desktop.value.details["effect"] == "none"
+
+        with pytest.raises(AmplifierReachError) as stopped_browser:
+            engine.call(
+                "browser.action",
+                {
+                    "target": browser_target,
+                    "action": "click",
+                    "idle_seconds": 0.0,
+                    "wait_seconds": 0,
+                    "work": browser_obs["work"],
+                },
+            )
+        assert stopped_browser.value.code == "human_requested"
+        assert stopped_browser.value.details["effect"] == "none"
+
+        # Clear viewer activity timestamps so we isolate the post-Stop work fence.
+        engine._activity.clear()
+        fenced_desktop = engine.call(
+            "desktop.action",
+            {"target": desktop_target, "action": "click", "idle_seconds": 0.0, "wait_seconds": 0},
+        )["result"]
+        assert fenced_desktop["status"] == "not_started"
+        assert fenced_desktop["code"] == "reobserve_required"
+        assert fenced_desktop["effect"] == "none"
+
+        fenced_browser = engine.call(
+            "browser.action",
+            {"target": browser_target, "action": "click", "idle_seconds": 0.0, "wait_seconds": 0},
+        )["result"]
+        assert fenced_browser["status"] == "not_started"
+        assert fenced_browser["code"] == "reobserve_required"
+        assert fenced_browser["effect"] == "none"
+        assert native.effects == []
+        assert engine.browser.actions == []
+
+        # After re-observing with fresh work reference, idle_seconds=0.0 proceeds cleanly.
+        done_desktop = engine.call(
+            "desktop.action",
+            {
+                "target": desktop_target,
+                "action": "click",
+                "idle_seconds": 0.0,
+                "wait_seconds": 0,
+                "work": fenced_desktop["work"],
+            },
+        )
+        assert done_desktop["result"]["delivered"] == "busy"
+        done_browser = engine.call(
+            "browser.action",
+            {
+                "target": browser_target,
+                "action": "click",
+                "idle_seconds": 0.0,
+                "wait_seconds": 0,
+                "work": fenced_browser["work"],
+            },
+        )
+        assert done_browser["result"]["status"] == "completed"
+    finally:
+        engine.close()
+
+
+def test_action_idle_seconds_zero_fails_closed_when_idle_sensor_is_unavailable(tmp_path):
+    unavailable_reports = [
+        # Linux Wayland without org.gnome.Mutter.IdleMonitor
+        {
+            "idle_seconds": 0,
+            "scope": "desktop",
+            "physical_input_attribution": "wayland_idle_unavailable",
+            "during_action_cancellation": False,
+            "reason": "No Wayland idle monitor (org.gnome.Mutter.IdleMonitor) is available.",
+        },
+        # Linux X11 without xinput or xprintidle
+        {"idle_seconds": 0, "scope": "desktop", "reason": "Install xprintidle to detect activity."},
+        # Generic unavailable sensor markers
+        {"available": False, "idle_seconds": 0.0, "source": "x11_sensor_unavailable"},
+        {"idle_available": False, "idle_seconds": 0.0},
+        {"idle_seconds": 0.0, "source": "unavailable"},
+        {"idle_seconds": 0.0, "sensor": "unavailable"},
+        {},
+    ]
+
+    class SensorNative(Native):
+        def __init__(self):
+            super().__init__()
+            self.report = unavailable_reports[0]
+
+        def activity(self, target):
+            return dict(self.report)
+
+    native = SensorNative()
+    engine = Engine(tmp_path, native, idle_seconds=2.0)
+    try:
+        for report in unavailable_reports:
+            native.report = report
+            with pytest.raises(AmplifierReachError) as yielded:
+                engine.call(
+                    "desktop.action",
+                    {"target": {"id": "busy"}, "action": "click", "idle_seconds": 0.0, "wait_seconds": 0},
+                )
+            assert yielded.value.code == "yielded", report
+            assert yielded.value.details["effect"] == "none", report
+            assert yielded.value.details["retry_after"] == 2.0, report
+        assert native.effects == []
+
+        # A real working sensor reporting 0.0s idle IS allowed when idle_seconds=0.0.
+        native.report = {
+            "idle_seconds": 0.0,
+            "scope": "desktop",
+            "physical_input_attribution": "mutter_idle_monitor",
+            "during_action_cancellation": False,
+        }
+        res = engine.call(
+            "desktop.action",
+            {"target": {"id": "busy"}, "action": "click", "idle_seconds": 0.0, "wait_seconds": 0},
+        )
+        assert res["result"]["delivered"] == "busy"
+        assert native.effects == ["busy"]
+    finally:
+        engine.close()
+
+
+def test_browser_action_threads_idle_seconds_into_playwright_idle_check(tmp_path):
+    from amplifier_reach.browser import BrowserManager, _Page
+
+    class FakeBrowser:
+        headless = True
+        display = None
+        selection = "fixture"
+
+    class FakePage:
+        def __init__(self):
+            self.url = "https://example.test/"
+            self.frames = []
+
+        def is_closed(self):
+            return False
+
+    pw_manager = BrowserManager(tmp_path / "pw")
+    record = _Page(
+        page=FakePage(),
+        browser_id="browser_1",
+        page_id="page_1",
+        owned=True,
+        browser=FakeBrowser(),
+    )
+    pw_manager._pages["page_1"] = record
+    page_idle_value = 0.2
+    pw_actions = []
+
+    async def fake_activity(_target):
+        return {"scope": "page", "idle_seconds": page_idle_value, "generation": 0}
+
+    async def fake_pw_action(_record, action, params):
+        pw_actions.append((action, dict(params)))
+        return {"clicked": True}
+
+    pw_manager.activity = fake_activity
+    pw_manager._action = fake_pw_action
+
+    engine_pw = Engine(tmp_path / "engine_pw", idle_seconds=2.0)
+    engine_pw.browser = pw_manager
+    pw_target = {"kind": "browser", "id": "page_1"}
+    try:
+        # Page idle is 0.2s: default (1.0s) refuses with user_active, while idle_seconds=0.0 succeeds.
+        with pytest.raises(AmplifierReachError) as active_default:
+            engine_pw.call(
+                "browser.action",
+                {"target": pw_target, "action": "click", "params": {"selector": "button"}, "wait_seconds": 0},
+            )
+        assert active_default.value.code == "user_active"
+        assert pw_actions == []
+
+        done_zero = engine_pw.call(
+            "browser.action",
+            {
+                "target": pw_target,
+                "action": "click",
+                "params": {"selector": "button"},
+                "idle_seconds": 0.0,
+                "wait_seconds": 0,
+            },
+        )
+        assert done_zero["result"]["status"] == "completed"
+        assert len(pw_actions) == 1
+
+        # Page idle is 2.0s: idle_seconds=5.0 refuses with user_active, while 6.0s succeeds.
+        page_idle_value = 2.0
+        with pytest.raises(AmplifierReachError) as active_five:
+            engine_pw.call(
+                "browser.action",
+                {
+                    "target": pw_target,
+                    "action": "click",
+                    "params": {"selector": "button"},
+                    "idle_seconds": 5.0,
+                    "wait_seconds": 0,
+                },
+            )
+        assert active_five.value.code == "user_active"
+        assert len(pw_actions) == 1
+
+        page_idle_value = 6.0
+        done_five = engine_pw.call(
+            "browser.action",
+            {
+                "target": pw_target,
+                "action": "click",
+                "params": {"selector": "button"},
+                "idle_seconds": 5.0,
+                "wait_seconds": 0,
+            },
+        )
+        assert done_five["result"]["status"] == "completed"
+        assert len(pw_actions) == 2
+    finally:
+        engine_pw.close()
+
+
+def test_browser_action_threads_idle_seconds_into_extension_check_and_preserves_overlap(tmp_path):
+    from amplifier_reach.browser import BrowserManager
+
+    ext_manager = BrowserManager(tmp_path / "ext")
+    ext_target = {
+        "kind": "browser",
+        "id": "ext_1",
+        "profile_id": "p",
+        "connection_id": "c",
+        "tab_id": 1,
+        "route": "browser_extension",
+    }
+    sensor_samples = []
+    seen_args = []
+
+    async def sensor(_):
+        return dict(sensor_samples.pop(0))
+
+    async def fake_ext_command(name, selected, args, check_cancel):
+        if name == "activity":
+            return {"tab_active": True, "window_focused": True}
+        seen_args.append((name, dict(args)))
+        await check_cancel(selected)
+        return {"delivery": "cdp"}
+
+    ext_manager.set_activity_sensor(sensor)
+    ext_manager.extension.command = fake_ext_command
+
+    engine_ext = Engine(tmp_path / "engine_ext", idle_seconds=0.5)
+    engine_ext.browser = ext_manager
+    try:
+        # Sensor reports 0.2s idle: default (1.0s) refuses with user_active.
+        sensor_samples[:] = [{"available": True, "idle_seconds": 0.2, "activity_marker": 10.0, "source": "fixture"}]
+        with pytest.raises(AmplifierReachError) as ext_default:
+            engine_ext.call("browser.action", {"target": ext_target, "action": "click", "params": {"x": 5, "y": 5}})
+        assert ext_default.value.code == "user_active"
+
+        # With idle_seconds=0.0 and NO human overlap during command, action succeeds.
+        sensor_samples[:] = [
+            {"available": True, "idle_seconds": 0.2, "activity_marker": 10.0, "source": "fixture"},
+            {"available": True, "idle_seconds": 0.25, "activity_marker": 10.0, "source": "fixture"},
+            {"available": True, "idle_seconds": 0.3, "activity_marker": 10.0, "source": "fixture"},
+        ]
+        res_zero = engine_ext.call(
+            "browser.action",
+            {"target": ext_target, "action": "click", "params": {"x": 5, "y": 5}, "idle_seconds": 0.0},
+        )
+        assert res_zero["result"]["status"] == "completed"
+        assert res_zero["result"]["result"]["physical_activity_sensor"]["used"] is True
+        assert seen_args[-1][1]["idle_ms"] == 0
+
+        # With idle_seconds=0.0 and human input DURING action (activity_marker changes),
+        # in-action overlap MUST still raise activity_interrupted!
+        sensor_samples[:] = [
+            {"available": True, "idle_seconds": 0.2, "activity_marker": 10.0, "source": "fixture"},
+            {"available": True, "idle_seconds": 0.0, "activity_marker": 10.5, "source": "fixture"},
+        ]
+        with pytest.raises(AmplifierReachError) as ext_overlap:
+            engine_ext.call(
+                "browser.action",
+                {"target": ext_target, "action": "click", "params": {"x": 5, "y": 5}, "idle_seconds": 0.0},
+            )
+        assert ext_overlap.value.code == "activity_interrupted"
+
+        # With idle_seconds=5.0 and sensor at 2.0s: refuses with user_active.
+        sensor_samples[:] = [{"available": True, "idle_seconds": 2.0, "activity_marker": 20.0, "source": "fixture"}]
+        with pytest.raises(AmplifierReachError) as ext_five_busy:
+            engine_ext.call(
+                "browser.action",
+                {"target": ext_target, "action": "click", "params": {"x": 5, "y": 5}, "idle_seconds": 5.0},
+            )
+        assert ext_five_busy.value.code == "user_active"
+
+        # With idle_seconds=5.0 and sensor at 6.0s: succeeds.
+        sensor_samples[:] = [
+            {"available": True, "idle_seconds": 6.0, "activity_marker": 20.0, "source": "fixture"},
+            {"available": True, "idle_seconds": 6.1, "activity_marker": 20.0, "source": "fixture"},
+            {"available": True, "idle_seconds": 6.2, "activity_marker": 20.0, "source": "fixture"},
+        ]
+        res_five = engine_ext.call(
+            "browser.action",
+            {"target": ext_target, "action": "click", "params": {"x": 5, "y": 5}, "idle_seconds": 5.0},
+        )
+        assert res_five["result"]["status"] == "completed"
+        assert seen_args[-1][1]["idle_ms"] == 5000
+
+        # control.activity MUST still yield even with idle_seconds=0.0.
+        engine_ext.call("control.activity", {"scope": "ext_1"})
+        with pytest.raises(AmplifierReachError) as ext_viewer_busy:
+            engine_ext.call(
+                "browser.action",
+                {
+                    "target": ext_target,
+                    "action": "click",
+                    "params": {"x": 5, "y": 5},
+                    "idle_seconds": 0.0,
+                    "wait_seconds": 0,
+                },
+            )
+        assert ext_viewer_busy.value.code == "yielded"
+    finally:
+        engine_ext.close()
