@@ -95,7 +95,10 @@ def session_bus_address() -> str | None:
     addr = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
     if addr:
         return addr
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    getuid = getattr(os, "getuid", None)
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or (f"/run/user/{getuid()}" if callable(getuid) else "")
+    if not runtime_dir:
+        return None
     bus = os.path.join(runtime_dir, "bus")
     if os.path.exists(bus):
         return f"unix:path={bus}"
@@ -103,7 +106,7 @@ def session_bus_address() -> str | None:
 
 
 def _discover_wayland_display(runtime_dir: str) -> str | None:
-    if not os.path.isdir(runtime_dir):
+    if not runtime_dir or not os.path.isdir(runtime_dir):
         return None
     try:
         sockets = sorted(
@@ -144,18 +147,19 @@ def graphical_session_env(base_env: dict[str, str] | None = None) -> dict[str, s
     Wayland/X11 display variables, so GUI apps like Microsoft Edge can open onto the user's desktop.
     """
     env = dict(os.environ if base_env is None else base_env)
-    uid = os.getuid()
-    runtime_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
-    if os.path.isdir(runtime_dir):
+    getuid = getattr(os, "getuid", None)
+    uid = getuid() if callable(getuid) else None
+    runtime_dir = env.get("XDG_RUNTIME_DIR") or (f"/run/user/{uid}" if uid is not None else "")
+    if runtime_dir and os.path.isdir(runtime_dir):
         env.setdefault("XDG_RUNTIME_DIR", runtime_dir)
-    bus = os.path.join(runtime_dir, "bus")
-    if not env.get("DBUS_SESSION_BUS_ADDRESS") and os.path.exists(bus):
-        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
-    if not env.get("WAYLAND_DISPLAY"):
-        wl = _discover_wayland_display(runtime_dir)
-        if wl:
-            env["WAYLAND_DISPLAY"] = wl
-    if not env.get("DISPLAY"):
+        bus = os.path.join(runtime_dir, "bus")
+        if not env.get("DBUS_SESSION_BUS_ADDRESS") and os.path.exists(bus):
+            env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+        if not env.get("WAYLAND_DISPLAY"):
+            wl = _discover_wayland_display(runtime_dir)
+            if wl:
+                env["WAYLAND_DISPLAY"] = wl
+    if not env.get("DISPLAY") and uid is not None:
         disp = _discover_x11_display(uid)
         if disp:
             env["DISPLAY"] = disp
