@@ -630,7 +630,11 @@ class LinuxBackend:
 
     def release_inputs(self):
         self.cancel.set()
-        self._wayland.release_inputs()
+        wayland_error = None
+        try:
+            self._wayland.release_inputs()
+        except Exception as exc:
+            wayland_error = exc
         # Release only Amplifier Reach-held input on its active display. Releasing all
         # modifiers or all private displays can interfere with another caller.
         with self._input_lock:
@@ -647,14 +651,20 @@ class LinuxBackend:
                     except RuntimeError:
                         pass
                     self._held_buttons.discard(button)
+        if wayland_error is not None:
+            raise wayland_error
 
     def close(self):
-        self.release_inputs()
-        self._wayland.close()
-        self._probe_cache = None
-        for monitor in list(self._monitors.values()):
-            monitor.close()
-        self._monitors.clear()
+        try:
+            self.release_inputs()
+        except Exception:
+            pass
+        finally:
+            self._wayland.close()
+            self._probe_cache = None
+            for monitor in list(self._monitors.values()):
+                monitor.close()
+            self._monitors.clear()
 
     @staticmethod
     def _resolve_ui_node(target, params):

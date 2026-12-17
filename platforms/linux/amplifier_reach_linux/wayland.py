@@ -236,11 +236,11 @@ class WaylandPortalSession:
             return True
         try:
             signals = poll()
+        except TimeoutError:
+            return True
         except (DBusError, OSError):
             self.close()
             return False
-        except TimeoutError:
-            return True
         for sig in signals:
             if (
                 sig.headers.get(2) == SESSION_IFACE
