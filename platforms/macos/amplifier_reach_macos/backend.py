@@ -243,7 +243,7 @@ class MacOSBackend:
     def input_scope(self, target: dict, action: str, params: dict) -> str:
         if action in {"accessibility", "set_value", "window_close", "window_minimize"}:
             return "target"
-        if action in {"clipboard_read", "clipboard_write", "app_open"}:
+        if action in {"clipboard_read", "clipboard_write", "clipboard_capture", "app_open"}:
             return "none"
         return "desktop"
 
@@ -252,13 +252,51 @@ class MacOSBackend:
         if self._cancel.is_set():
             raise RuntimeError("Amplifier Reach action cancelled before dispatch")
         # A configured/packaged helper can be older than this Python adapter.
-        # Never let it silently ignore safety-relevant new drag arguments.
+        # Never let it silently ignore safety-relevant new drag arguments or
+        # newer clipboard image operations.
         requirements = input_requirements(action, params)
-        if requirements:
+        clipboard_image_requested = action == "clipboard_capture" or (
+            action == "clipboard_write"
+            and isinstance(params, dict)
+            and any(params.get(key) is not None for key in ("image_path", "png_base64"))
+        )
+        if requirements or clipboard_image_requested:
             capabilities = self.capabilities()
-            if (any(capabilities.get(name) is not True for name in requirements)
-                    or (action == "hold" and "hold" not in capabilities.get("actions", []))):
+            if (
+                any(capabilities.get(name) is not True for name in requirements)
+                or (action == "hold" and "hold" not in capabilities.get("actions", []))
+            ):
                 raise NativeInputError("Configured helper does not support this input primitive", "unsupported")
+            if clipboard_image_requested:
+                if (
+                    capabilities.get("clipboard_image") is not True
+                    or (
+                        action == "clipboard_capture"
+                        and "clipboard_capture" not in capabilities.get("actions", [])
+                    )
+                ):
+                    raise NativeInputError(
+                        "Configured helper does not support clipboard image operations", "unsupported"
+                    )
+                if action == "clipboard_capture":
+                    kind = target.get("kind") if isinstance(target, dict) else None
+                    if kind == "display" and capabilities.get("display_capture") is not True:
+                        raise NativeInputError(
+                            "Configured helper does not support display capture", "unsupported"
+                        )
+                    if kind == "region" and capabilities.get("region_capture") is not True:
+                        raise NativeInputError(
+                            "Configured helper does not support region capture", "unsupported"
+                        )
+                    if (
+                        isinstance(params, dict)
+                        and params.get("exclude_window_ids")
+                        and params.get("include_overlays") is not True
+                        and capabilities.get("overlay_exclusion") is not True
+                    ):
+                        raise NativeInputError(
+                            "Configured helper does not support overlay exclusion", "unsupported"
+                        )
         if "denylist" in params:
             params = {**params, "denylist": list(params["denylist"] or [])}
         return self._request("action", target=target, action=action, params=params)
