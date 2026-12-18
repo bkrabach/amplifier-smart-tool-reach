@@ -800,9 +800,14 @@ class Updater:
         if isinstance(failed, dict) and failed.get("version") == version:
             stamps.append(failed.get("at"))
         if (isinstance(outcome, dict) and outcome.get("to") == version
-                and outcome.get("status") in {"failed", "rolled_back", "not_installed"}):
+                and outcome.get("status") in ("failed", "rolled_back", "not_installed")):
             stamps.append(outcome.get("at"))
-        valid = [at for at in stamps if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) and at <= now]
+        valid = [
+            at for at in stamps
+            if ((isinstance(at, int) and not isinstance(at, bool))
+                or (isinstance(at, float) and math.isfinite(at)))
+            and at <= now
+        ]
         return not valid or now >= max(valid) + wait
 
     def check(self):
@@ -915,6 +920,7 @@ class Updater:
 
     def _install(self, automatic=False):
         version = (self.engine.store.get("updates.last", {}) or {}).get("latest")
+        failed_error = None
         try:
             found = self.check()
             version = found["version"]
@@ -947,13 +953,14 @@ class Updater:
             subprocess.Popen(command, **options)  # noqa: S603 - the program just checked against its release
             self._leave(pids)
         except Exception as error:  # noqa: BLE001 - said in the status; the installed version keeps running
+            failed_error = error
+        finally:
             with self._lock:
-                self.engine.store.set("updates.install_failed", {"version": version, "at": time.time()})
-                self.engine.store.set("updates.install_problem", str(error)[:500])
-                self._state = "idle"
-        finally:  # not "else": that is skipped when the work above returns early
-            with self._lock:
-                if self._state in {"downloading", "waiting"}:
+                if failed_error is not None:
+                    self.engine.store.set("updates.install_failed", {"version": version, "at": time.time()})
+                    self.engine.store.set("updates.install_problem", str(failed_error)[:500])
+                    self._state = "idle"
+                elif self._state in {"downloading", "waiting"}:
                     self._state = "idle"  # nothing newer after all, or no longer wanted by itself
 
     def _leave(self, pids):

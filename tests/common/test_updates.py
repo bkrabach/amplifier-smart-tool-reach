@@ -442,12 +442,15 @@ def test_an_exchange_result_does_not_delay_an_unrelated_release(tmp_path, monkey
         {"version": NEXT, "at": True},
         {"version": NEXT, "at": float("nan")},
         {"version": NEXT, "at": float("inf")},
+        {"version": NEXT, "at": 10**400},
     ],
 )
 def test_malformed_install_failure_record_does_not_block_automatic_updates(tmp_path, monkeypatch, bad_record):
     with endpoint(tmp_path) as (engine, _link, _client):
         updater = found_a_release(engine, monkeypatch)
         engine.store.set("updates.install_failed", bad_record)
+        updater.folder.mkdir()
+        (updater.folder / "result.json").write_text(json.dumps({"status": [], "to": NEXT, "at": 10**400}))
         attempts = []
         monkeypatch.setattr(updater, "install", lambda **how: attempts.append(how))
         updater.look()
