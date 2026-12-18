@@ -1,6 +1,6 @@
 """Amplifier Reach: ordinary tools for local and remote browsers and desktops."""
 
-__version__ = "0.6.8"
+__version__ = "0.6.9"
 
 
 def _keep_bundled_libraries_to_this_program(environ=None, *, frozen=None, platform=None):
