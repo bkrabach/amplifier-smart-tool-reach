@@ -433,6 +433,63 @@ def test_an_exchange_result_does_not_delay_an_unrelated_release(tmp_path, monkey
         assert attempts == [{"automatic": True}]
 
 
+@pytest.mark.parametrize(
+    "bad_record",
+    [
+        ["not", "a", "dict"],
+        "corrupt",
+        {"version": NEXT, "at": "not-a-number"},
+        {"version": NEXT, "at": True},
+        {"version": NEXT, "at": float("nan")},
+        {"version": NEXT, "at": float("inf")},
+    ],
+)
+def test_malformed_install_failure_record_does_not_block_automatic_updates(tmp_path, monkeypatch, bad_record):
+    with endpoint(tmp_path) as (engine, _link, _client):
+        updater = found_a_release(engine, monkeypatch)
+        engine.store.set("updates.install_failed", bad_record)
+        attempts = []
+        monkeypatch.setattr(updater, "install", lambda **how: attempts.append(how))
+        updater.look()
+        assert attempts == [{"automatic": True}]
+
+
+def test_future_failure_timestamp_ignored_while_valid_record_still_delays(tmp_path, monkeypatch):
+    with endpoint(tmp_path) as (engine, _link, _client):
+        updater = found_a_release(engine, monkeypatch)
+        updater.choose(interval_minutes=15)
+        now = [time.time()]
+        monkeypatch.setattr(updates.time, "time", lambda: now[0])
+        # Future store timestamp alone must not wedge automatic installs forever.
+        engine.store.set("updates.install_failed", {"version": NEXT, "at": now[0] + 3600})
+        assert updater._retry_due(NEXT) is True
+        # A malformed/future store record must not mask a valid failure in result.json.
+        updater.folder.mkdir()
+        (updater.folder / "result.json").write_text(json.dumps({"status": "rolled_back", "to": NEXT, "at": now[0] - 30}))
+        assert updater._retry_due(NEXT) is False
+        engine.store.set("updates.install_failed", ["corrupt"])
+        assert updater._retry_due(NEXT) is False
+
+
+def test_automatic_install_rechecks_backoff_under_lock_after_concurrent_manual_failure(tmp_path, monkeypatch):
+    with endpoint(tmp_path) as (engine, _link, _client):
+        updater = found_a_release(engine, monkeypatch)
+        updater.choose(interval_minutes=60)
+        now = [time.time()]
+        monkeypatch.setattr(updates.time, "time", lambda: now[0])
+        # Simulate a manual install failing and recording a fresh backoff stamp just before automatic install acquires _lock.
+        engine.store.set("updates.install_failed", {"version": NEXT, "at": now[0]})
+        engine.store.set("updates.install_problem", "signature failed")
+        started = []
+        monkeypatch.setattr(updater, "_install", lambda automatic=False: started.append(automatic))
+        outcome = updater.install(automatic=True)
+        assert outcome["status"] == "deferred"
+        assert started == []
+        # Fresh failure record and problem must remain intact.
+        assert engine.store.get("updates.install_failed")["version"] == NEXT
+        assert engine.store.get("updates.install_problem") == "signature failed"
+
+
 PROGRAM = """#!/bin/sh
 # Stands in for the packaged program: it knows its version and whether it is able to start.
 here=$(dirname "$0")

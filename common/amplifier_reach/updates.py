@@ -12,6 +12,7 @@ does not answer, the folder that was set aside goes back and is started again.
 
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -791,14 +792,18 @@ class Updater:
 
     def _retry_due(self, version):
         """Wait a check interval after a failed install of this version. Manual installs do not wait."""
-        failed = self.engine.store.get("updates.install_failed", {}) or {}
-        outcome = self.result() or {}
-        times = []
-        if failed.get("version") == version:
-            times.append(failed.get("at") or 0)
-        if outcome.get("to") == version and outcome.get("status") in {"failed", "rolled_back", "not_installed"}:
-            times.append(outcome.get("at") or 0)
-        return not times or time.time() >= max(times) + self.settings()["interval_minutes"] * 60
+        now = time.time()
+        wait = self.settings()["interval_minutes"] * 60
+        failed = self.engine.store.get("updates.install_failed")
+        outcome = self.result()
+        stamps = []
+        if isinstance(failed, dict) and failed.get("version") == version:
+            stamps.append(failed.get("at"))
+        if (isinstance(outcome, dict) and outcome.get("to") == version
+                and outcome.get("status") in {"failed", "rolled_back", "not_installed"}):
+            stamps.append(outcome.get("at"))
+        valid = [at for at in stamps if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) and at <= now]
+        return not valid or now >= max(valid) + wait
 
     def check(self):
         """Ask the release address once and remember the answer."""
@@ -888,8 +893,14 @@ class Updater:
             raise AmplifierReachError("update_unavailable", "Only a running helper installs an update.")
         if not force and self.busy():
             raise AmplifierReachError("update_busy", "An assistant is working on this computer. The update installs when it has finished; Interrupt ends its work now.")
-        version = (self.engine.store.get("updates.last", {}) or {}).get("latest")
         with self._lock:
+            version = (self.engine.store.get("updates.last", {}) or {}).get("latest")
+            if automatic and (
+                not self.settings()["automatic"]
+                or not newer(version)
+                or not self._retry_due(version)
+            ):
+                return {"status": "deferred", "version": version}
             if self._state == "waiting":
                 self._now.set()
                 return {"status": "installing", "version": version}
@@ -897,8 +908,8 @@ class Updater:
                 raise AmplifierReachError("update_in_progress", "An update is already being installed.")
             self._state = "downloading"
             self._now.clear()
-        self.engine.store.set("updates.install_failed", None)
-        self.engine.store.set("updates.install_problem", None)
+            self.engine.store.set("updates.install_failed", None)
+            self.engine.store.set("updates.install_problem", None)
         threading.Thread(target=self._install, args=(automatic,), daemon=True).start()
         return {"status": "installing", "version": version}
 
@@ -936,12 +947,14 @@ class Updater:
             subprocess.Popen(command, **options)  # noqa: S603 - the program just checked against its release
             self._leave(pids)
         except Exception as error:  # noqa: BLE001 - said in the status; the installed version keeps running
-            self.engine.store.set("updates.install_failed", {"version": version, "at": time.time()})
-            self.engine.store.set("updates.install_problem", str(error)[:500])
-            self._state = "idle"
+            with self._lock:
+                self.engine.store.set("updates.install_failed", {"version": version, "at": time.time()})
+                self.engine.store.set("updates.install_problem", str(error)[:500])
+                self._state = "idle"
         finally:  # not "else": that is skipped when the work above returns early
-            if self._state in {"downloading", "waiting"}:
-                self._state = "idle"  # nothing newer after all, or no longer wanted by itself
+            with self._lock:
+                if self._state in {"downloading", "waiting"}:
+                    self._state = "idle"  # nothing newer after all, or no longer wanted by itself
 
     def _leave(self, pids):
         """End this helper so that the exchange can happen."""
