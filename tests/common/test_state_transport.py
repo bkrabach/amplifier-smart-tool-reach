@@ -1,11 +1,15 @@
 import gc
+import http.client
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import ssl
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from amplifier_reach import server as server_module
@@ -14,7 +18,7 @@ from amplifier_reach.engine import Engine
 from amplifier_reach.errors import AmplifierReachError
 from amplifier_reach.server import make_server
 from amplifier_reach.state import Store
-from amplifier_reach.transport import request
+from amplifier_reach.transport import request, tls_context
 
 
 def test_a_state_connection_is_closed_when_its_work_ends(tmp_path):
@@ -311,3 +315,262 @@ def test_brand_update_reuses_legacy_pairing_store(tmp_path, monkeypatch):
     assert current.authenticate(linked["token"]) == linked["link_id"]
     monkeypatch.setenv("AMPLIFIER_REACH_STATE_DIR", str(tmp_path / "chosen"))
     assert state_directory() == tmp_path / "chosen"
+
+
+def _short_unix_socket_path(name="reach.sock"):
+    root = Path(tempfile.mkdtemp(prefix="ru-"))
+    return root, root / name
+
+
+def _pump_stream(src, dst):
+    try:
+        while chunk := src.recv(65536):
+            dst.sendall(chunk)
+    except OSError:
+        pass
+    finally:
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+
+def _bridge_unix_to_tcp(client, target_port):
+    upstream = None
+    try:
+        upstream = socket.create_connection(("127.0.0.1", target_port), timeout=5)
+        t1 = threading.Thread(target=_pump_stream, args=(client, upstream), daemon=True)
+        t2 = threading.Thread(target=_pump_stream, args=(upstream, client), daemon=True)
+        t1.start()
+        t2.start()
+        t1.join(5)
+        t2.join(5)
+    except OSError:
+        pass
+    finally:
+        client.close()
+        if upstream is not None:
+            upstream.close()
+
+
+def _start_unix_tcp_forwarder(sock_path, target_port):
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(sock_path))
+    listener.listen(16)
+    listener.settimeout(0.1)
+    stop = threading.Event()
+
+    def accept_loop():
+        while not stop.is_set():
+            try:
+                client, _ = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=_bridge_unix_to_tcp, args=(client, target_port), daemon=True).start()
+
+    worker = threading.Thread(target=accept_loop, daemon=True)
+    worker.start()
+
+    def close():
+        stop.set()
+        listener.close()
+        worker.join(2)
+
+    return close
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX is unavailable on this platform")
+def test_unix_socket_proxy_reaches_strict_local_server_and_keeps_host_defense(tmp_path):
+    engine = Engine(tmp_path)
+    server = make_server(engine, host="127.0.0.1", port=0, tls=False)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    sock_root, sock_path = _short_unix_socket_path()
+    stop_proxy = _start_unix_tcp_forwarder(sock_path, server.server_port)
+    url = f"unix://{sock_path}"
+    try:
+        health = request(url, "/health", target_port=server.server_port, timeout=10)
+        assert health["device_id"] == engine.store.get("device_id")
+
+        linked = request(
+            url,
+            "/pair",
+            {"code": engine.store.new_pairing_code(), "name": "unix-caller"},
+            target_port=server.server_port,
+            timeout=10,
+        )
+        token = linked["token"]
+        info = request(
+            url,
+            "/call",
+            {"method": "system.info"},
+            token=token,
+            target_port=server.server_port,
+            timeout=10,
+        )
+        assert info["device_id"] == linked["device_id"]
+
+        with pytest.raises(AmplifierReachError) as unauthorized:
+            request(
+                url,
+                "/call",
+                {"method": "system.info"},
+                token="wrong-token",
+                target_port=server.server_port,
+                timeout=10,
+            )
+        assert unauthorized.value.code == "unauthorized"
+
+        wrong_port = 80 if server.server_port != 80 else 81
+        with pytest.raises(AmplifierReachError) as wrong_host_port:
+            request(url, "/health", target_port=wrong_port, timeout=10)
+        assert wrong_host_port.value.code == "host_rejected"
+
+        # server.py must still reject forged Host headers with 403 host_rejected.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as forged:
+            forged.settimeout(5)
+            forged.connect(str(sock_path))
+            forged.sendall(
+                f"GET /health HTTP/1.1\r\nHost: evil.example:{server.server_port}\r\nConnection: close\r\n\r\n".encode()
+            )
+            response = http.client.HTTPResponse(forged)
+            response.begin()
+            payload = json.loads(response.read())
+            assert response.status == 403
+            assert payload["error"]["code"] == "host_rejected"
+    finally:
+        stop_proxy()
+        shutil.rmtree(sock_root, ignore_errors=True)
+        server.shutdown()
+        server.server_close()
+        engine.close()
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX is unavailable on this platform")
+def test_unix_socket_sends_default_port_7331_host_header_and_bearer_auth():
+    sock_root, sock_path = _short_unix_socket_path()
+    captured = []
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(sock_path))
+    listener.listen(4)
+    listener.settimeout(5)
+
+    def serve_once(status_line, body_bytes):
+        def run():
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(5)
+                data = conn.recv(65536)
+                captured.append(data.decode("utf-8", errors="replace"))
+                conn.sendall(
+                    f"{status_line}\r\nContent-Type: application/json\r\n"
+                    f"Content-Length: {len(body_bytes)}\r\nConnection: close\r\n\r\n".encode()
+                    + body_bytes
+                )
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        return worker
+
+    try:
+        worker = serve_once("HTTP/1.1 200 OK", b'{"ok": true}')
+        assert request(f"unix://{sock_path}", "/health", timeout=5) == {"ok": True}
+        worker.join(2)
+        assert "Host: 127.0.0.1:7331\r\n" in captured[-1]
+
+        worker = serve_once("HTTP/1.1 200 OK", b'{"called": true}')
+        assert request(
+            f"unix://{sock_path}",
+            "/call",
+            {"method": "system.info"},
+            token="bearer-secret",
+            timeout=5,
+        ) == {"called": True}
+        worker.join(2)
+        assert "Host: 127.0.0.1:7331\r\n" in captured[-1]
+        assert "Authorization: Bearer bearer-secret\r\n" in captured[-1]
+        assert "Content-Type: application/json\r\n" in captured[-1]
+
+        worker = serve_once("HTTP/1.1 302 Found", b"{}")
+        with pytest.raises(AmplifierReachError) as redirected:
+            request(f"unix://{sock_path}", "/health", timeout=5)
+        worker.join(2)
+        assert redirected.value.code == "redirect_rejected"
+    finally:
+        listener.close()
+        shutil.rmtree(sock_root, ignore_errors=True)
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX is unavailable on this platform")
+def test_unix_socket_url_validation_and_connection_errors(tmp_path):
+    for bad in (
+        "unix://localhost/tmp/reach.sock",
+        "unix:///tmp/reach.sock?foo=1",
+        "unix:///tmp/reach.sock#frag",
+        "unix:///",
+        "unix:///tmp/dir/",
+        "unix:relative.sock",
+        "unix:///tmp/bad\x00.sock",
+        "unix:///tmp/bad\n.sock",
+    ):
+        with pytest.raises(AmplifierReachError) as exc:
+            request(bad, "/health")
+        assert exc.value.code == "invalid_url"
+
+    with pytest.raises(AmplifierReachError) as fp_exc:
+        tls_context("unix:///tmp/reach.sock", fingerprint="a" * 64)
+    assert fp_exc.value.code == "invalid_url"
+
+    with pytest.raises(AmplifierReachError) as fp_req_exc:
+        request("unix:///tmp/reach.sock", "/health", fingerprint="a" * 64)
+    assert fp_req_exc.value.code == "invalid_url"
+
+    for bad_port in (0, -1, 65536, True, "7331"):
+        with pytest.raises(AmplifierReachError) as port_exc:
+            request("unix:///tmp/reach.sock", "/health", target_port=bad_port)
+        assert port_exc.value.code == "invalid_url"
+
+    with pytest.raises(AmplifierReachError) as tcp_port_exc:
+        request("http://127.0.0.1:7331", "/health", target_port=7331)
+    assert tcp_port_exc.value.code == "invalid_url"
+
+    missing = tmp_path / "missing.sock"
+    with pytest.raises(AmplifierReachError) as get_err:
+        request(f"unix://{missing}", "/health", timeout=2)
+    assert get_err.value.code == "connection_failed"
+    assert get_err.value.details["effect"] == "none"
+
+    with pytest.raises(AmplifierReachError) as post_err:
+        request(f"unix://{missing}", "/call", {"method": "system.info"}, timeout=2)
+    assert post_err.value.code == "connection_failed"
+    assert post_err.value.details["effect"] == "unknown"
+
+    sock_root, sock_path = _short_unix_socket_path()
+    stalled = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stalled.bind(str(sock_path))
+    stalled.listen(2)
+    accepted = []
+
+    def accept_and_stall():
+        try:
+            conn, _ = stalled.accept()
+            accepted.append(conn)
+        except OSError:
+            pass
+
+    worker = threading.Thread(target=accept_and_stall, daemon=True)
+    worker.start()
+    try:
+        started = time.monotonic()
+        with pytest.raises(AmplifierReachError) as timed_out:
+            request(f"unix://{sock_path}", "/health", timeout=0.25)
+        assert timed_out.value.code == "connection_failed"
+        assert time.monotonic() - started < 3.0
+    finally:
+        for conn in accepted:
+            conn.close()
+        stalled.close()
+        worker.join(1)
+        shutil.rmtree(sock_root, ignore_errors=True)

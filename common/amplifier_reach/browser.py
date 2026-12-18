@@ -10,6 +10,7 @@ import asyncio
 import base64
 import importlib.util
 import inspect
+import ipaddress
 import math
 import os
 import shutil
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -166,6 +168,65 @@ class BrowserError(RuntimeError):
         self.code = code
         self.outcome = outcome
         self.remedy = message
+
+
+PROXY_ENV_VARS = (
+    "AMPLIFIER_REACH_PROXY",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
+_PROXY_SCHEMES = {"http", "https", "socks", "socks4", "socks5", "socks5h"}
+
+
+def _host_resolver_rules(proxy_host: str | None) -> str:
+    rules = "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"
+    if not proxy_host or proxy_host == "127.0.0.1":
+        return rules
+    try:
+        ipaddress.ip_address(proxy_host)
+        return rules
+    except ValueError:
+        return f"{rules} , EXCLUDE {proxy_host}"
+
+
+def browser_proxy_args(env: Mapping[str, str] | None = None) -> list[str]:
+    """Return Chromium proxy flags when an explicit proxy env var is configured.
+
+    Default host launches without proxy env vars return an empty list so
+    Chromium launch arguments remain completely unchanged.
+    """
+    source = os.environ if env is None else env
+    raw_proxy = None
+    for name in PROXY_ENV_VARS:
+        value = source.get(name, "").strip()
+        if value:
+            raw_proxy = value
+            break
+    if not raw_proxy:
+        return []
+    if any(ch.isspace() or ord(ch) < 32 for ch in raw_proxy):
+        raise BrowserError("invalid_proxy", "Proxy URL must not contain whitespace or control characters.")
+    parsed = urlsplit(raw_proxy)
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise BrowserError("invalid_proxy", "Proxy URL has an invalid port.") from exc
+    if parsed.scheme not in _PROXY_SCHEMES or not parsed.hostname or any(ch in parsed.hostname for ch in (",", ";")):
+        raise BrowserError(
+            "invalid_proxy",
+            "Proxy URL must use http://, https://, socks://, socks4://, socks5:// or socks5h:// with a host.",
+        )
+    is_socks5h = parsed.scheme == "socks5h"
+    chromium_proxy = "socks5://" + raw_proxy.split("://", 1)[1] if is_socks5h else raw_proxy
+    args = [f"--proxy-server={chromium_proxy}"]
+    resolve_mode = source.get("AMPLIFIER_REACH_PROXY_RESOLVE", "").strip().lower()
+    if is_socks5h or resolve_mode == "remote":
+        args.append(f"--host-resolver-rules={_host_resolver_rules(parsed.hostname)}")
+    return args
 
 
 def _id(prefix: str) -> str:
@@ -536,6 +597,7 @@ class BrowserManager:
     ) -> dict:
         if kwargs:
             raise BrowserError("invalid_arguments", f"Unknown browser options: {', '.join(kwargs)}")
+        proxy_args = browser_proxy_args()
         pw = await self._start()
         browser_id = _id("browser")
         profile = self.state_dir / "browsers" / browser_id / "profile"
@@ -569,6 +631,8 @@ class BrowserManager:
             if xauthority:
                 launch_env["XAUTHORITY"] = xauthority
             options["env"] = launch_env
+        if proxy_args:
+            options["args"] = [*options.get("args", []), *proxy_args]
         try:
             context = await pw.chromium.launch_persistent_context(str(profile), **options)
         except Exception as exc:

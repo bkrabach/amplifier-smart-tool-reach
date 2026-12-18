@@ -6,7 +6,14 @@ from unittest.mock import AsyncMock, Mock
 
 import amplifier_reach.browser as browser_module
 import pytest
-from amplifier_reach.browser import BrowserError, BrowserManager, browser_selection, installed_edge
+from amplifier_reach.browser import (
+    PROXY_ENV_VARS,
+    BrowserError,
+    BrowserManager,
+    browser_proxy_args,
+    browser_selection,
+    installed_edge,
+)
 from amplifier_reach.cli import main
 
 
@@ -228,3 +235,141 @@ def test_dashboard_browser_override_keeps_output_out_of_caller_stream(tmp_path, 
     assert received.read_text() == "http://localhost/#synthetic-token"
     output = capfd.readouterr()
     assert not output.out and not output.err
+
+
+def _clear_proxy_env(monkeypatch):
+    for name in (*PROXY_ENV_VARS, "AMPLIFIER_REACH_PROXY_RESOLVE"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _mock_browser_manager(tmp_path):
+    page = Mock(url="about:blank", evaluate=AsyncMock(), is_closed=Mock(return_value=False))
+    context = Mock(pages=[page], add_init_script=AsyncMock())
+    launch = AsyncMock(return_value=context)
+    manager = BrowserManager(tmp_path)
+    manager._start = AsyncMock(
+        return_value=SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=launch))
+    )
+    return manager, launch
+
+
+@pytest.mark.asyncio
+async def test_open_leaves_default_launch_args_untouched_without_proxy(tmp_path, monkeypatch):
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setattr(browser_module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(browser_module, "installed_edge", lambda: None)
+
+    manager, launch = _mock_browser_manager(tmp_path / "plain")
+    await manager.open()
+    assert "args" not in launch.call_args.kwargs
+
+    # Remote DNS flag alone without an explicit proxy must never alter launches.
+    monkeypatch.setenv("AMPLIFIER_REACH_PROXY_RESOLVE", "remote")
+    assert browser_proxy_args() == []
+    manager2, launch2 = _mock_browser_manager(tmp_path / "resolve-only")
+    await manager2.open()
+    assert "args" not in launch2.call_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("env", "expected_args"),
+    [
+        (
+            {"AMPLIFIER_REACH_PROXY": "http://127.0.0.1:1080"},
+            ["--proxy-server=http://127.0.0.1:1080"],
+        ),
+        (
+            {"AMPLIFIER_REACH_PROXY": "http://127.0.0.1:1080", "AMPLIFIER_REACH_PROXY_RESOLVE": "remote"},
+            [
+                "--proxy-server=http://127.0.0.1:1080",
+                "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+            ],
+        ),
+        (
+            {"ALL_PROXY": "socks5h://127.0.0.1:1080"},
+            [
+                "--proxy-server=socks5://127.0.0.1:1080",
+                "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+            ],
+        ),
+        (
+            {"HTTPS_PROXY": "http://127.0.0.1:8080", "HTTP_PROXY": "http://127.0.0.1:8081"},
+            ["--proxy-server=http://127.0.0.1:8080"],
+        ),
+        (
+            {"HTTP_PROXY": "http://127.0.0.1:8081", "ALL_PROXY": "socks5h://127.0.0.1:1080"},
+            ["--proxy-server=http://127.0.0.1:8081"],
+        ),
+        (
+            {
+                "AMPLIFIER_REACH_PROXY": "http://127.0.0.1:9000",
+                "HTTPS_PROXY": "http://127.0.0.1:8080",
+                "ALL_PROXY": "socks5h://127.0.0.1:1080",
+            },
+            ["--proxy-server=http://127.0.0.1:9000"],
+        ),
+        (
+            {"https_proxy": "http://127.0.0.1:8443", "AMPLIFIER_REACH_PROXY_RESOLVE": "REMOTE"},
+            [
+                "--proxy-server=http://127.0.0.1:8443",
+                "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+            ],
+        ),
+        (
+            {"AMPLIFIER_REACH_PROXY": "socks5h://localhost:1080"},
+            [
+                "--proxy-server=socks5://localhost:1080",
+                "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost",
+            ],
+        ),
+    ],
+)
+async def test_open_passes_proxy_server_and_remote_dns_rules_from_env(tmp_path, monkeypatch, env, expected_args):
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setattr(browser_module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(browser_module, "installed_edge", lambda: None)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    manager, launch = _mock_browser_manager(tmp_path)
+    await manager.open()
+    assert launch.call_args.kwargs["args"] == expected_args
+
+
+@pytest.mark.asyncio
+async def test_open_preserves_macos_launch_args_when_proxy_is_configured(tmp_path, monkeypatch):
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setattr(browser_module, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(browser_module, "installed_edge", lambda: None)
+    monkeypatch.setenv("ALL_PROXY", "socks5h://127.0.0.1:1080")
+
+    manager, launch = _mock_browser_manager(tmp_path)
+    await manager.open()
+    args = launch.call_args.kwargs["args"]
+    assert "--proxy-server=socks5://127.0.0.1:1080" in args
+    assert "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1" in args
+    assert any(arg.startswith("--disable-features=") for arg in args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_proxy",
+    [
+        "file:///tmp/proxy",
+        "http://127.0.0.1:1080 --no-sandbox",
+        "http://127.0.0.1:badport",
+        "http://proxy,evil:1080",
+    ],
+)
+async def test_open_rejects_invalid_proxy_without_creating_profile(tmp_path, monkeypatch, bad_proxy):
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("AMPLIFIER_REACH_PROXY", bad_proxy)
+    manager = BrowserManager(tmp_path)
+    start = AsyncMock(side_effect=AssertionError("Invalid proxy must fail before launching Playwright"))
+    manager._start = start
+    with pytest.raises(BrowserError) as exc:
+        await manager.open()
+    assert exc.value.code == "invalid_proxy"
+    start.assert_not_awaited()
+    assert not (tmp_path / "browsers").exists()
