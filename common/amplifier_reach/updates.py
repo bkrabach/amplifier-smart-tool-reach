@@ -49,9 +49,20 @@ def current():
     return os.environ.get("AMPLIFIER_REACH_UPDATE_AS") or __version__
 
 
+_DARWIN_STRIP_ENV = frozenset({
+    "XPC_SERVICE_NAME",
+    "XPC_FLAGS",
+    "__CFBundleIdentifier",
+    "AMPLIFIER_REACH_MACOS_HELPER",
+})
+
+
 def _plain_environment():
     """The environment for the version that takes over: without what only a trial sets for the old one."""
-    return {name: value for name, value in os.environ.items() if name != "AMPLIFIER_REACH_UPDATE_AS"}
+    drop = {"AMPLIFIER_REACH_UPDATE_AS"}
+    if sys.platform == "darwin":
+        drop |= _DARWIN_STRIP_ENV
+    return {name: value for name, value in os.environ.items() if name not in drop}
 
 
 def numbers(version):
@@ -199,10 +210,16 @@ def unpack(archive, folder):
             bundle.extractall(folder, filter="data")
     elif sys.platform == "darwin":
         # ditto keeps what an application needs to stay validly signed.
-        done = subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), str(folder)], capture_output=True, text=True)
+        done = subprocess.run(
+            ["/usr/bin/ditto", "-x", "-k", str(archive), str(folder)],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            env=_plain_environment(),
+        )
         if done.returncode:
             raise AmplifierReachError("update_failed", "The release package could not be unpacked.",
-                                      details={"cause": done.stderr[-300:]})
+                                      details={"cause": _excerpt(done.stderr, paths=(archive, folder))})
     else:
         with zipfile.ZipFile(archive) as bundle:
             _safe_members(bundle.namelist(), folder)
@@ -213,25 +230,201 @@ def unpack(archive, folder):
     return found[0]
 
 
+_TEAM_ID_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
+_PATH_SUFFIX = r"(?:(?:/[^:'\",;)]*?\.app)+(?:/[^\s:'\",;)]+)*|(?:/[^\s:'\",;)]+)*)"
+_PRIVATE_PATH_RE = re.compile(
+    r"(?:/private)?(?:/Users/[^/\s:'\",;)]+|/var/folders/[^\s:'\",;)]+|/tmp/[^\s:'\",;)]+)"
+    + _PATH_SUFFIX
+)
+
+
+def _as_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def _excerpt(text, limit=140, *, paths=()):
+    raw = _as_text(text)
+    explicit = [str(item) for item in paths if item is not None]
+    for item in sorted(explicit, key=len, reverse=True):
+        if item:
+            raw = raw.replace(item, "<path>")
+    cleaned = " ".join(raw.split())
+    for item in sorted((" ".join(p.split()) for p in explicit), key=len, reverse=True):
+        if item:
+            cleaned = cleaned.replace(item, "<path>")
+    try:
+        home = str(Path.home())
+    except RuntimeError:
+        home = ""
+    if len(home) > 1:
+        cleaned = re.sub(re.escape(home) + _PATH_SUFFIX, "<path>", cleaned)
+    cleaned = _PRIVATE_PATH_RE.sub("<path>", cleaned)
+    return cleaned[-limit:]
+
+
+def _run_darwin_check(command, *, timeout):
+    try:
+        done = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            env=_plain_environment(),
+        )
+    except subprocess.TimeoutExpired as error:
+        stderr = _as_text(error.stderr) or f"timed out after {timeout}s"
+        return {"ok": False, "returncode": None, "stdout": "", "stderr": stderr}
+    except OSError as error:
+        return {"ok": False, "returncode": None, "stdout": "", "stderr": str(error)}
+    return {
+        "ok": done.returncode == 0,
+        "returncode": done.returncode,
+        "stdout": _as_text(done.stdout),
+        "stderr": _as_text(done.stderr),
+    }
+
+
+def _inspect_codesign(application):
+    if application is None:
+        return {
+            "ok": False,
+            "returncode": None,
+            "stderr": "application path is unavailable",
+            "team": None,
+        }
+    done = _run_darwin_check(["/usr/bin/codesign", "-dv", "--verbose=4", str(application)], timeout=30)
+    stderr = done["stderr"]
+    # Take the last TeamIdentifier line because Executable=<path> precedes metadata
+    # and a path containing a newline could otherwise inject an earlier line.
+    matches = re.findall(r"^TeamIdentifier=[ \t]*(.*?)[ \t]*$", stderr, re.M)
+    raw_team = matches[-1] if done["ok"] and matches else None
+    team = (
+        raw_team
+        if raw_team and raw_team.lower() != "not" and _TEAM_ID_RE.fullmatch(raw_team)
+        else None
+    )
+    return {
+        "ok": done["ok"],
+        "returncode": done["returncode"],
+        "stderr": stderr,
+        "team": team,
+    }
+
+
 def _team(application):
-    done = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=4", str(application)], capture_output=True, text=True)
-    match = re.search(r"^TeamIdentifier=(\S+)$", done.stderr, re.M)
-    return match.group(1) if done.returncode == 0 and match else None
+    return _inspect_codesign(application)["team"]
+
+
+def verify_maker(new, installed):
+    """On macOS: verify the new application is validly signed by the installed developer and notarized."""
+    if sys.platform != "darwin":
+        return True, None, {}
+    if new is None:
+        return (
+            False,
+            "The downloaded application path is unavailable. Nothing was changed.",
+            {"step": "codesign_verify", "returncode": None, "stderr": "application path is unavailable"},
+        )
+    paths = (new, installed)
+    valid = _run_darwin_check(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(new)], timeout=60)
+    if not valid["ok"]:
+        stderr_excerpt = _excerpt(valid["stderr"], paths=paths)
+        cause = _excerpt(valid["stderr"] or valid["stdout"], paths=paths) or f"exit {valid['returncode']}"
+        return (
+            False,
+            f"The downloaded application failed macOS code-signature verification ({cause}). Nothing was changed.",
+            {"step": "codesign_verify", "returncode": valid["returncode"], "stderr": stderr_excerpt},
+        )
+    ours = _inspect_codesign(installed)
+    if not ours["team"]:
+        stderr_excerpt = _excerpt(ours["stderr"], paths=paths)
+        cause = "no TeamIdentifier" if ours["ok"] else (stderr_excerpt or f"exit {ours['returncode']}")
+        return (
+            False,
+            f"Could not read the installed application's signing team ({cause}). Nothing was changed.",
+            {"step": "installed_team", "returncode": ours["returncode"], "stderr": stderr_excerpt},
+        )
+    theirs = _inspect_codesign(new)
+    if not theirs["team"]:
+        stderr_excerpt = _excerpt(theirs["stderr"], paths=paths)
+        cause = "no TeamIdentifier" if theirs["ok"] else (stderr_excerpt or f"exit {theirs['returncode']}")
+        return (
+            False,
+            f"Could not read the downloaded application's signing team ({cause}). Nothing was changed.",
+            {"step": "new_team", "returncode": theirs["returncode"], "stderr": stderr_excerpt},
+        )
+    if ours["team"] != theirs["team"]:
+        return (
+            False,
+            "The downloaded application is signed by a different developer than the installed one. Nothing was changed.",
+            {"step": "team_mismatch", "installed_team": ours["team"], "new_team": theirs["team"]},
+        )
+    requirement = f'=anchor apple generic and certificate leaf[subject.OU] = "{ours["team"]}"'
+    matched = _run_darwin_check(
+        ["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", requirement, str(new)],
+        timeout=60,
+    )
+    if not matched["ok"]:
+        stderr_excerpt = _excerpt(matched["stderr"], paths=paths)
+        if matched["returncode"] == 3:
+            return (
+                False,
+                "The downloaded application is signed by a different developer than the installed one. Nothing was changed.",
+                {"step": "team_requirement", "returncode": 3, "stderr": stderr_excerpt},
+            )
+        cause = _excerpt(matched["stderr"] or matched["stdout"], paths=paths) or f"exit {matched['returncode']}"
+        return (
+            False,
+            f"The downloaded application failed macOS developer requirement verification ({cause}). Nothing was changed.",
+            {"step": "team_requirement", "returncode": matched["returncode"], "stderr": stderr_excerpt},
+        )
+    accepted = _run_darwin_check(["/usr/sbin/spctl", "--assess", "--type", "execute", str(new)], timeout=60)
+    if accepted["ok"]:
+        return True, None, {"team": theirs["team"], "notarization": "spctl"}
+    spctl_stderr = _excerpt(accepted["stderr"], paths=paths)
+    spctl_detail = _excerpt(accepted["stderr"] or accepted["stdout"], paths=paths)
+    if accepted["returncode"] == 3:
+        return (
+            False,
+            "The downloaded application was rejected by macOS Gatekeeper. Nothing was changed.",
+            {"step": "notarization", "spctl_returncode": 3, "spctl_stderr": spctl_stderr},
+        )
+    if accepted["returncode"] is not None:
+        cause = f"exit {accepted['returncode']}: {spctl_detail}" if spctl_detail else f"exit {accepted['returncode']}"
+    else:
+        cause = spctl_detail or "failed to run"
+    return (
+        False,
+        f"macOS Gatekeeper could not verify the downloaded application ({cause}). Quit and reopen Amplifier Reach to retry. Nothing was changed.",
+        {
+            "step": "notarization",
+            "spctl_returncode": accepted["returncode"],
+            "spctl_stderr": spctl_stderr,
+        },
+    )
 
 
 def same_maker(new, installed):
     """On macOS: the new application is validly signed by the developer of the installed one and notarized."""
-    if sys.platform != "darwin":
-        return True
-    valid = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(new)], capture_output=True)
-    accepted = subprocess.run(["/usr/sbin/spctl", "--assess", "--type", "execute", str(new)], capture_output=True)
-    ours, theirs = _team(installed), _team(new)
-    return valid.returncode == 0 and accepted.returncode == 0 and bool(ours) and ours == theirs and ours != "not"
+    return verify_maker(new, installed)[0]
+
+
+_DEFAULT_SAME_MAKER = same_maker
 
 
 def copy_folder(source_folder, destination):
     if sys.platform == "darwin":
-        subprocess.run(["/usr/bin/ditto", str(source_folder), str(destination)], check=True)
+        subprocess.run(
+            ["/usr/bin/ditto", str(source_folder), str(destination)],
+            stdin=subprocess.DEVNULL,
+            env=_plain_environment(),
+            check=True,
+        )
     else:
         shutil.copytree(source_folder, destination, symlinks=True)
 
@@ -302,7 +495,8 @@ def _start(folder, state_dir, *, remote, port):
     """Start the helper of an installed folder the way a quiet start does."""
     if Path(folder).suffix == ".app":
         arguments = ["--quiet", *(["--remote"] if remote else []), "--state-dir", str(state_dir)]
-        subprocess.run(["/usr/bin/open", "-g", str(folder), "--args", *arguments], check=False)
+        subprocess.run(["/usr/bin/open", "-g", str(folder), "--args", *arguments],
+                       stdin=subprocess.DEVNULL, check=False, env=_plain_environment())
         return
     command = [str(program_in(folder)), "--state-dir", str(state_dir), "installation", "ensure",
                *(["--remote"] if remote else []), "--port", str(port)]
@@ -646,12 +840,21 @@ class Updater:
             raise AmplifierReachError("update_failed", "The downloaded package does not match the release's checksum. Nothing was changed.")
         unpacked = unpack(archive, place / "unpacked")
         archive.unlink()
-        if not same_maker(unpacked, installed_folder()):
+        installed = installed_folder()
+        if same_maker is _DEFAULT_SAME_MAKER:
+            ok, reason, details = verify_maker(unpacked, installed)
+        else:
+            ok = bool(same_maker(unpacked, installed))
+            reason, details = None, None
+        if not ok:
             shutil.rmtree(place, ignore_errors=True)
-            raise AmplifierReachError("update_failed", "The downloaded application is not signed by the developer of the installed one. Nothing was changed.")
+            message = reason or "The downloaded application is not signed by the developer of the installed one. Nothing was changed."
+            if "Nothing was changed." not in message:
+                message = f"{message} Nothing was changed."
+            raise AmplifierReachError("update_failed", message, details=details or None)
         try:
             says = subprocess.run([str(program_in(unpacked)), "--version"], capture_output=True, text=True, timeout=120,
-                                  stdin=subprocess.DEVNULL).stdout.strip().splitlines()[-1:]
+                                  stdin=subprocess.DEVNULL, env=_plain_environment()).stdout.strip().splitlines()[-1:]
         except (OSError, subprocess.SubprocessError):
             says = []
         if says != [version]:

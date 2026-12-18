@@ -420,3 +420,562 @@ def test_a_package_cannot_write_outside_its_own_folder(tmp_path):
     with pytest.raises(Exception):  # noqa: B017, PT011 - the tar library names its own error
         updates.unpack(tmp_path / "bad.tar.gz", tmp_path / "out")
     assert not (tmp_path / "outside.txt").exists()
+
+
+def test_plain_environment_strips_stale_darwin_xpc_and_helper_vars(monkeypatch):
+    for key, value in (
+        ("AMPLIFIER_REACH_UPDATE_AS", "0.6.7"),
+        ("XPC_SERVICE_NAME", "application.com.example.reach.1234"),
+        ("XPC_FLAGS", "0x0"),
+        ("__CFBundleIdentifier", "com.example.reach"),
+        ("AMPLIFIER_REACH_MACOS_HELPER", "/old/helper"),
+        ("AMPLIFIER_REACH_KEEP_ME", "kept"),
+    ):
+        monkeypatch.setenv(key, value)
+
+    monkeypatch.setattr(updates.sys, "platform", "darwin")
+    darwin_env = updates._plain_environment()
+    for stripped in (
+        "AMPLIFIER_REACH_UPDATE_AS",
+        "XPC_SERVICE_NAME",
+        "XPC_FLAGS",
+        "__CFBundleIdentifier",
+        "AMPLIFIER_REACH_MACOS_HELPER",
+    ):
+        assert stripped not in darwin_env
+    assert darwin_env["AMPLIFIER_REACH_KEEP_ME"] == "kept"
+
+    monkeypatch.setattr(updates.sys, "platform", "linux")
+    linux_env = updates._plain_environment()
+    assert "AMPLIFIER_REACH_UPDATE_AS" not in linux_env
+    assert linux_env["XPC_SERVICE_NAME"] == "application.com.example.reach.1234"
+    assert linux_env["AMPLIFIER_REACH_KEEP_ME"] == "kept"
+
+
+def test_start_passes_clean_environment_to_open_on_darwin(tmp_path, monkeypatch):
+    monkeypatch.setattr(updates.sys, "platform", "darwin")
+    for key, value in (
+        ("AMPLIFIER_REACH_UPDATE_AS", "0.6.7"),
+        ("XPC_SERVICE_NAME", "stale.xpc"),
+        ("XPC_FLAGS", "0x1"),
+        ("__CFBundleIdentifier", "com.example.reach"),
+        ("AMPLIFIER_REACH_MACOS_HELPER", "/stale/helper"),
+        ("AMPLIFIER_REACH_KEEP_ME", "yes"),
+    ):
+        monkeypatch.setenv(key, value)
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(updates.subprocess, "run", fake_run)
+    app = tmp_path / "Amplifier Reach.app"
+    state = tmp_path / "state"
+    updates._start(app, state, remote=True, port=7331)
+
+    assert len(calls) == 1
+    command, kwargs = calls[0]
+    assert command == ["/usr/bin/open", "-g", str(app), "--args", "--quiet", "--remote", "--state-dir", str(state)]
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    assert kwargs["check"] is False
+    env = kwargs["env"]
+    for stripped in (
+        "AMPLIFIER_REACH_UPDATE_AS",
+        "XPC_SERVICE_NAME",
+        "XPC_FLAGS",
+        "__CFBundleIdentifier",
+        "AMPLIFIER_REACH_MACOS_HELPER",
+    ):
+        assert stripped not in env
+    assert env["AMPLIFIER_REACH_KEEP_ME"] == "yes"
+
+
+def _codesign_info(team=None, *, stapled=True):
+    lines = ["Executable=/Applications/Amplifier Reach.app/Contents/MacOS/Amplifier Reach"]
+    if stapled:
+        lines.append("Notarization Ticket=stapled")
+    if team is not None:
+        lines.append(f"TeamIdentifier={team}")
+    return "\n".join(lines) + "\n"
+
+
+def _mock_darwin_tools(monkeypatch, handlers):
+    """Stub subprocess.run on darwin and record every invocation."""
+    monkeypatch.setattr(updates.sys, "platform", "darwin")
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((list(command), kwargs))
+        for prefix, responder in handlers:
+            if list(command[:len(prefix)]) == list(prefix):
+                result = responder(command, kwargs) if callable(responder) else responder
+                if isinstance(result, BaseException):
+                    raise result
+                return result
+        raise AssertionError(f"Unexpected command: {command}")
+
+    monkeypatch.setattr(updates.subprocess, "run", fake_run)
+    return calls
+
+
+def test_verify_maker_passes_when_codesign_team_and_spctl_succeed(tmp_path, monkeypatch):
+    monkeypatch.setenv("XPC_SERVICE_NAME", "stale.xpc")
+    monkeypatch.setenv("AMPLIFIER_REACH_MACOS_HELPER", "/stale/helper")
+    installed = tmp_path / "old/Amplifier Reach.app"
+    new = tmp_path / "new/Amplifier Reach.app"
+    calls = _mock_darwin_tools(
+        monkeypatch,
+        [
+            (["/usr/bin/codesign", "--verify"], subprocess.CompletedProcess([], 0, "", "")),
+            (
+                ["/usr/bin/codesign", "-dv"],
+                lambda cmd, kw: subprocess.CompletedProcess(cmd, 0, "", _codesign_info("TEAMID1234", stapled=True)),
+            ),
+            (["/usr/sbin/spctl", "--assess"], subprocess.CompletedProcess([], 0, "", "")),
+        ],
+    )
+
+    ok, reason, details = updates.verify_maker(new, installed)
+    assert ok is True
+    assert reason is None
+    assert details == {"team": "TEAMID1234", "notarization": "spctl"}
+    assert updates.same_maker(new, installed) is True
+    assert updates._team(new) == "TEAMID1234"
+    req_calls = [cmd for cmd, _ in calls if "-R" in cmd]
+    assert len(req_calls) == 2  # once for verify_maker, once for same_maker
+    expected_req = '=anchor apple generic and certificate leaf[subject.OU] = "TEAMID1234"'
+    assert req_calls[0] == ["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", expected_req, str(new)]
+    assert not any(cmd[0].endswith("xcrun") for cmd, _ in calls)
+    for cmd, kwargs in calls:
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        assert "XPC_SERVICE_NAME" not in kwargs["env"]
+        assert "AMPLIFIER_REACH_MACOS_HELPER" not in kwargs["env"]
+        assert kwargs["timeout"] in {30, 60}
+
+
+def test_verify_maker_non_darwin_returns_true(tmp_path, monkeypatch):
+    monkeypatch.setattr(updates.sys, "platform", "linux")
+    assert updates.verify_maker(tmp_path / "new", tmp_path / "old") == (True, None, {})
+
+
+def test_verify_maker_fails_closed_on_codesign_verify_failure(tmp_path, monkeypatch):
+    calls = _mock_darwin_tools(
+        monkeypatch,
+        [
+            (
+                ["/usr/bin/codesign", "--verify"],
+                subprocess.CompletedProcess([], 1, "", "a sealed resource is missing or invalid"),
+            ),
+        ],
+    )
+    ok, reason, details = updates.verify_maker(tmp_path / "new.app", tmp_path / "old.app")
+    assert ok is False
+    assert "code-signature verification" in reason
+    assert "sealed resource is missing or invalid" in reason
+    assert reason.endswith("Nothing was changed.")
+    assert len(reason) < 350
+    assert details["step"] == "codesign_verify"
+    assert details["returncode"] == 1
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_phrase"),
+    [
+        (subprocess.TimeoutExpired(["/usr/bin/codesign"], 60), "timed out after 60s"),
+        (OSError("Permission denied"), "Permission denied"),
+    ],
+)
+def test_verify_maker_fails_closed_on_codesign_timeout_or_oserror(tmp_path, monkeypatch, exc, expected_phrase):
+    calls = _mock_darwin_tools(
+        monkeypatch,
+        [(["/usr/bin/codesign", "--verify"], exc)],
+    )
+    ok, reason, details = updates.verify_maker(tmp_path / "new.app", tmp_path / "old.app")
+    assert ok is False
+    assert "code-signature verification" in reason
+    assert expected_phrase in reason
+    assert reason.endswith("Nothing was changed.")
+    assert len(reason) < 350
+    assert details["step"] == "codesign_verify"
+    assert details["returncode"] is None
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_phrase"),
+    [
+        (subprocess.TimeoutExpired(["/usr/bin/codesign"], 30), "timed out after 30s"),
+        (OSError("codesign missing"), "codesign missing"),
+    ],
+)
+def test_verify_maker_fails_closed_on_codesign_dv_timeout_or_oserror(tmp_path, monkeypatch, exc, expected_phrase):
+    calls = _mock_darwin_tools(
+        monkeypatch,
+        [
+            (["/usr/bin/codesign", "--verify"], subprocess.CompletedProcess([], 0, "", "")),
+            (["/usr/bin/codesign", "-dv"], exc),
+        ],
+    )
+    ok, reason, details = updates.verify_maker(tmp_path / "new.app", tmp_path / "old.app")
+    assert ok is False
+    assert "installed application's signing team" in reason
+    assert expected_phrase in reason
+    assert reason.endswith("Nothing was changed.")
+    assert len(reason) < 350
+    assert details["step"] == "installed_team"
+    assert details["returncode"] is None
+    assert not any(cmd[0].endswith("spctl") for cmd, _ in calls)
+
+
+@pytest.mark.parametrize(
+    ("installed_out", "new_out", "expected_step", "expected_phrase"),
+    [
+        (
+            _codesign_info("TEAMID1234"),
+            _codesign_info("OTHERTEAM9"),
+            "team_mismatch",
+            "signed by a different developer",
+        ),
+        (
+            _codesign_info("TEAMID1234"),
+            _codesign_info("not"),
+            "new_team",
+            "downloaded application's signing team",
+        ),
+        (
+            _codesign_info("TEAMID1234"),
+            _codesign_info("not set"),
+            "new_team",
+            "downloaded application's signing team",
+        ),
+        (
+            _codesign_info("not set"),
+            _codesign_info("TEAMID1234"),
+            "installed_team",
+            "installed application's signing team",
+        ),
+        (
+            None,
+            _codesign_info("TEAMID1234"),
+            "installed_team",
+            "installed application's signing team",
+        ),
+        (
+            _codesign_info('TEAM"INJECT'),
+            _codesign_info("TEAMID1234"),
+            "installed_team",
+            "installed application's signing team",
+        ),
+        (
+            _codesign_info("TEAMID1234"),
+            "Executable=/tmp/foo\nTeamIdentifier=TEAMID1234\n/Evil.app/Contents/MacOS/Evil\nTeamIdentifier=not set\n",
+            "new_team",
+            "downloaded application's signing team",
+        ),
+        (
+            _codesign_info("TEAMID1234"),
+            "Executable=/tmp/foo\nTeamIdentifier=TEAMID1234\n/Evil.app/Contents/MacOS/Evil\nTeamIdentifier=OTHERTEAM9\n",
+            "team_mismatch",
+            "signed by a different developer",
+        ),
+    ],
+)
+def test_verify_maker_fails_closed_on_team_mismatch_adhoc_or_path_spoof(
+    tmp_path, monkeypatch, installed_out, new_out, expected_step, expected_phrase
+):
+    installed = tmp_path / "old.app"
+    new = tmp_path / "new.app"
+
+    def dv_handler(cmd, _kw):
+        target = cmd[-1]
+        if target == str(installed):
+            if installed_out is None:
+                return subprocess.CompletedProcess(cmd, 1, "", "code object is not signed at all")
+            return subprocess.CompletedProcess(cmd, 0, "", installed_out)
+        return subprocess.CompletedProcess(cmd, 0, "", new_out)
+
+    calls = _mock_darwin_tools(
+        monkeypatch,
+        [
+            (["/usr/bin/codesign", "--verify"], subprocess.CompletedProcess([], 0, "", "")),
+            (["/usr/bin/codesign", "-dv"], dv_handler),
+        ],
+    )
+    ok, reason, details = updates.verify_maker(new, installed)
+    assert ok is False
+    assert expected_phrase in reason
+    assert reason.endswith("Nothing was changed.")
+    assert len(reason) < 350
+    assert details["step"] == expected_step
+    assert not any(cmd[0].endswith("spctl") for cmd, _ in calls)
+
+
+@pytest.mark.parametrize(
+    ("req_result", "expected_phrase"),
+    [
+        (
+            subprocess.CompletedProcess([], 3, "", "test-requirement: code failed to satisfy specified code requirement(s)"),
+            "signed by a different developer",
+        ),
+        (
+            subprocess.CompletedProcess([], 1, "", "internal security error"),
+            "developer requirement verification",
+        ),
+        (
+            subprocess.TimeoutExpired(["/usr/bin/codesign"], 60),
+            "timed out after 60s",
+        ),
+        (
+            OSError("exec failed"),
+            "exec failed",
+        ),
+    ],
+)
+def test_verify_maker_enforces_codesign_leaf_ou_requirement(tmp_path, monkeypatch, req_result, expected_phrase):
+    installed = tmp_path / "old.app"
+    new = tmp_path / "new.app"
+    calls = _mock_darwin_tools(
+        monkeypatch,
+        [
+            (["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R"], req_result),
+            (["/usr/bin/codesign", "--verify"], subprocess.CompletedProcess([], 0, "", "")),
+            (
+                ["/usr/bin/codesign", "-dv"],
+                lambda cmd, _kw: subprocess.CompletedProcess(cmd, 0, "", _codesign_info("TEAMID1234", stapled=True)),
+            ),
+        ],
+    )
+    ok, reason, details = updates.verify_maker(new, installed)
+    assert ok is False
+    assert expected_phrase in reason
+    assert reason.endswith("Nothing was changed.")
+    assert len(reason) < 350
+    assert details["step"] == "team_requirement"
+    assert not any(cmd[0].endswith("spctl") for cmd, _ in calls)
+
+
+def test_verify_maker_fails_closed_on_gatekeeper_rejection_even_when_stapled(tmp_path, monkeypatch):
+    installed = tmp_path / "old.app"
+    new = tmp_path / "new.app"
+    calls = _mock_darwin_tools(
+        monkeypatch,
+        [
+            (["/usr/bin/codesign", "--verify"], subprocess.CompletedProcess([], 0, "", "")),
+            (
+                ["/usr/bin/codesign", "-dv"],
+                lambda cmd, _kw: subprocess.CompletedProcess(cmd, 0, "", _codesign_info("TEAMID1234", stapled=True)),
+            ),
+            (
+                ["/usr/sbin/spctl", "--assess"],
+                subprocess.CompletedProcess([], 3, "", f"{new}: rejected (Unnotarized Developer ID)"),
+            ),
+        ],
+    )
+    ok, reason, details = updates.verify_maker(new, installed)
+    assert ok is False
+    assert reason == "The downloaded application was rejected by macOS Gatekeeper. Nothing was changed."
+    assert details["step"] == "notarization"
+    assert details["spctl_returncode"] == 3
+    assert str(new) not in details["spctl_stderr"]
+    assert "<path>" in details["spctl_stderr"]
+    assert "Unnotarized Developer ID" in details["spctl_stderr"]
+    assert not any(cmd[0].endswith("xcrun") for cmd, _ in calls)
+
+
+@pytest.mark.parametrize(
+    ("spctl_result", "expected_rc", "expected_phrase"),
+    [
+        (subprocess.CompletedProcess([], 1, "", "xpc error 0x8d"), 1, "exit 1: xpc error 0x8d"),
+        (subprocess.CompletedProcess([], 1, "", ""), 1, "(exit 1)"),
+        (subprocess.TimeoutExpired(["/usr/sbin/spctl"], 60), None, "timed out after 60s"),
+        (OSError("spctl unavailable"), None, "spctl unavailable"),
+    ],
+)
+def test_verify_maker_fails_closed_on_spctl_operational_error_timeout_or_oserror(
+    tmp_path, monkeypatch, spctl_result, expected_rc, expected_phrase
+):
+    installed = tmp_path / "old.app"
+    new = tmp_path / "new.app"
+    calls = _mock_darwin_tools(
+        monkeypatch,
+        [
+            (["/usr/bin/codesign", "--verify"], subprocess.CompletedProcess([], 0, "", "")),
+            (
+                ["/usr/bin/codesign", "-dv"],
+                lambda cmd, _kw: subprocess.CompletedProcess(cmd, 0, "", _codesign_info("TEAMID1234", stapled=True)),
+            ),
+            (["/usr/sbin/spctl", "--assess"], spctl_result),
+        ],
+    )
+    ok, reason, details = updates.verify_maker(new, installed)
+    assert ok is False
+    assert "macOS Gatekeeper could not verify the downloaded application" in reason
+    assert expected_phrase in reason
+    assert "Quit and reopen Amplifier Reach to retry." in reason
+    assert reason.endswith("Nothing was changed.")
+    assert len(reason) < 350
+    assert details["step"] == "notarization"
+    assert details["spctl_returncode"] == expected_rc
+    assert not any(cmd[0].endswith("xcrun") for cmd, _ in calls)
+
+
+def test_excerpt_redacts_local_paths_and_install_problem_preserves_suffix(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    home = str(Path.home())
+    raw = (
+        f"{home}/Library/Application Support/amplifier-reach/updates/0.6.8/unpacked/Amplifier Reach.app: "
+        "rejected (bad signature)"
+    )
+    redacted = updates._excerpt(raw)
+    assert home not in redacted
+    assert "/Users/" not in redacted
+    assert "<path>: rejected (bad signature)" == redacted
+
+    raw_other_user = "/Users/alice/Downloads/Amplifier Reach.app: rejected; /private/var/folders/aa/bb/T/x.app: missing"
+    redacted_other = updates._excerpt(raw_other_user)
+    assert "alice" not in redacted_other
+    assert "/Users/" not in redacted_other
+    assert "/var/folders/" not in redacted_other
+    assert redacted_other == "<path>: rejected; <path>: missing"
+
+    # Very long stderr is capped so persisted updates.install_problem stays under 500 chars
+    # and never truncates "Nothing was changed.".
+    installed = tmp_path / "old.app"
+    new = tmp_path / "new.app"
+    noisy_stderr = f"{home}/secret/dir/Amplifier Reach.app: " + ("detail " * 120) + "final-marker"
+    _mock_darwin_tools(
+        monkeypatch,
+        [
+            (["/usr/bin/codesign", "--verify"], subprocess.CompletedProcess([], 0, "", "")),
+            (
+                ["/usr/bin/codesign", "-dv"],
+                lambda cmd, _kw: subprocess.CompletedProcess(cmd, 0, "", _codesign_info("TEAMID1234")),
+            ),
+            (["/usr/sbin/spctl", "--assess"], subprocess.CompletedProcess([], 1, "", noisy_stderr)),
+        ],
+    )
+    ok, reason, details = updates.verify_maker(new, installed)
+    assert ok is False
+    assert home not in reason
+    assert "final-marker" in reason
+    assert reason.endswith("Nothing was changed.")
+    assert len(reason) < 350
+    assert len(details["spctl_stderr"]) <= 140
+
+    with endpoint(tmp_path / "state") as (engine, _link, _client):
+        updater = found_a_release(engine, monkeypatch)
+        monkeypatch.setattr(updater, "check", lambda: {"version": NEXT, "sums": {}})
+
+        def fail_stage(_found):
+            raise AmplifierReachError("update_failed", reason, details=details)
+
+        monkeypatch.setattr(updater, "stage", fail_stage)
+        updater._install(automatic=False)
+        stored = engine.store.get("updates.install_problem")
+        assert stored == reason
+        assert len(stored) < 500
+        assert stored.endswith("Nothing was changed.")
+
+
+def test_ditto_in_unpack_and_copy_folder_receives_plain_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(updates.sys, "platform", "darwin")
+    for key, value in (
+        ("AMPLIFIER_REACH_UPDATE_AS", "0.6.7"),
+        ("XPC_SERVICE_NAME", "stale.xpc"),
+        ("XPC_FLAGS", "0x1"),
+        ("__CFBundleIdentifier", "com.example.reach"),
+        ("AMPLIFIER_REACH_MACOS_HELPER", "/stale/helper"),
+        ("AMPLIFIER_REACH_KEEP_ME", "yes"),
+    ):
+        monkeypatch.setenv(key, value)
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((list(command), kwargs))
+        if command[:3] == ["/usr/bin/ditto", "-x", "-k"]:
+            out_dir = tmp_path / "unpacked/Amplifier Reach.app/Contents/Resources/runner"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "amplifier-reach").write_text("#!/bin/sh\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(updates.subprocess, "run", fake_run)
+    archive = tmp_path / "release.zip"
+    archive.write_bytes(b"zip")
+    found = updates.unpack(archive, tmp_path / "unpacked")
+    assert found.name == "Amplifier Reach.app"
+
+    updates.copy_folder(found, tmp_path / "copied.app")
+
+    assert len(calls) == 2
+    assert calls[0][0] == ["/usr/bin/ditto", "-x", "-k", str(archive), str(tmp_path / "unpacked")]
+    assert calls[1][0] == ["/usr/bin/ditto", str(found), str(tmp_path / "copied.app")]
+    for _cmd, kwargs in calls:
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        env = kwargs["env"]
+        for stripped in (
+            "AMPLIFIER_REACH_UPDATE_AS",
+            "XPC_SERVICE_NAME",
+            "XPC_FLAGS",
+            "__CFBundleIdentifier",
+            "AMPLIFIER_REACH_MACOS_HELPER",
+        ):
+            assert stripped not in env
+        assert env["AMPLIFIER_REACH_KEEP_ME"] == "yes"
+
+
+def test_stage_surfaces_verification_diagnostics_and_honors_same_maker_monkeypatch(tmp_path, monkeypatch):
+    name = "amplifier-reach-test.tar.gz"
+    monkeypatch.setattr(updates, "package_name", lambda version, system=None, architecture=None: name)
+    monkeypatch.setattr(updates, "installed_folder", lambda: tmp_path / "apps/Amplifier Reach.app")
+    staged_src = tmp_path / "build/amplifier-reach"
+    staged_src.mkdir(parents=True)
+    binary_name = updates.program_in(staged_src).name
+    (staged_src / binary_name).write_text("stub")
+    (staged_src / binary_name).chmod(0o755)
+    archive = archive_of(staged_src)
+
+    with endpoint(tmp_path / "state") as (engine, _link, _client):
+        updater = engine.updates()
+        with releases(monkeypatch, {name: archive}):
+            found = updates.latest()
+
+            # 1. Default path uses verify_maker and propagates reason + structured details.
+            monkeypatch.setattr(
+                updates,
+                "verify_maker",
+                lambda new, installed: (
+                    False,
+                    "macOS Gatekeeper could not verify the downloaded application (exit 1: xpc 0x8d). Quit and reopen Amplifier Reach to retry. Nothing was changed.",
+                    {"step": "notarization", "spctl_returncode": 1, "spctl_stderr": "xpc 0x8d"},
+                ),
+            )
+            with pytest.raises(AmplifierReachError) as failed:
+                updater.stage(found)
+            assert failed.value.code == "update_failed"
+            assert "xpc 0x8d" in str(failed.value)
+            assert str(failed.value).endswith("Nothing was changed.")
+            assert failed.value.details == {"step": "notarization", "spctl_returncode": 1, "spctl_stderr": "xpc 0x8d"}
+            assert not (updater.folder / NEXT).exists()
+
+            # 2. Monkeypatching same_maker to False still fails closed cleanly.
+            monkeypatch.setattr(updates, "same_maker", lambda new, installed: False)
+            with pytest.raises(AmplifierReachError) as patched_false:
+                updater.stage(found)
+            assert patched_false.value.code == "update_failed"
+            assert str(patched_false.value).endswith("Nothing was changed.")
+            assert not (updater.folder / NEXT).exists()
+
+            # 3. Monkeypatching same_maker to True bypasses verify_maker as before.
+            monkeypatch.setattr(updates, "same_maker", lambda new, installed: True)
+            monkeypatch.setattr(
+                updates.subprocess,
+                "run",
+                lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, f"{NEXT}\n", ""),
+            )
+            unpacked = updater.stage(found)
+            assert unpacked.is_dir()
