@@ -12,6 +12,7 @@ does not answer, the folder that was set aside goes back and is started again.
 
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -789,6 +790,26 @@ class Updater:
         wait = self.settings()["interval_minutes"] * 60
         return (last.get("checked") or 0) + (min(wait, 300) if last.get("problem") else wait)
 
+    def _retry_due(self, version):
+        """Wait a check interval after a failed install of this version. Manual installs do not wait."""
+        now = time.time()
+        wait = self.settings()["interval_minutes"] * 60
+        failed = self.engine.store.get("updates.install_failed")
+        outcome = self.result()
+        stamps = []
+        if isinstance(failed, dict) and failed.get("version") == version:
+            stamps.append(failed.get("at"))
+        if (isinstance(outcome, dict) and outcome.get("to") == version
+                and outcome.get("status") in ("failed", "rolled_back", "not_installed")):
+            stamps.append(outcome.get("at"))
+        valid = [
+            at for at in stamps
+            if ((isinstance(at, int) and not isinstance(at, bool))
+                or (isinstance(at, float) and math.isfinite(at)))
+            and at <= now
+        ]
+        return not valid or now >= max(valid) + wait
+
     def check(self):
         """Ask the release address once and remember the answer."""
         self._state = "checking" if self._state == "idle" else self._state
@@ -877,8 +898,14 @@ class Updater:
             raise AmplifierReachError("update_unavailable", "Only a running helper installs an update.")
         if not force and self.busy():
             raise AmplifierReachError("update_busy", "An assistant is working on this computer. The update installs when it has finished; Interrupt ends its work now.")
-        version = (self.engine.store.get("updates.last", {}) or {}).get("latest")
         with self._lock:
+            version = (self.engine.store.get("updates.last", {}) or {}).get("latest")
+            if automatic and (
+                not self.settings()["automatic"]
+                or not newer(version)
+                or not self._retry_due(version)
+            ):
+                return {"status": "deferred", "version": version}
             if self._state == "waiting":
                 self._now.set()
                 return {"status": "installing", "version": version}
@@ -886,13 +913,17 @@ class Updater:
                 raise AmplifierReachError("update_in_progress", "An update is already being installed.")
             self._state = "downloading"
             self._now.clear()
-        self.engine.store.set("updates.install_problem", None)
+            self.engine.store.set("updates.install_failed", None)
+            self.engine.store.set("updates.install_problem", None)
         threading.Thread(target=self._install, args=(automatic,), daemon=True).start()
         return {"status": "installing", "version": version}
 
     def _install(self, automatic=False):
+        version = (self.engine.store.get("updates.last", {}) or {}).get("latest")
+        failed_error = None
         try:
             found = self.check()
+            version = found["version"]
             if not newer(found["version"]):
                 return
             unpacked = self.stage(found)
@@ -922,11 +953,15 @@ class Updater:
             subprocess.Popen(command, **options)  # noqa: S603 - the program just checked against its release
             self._leave(pids)
         except Exception as error:  # noqa: BLE001 - said in the status; the installed version keeps running
-            self.engine.store.set("updates.install_problem", str(error)[:500])
-            self._state = "idle"
-        finally:  # not "else": that is skipped when the work above returns early
-            if self._state in {"downloading", "waiting"}:
-                self._state = "idle"  # nothing newer after all, or no longer wanted by itself
+            failed_error = error
+        finally:
+            with self._lock:
+                if failed_error is not None:
+                    self.engine.store.set("updates.install_failed", {"version": version, "at": time.time()})
+                    self.engine.store.set("updates.install_problem", str(failed_error)[:500])
+                    self._state = "idle"
+                elif self._state in {"downloading", "waiting"}:
+                    self._state = "idle"  # nothing newer after all, or no longer wanted by itself
 
     def _leave(self, pids):
         """End this helper so that the exchange can happen."""
@@ -1010,7 +1045,7 @@ class Updater:
             quiet = self.quiet_for()
             status = self.status()
             if (status["available"] and status["automatic"] and status["can_install"] and self._state == "idle"
-                    and quiet >= QUIET_SECONDS):
+                    and quiet >= QUIET_SECONDS and self._retry_due(status["latest"])):
                 self.install(automatic=True)
         except Exception:  # noqa: BLE001, S110 - the next round tries again
             pass
