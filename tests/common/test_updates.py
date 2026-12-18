@@ -233,6 +233,206 @@ def test_an_install_that_finds_nothing_newer_leaves_the_helper_ready_for_the_nex
         assert state_becomes(updater, "idle") and not started.is_set()
 
 
+@pytest.mark.parametrize("failure_at", ["check", "stage"])
+@pytest.mark.parametrize("interval_minutes", [15, 120])
+def test_a_failed_install_waits_a_check_interval_before_trying_itself_again(
+    tmp_path, monkeypatch, failure_at, interval_minutes
+):
+    with endpoint(tmp_path) as (engine, _link, _client):
+        updater = found_a_release(engine, monkeypatch)
+        updater.choose(interval_minutes=interval_minutes)
+        now = [time.time()]
+        monkeypatch.setattr(updates.time, "time", lambda: now[0])
+        attempts = []
+        install = updater._install
+
+        def fail(*_args):
+            raise AmplifierReachError("update_failed", "The release could not be checked or downloaded.")
+
+        def installing(automatic=False):
+            attempts.append(now[0])
+            install(automatic)
+
+        monkeypatch.setattr(updater, "_install", installing)
+        if failure_at == "check":
+            monkeypatch.setattr(updates, "latest", fail)
+        else:
+            monkeypatch.setattr(updater, "stage", fail)
+            monkeypatch.setattr(updates, "latest", lambda: {"version": NEXT, "sums": {}})
+        updater.look()
+        assert state_becomes(updater, "idle")
+        failed = engine.store.get("updates.install_failed")
+        assert failed == {"version": NEXT, "at": now[0]}
+        assert len(attempts) == 1
+        assert updater.status()["install_problem"] == "The release could not be checked or downloaded."
+
+        now[0] += 30
+        updater.look()
+        assert len(attempts) == 1
+        now[0] = failed["at"] + interval_minutes * 60 - 1
+        updater.look()
+        assert len(attempts) == 1
+        now[0] += 1
+        updater.look()
+        assert state_becomes(updater, "idle")
+        assert len(attempts) == 2
+        assert engine.store.get("updates.install_failed") == {"version": NEXT, "at": now[0]}
+
+
+def test_checks_and_a_restart_keep_backoff_but_a_new_release_does_not_wait(tmp_path, monkeypatch):
+    with endpoint(tmp_path) as (engine, _link, _client):
+        updater = found_a_release(engine, monkeypatch)
+        now = [time.time()]
+        monkeypatch.setattr(updates.time, "time", lambda: now[0])
+        published = [NEXT]
+        monkeypatch.setattr(updates, "latest", lambda: {"version": published[0], "sums": {}})
+
+        def fail(_found):
+            raise AmplifierReachError("update_failed", "The package did not pass verification.")
+
+        monkeypatch.setattr(updater, "stage", fail)
+        updater.look()
+        assert state_becomes(updater, "idle")
+        failed = engine.store.get("updates.install_failed")
+        now[0] += 30
+        updater.check()  # A successful manual check does not forgive an install failure.
+        assert engine.store.get("updates.install_failed") == failed
+        # A fresh helper uses the saved failure, not an in-memory timer.
+        restarted = updates.Updater(engine)
+        monkeypatch.setattr(restarted, "_why_not", lambda: None)
+        monkeypatch.setattr(restarted, "quiet_for", lambda: updates.QUIET_SECONDS)
+        attempts = []
+        monkeypatch.setattr(restarted, "install", lambda **how: attempts.append(how))
+        restarted.look()
+        assert attempts == []
+        major, minor, patch = updates.numbers(NEXT)
+        published[0] = f"{major}.{minor}.{patch + 1}"
+        restarted.check()
+        restarted.look()
+        assert attempts == [{"automatic": True}]
+        assert engine.store.get("updates.install_failed") == failed
+
+
+def test_the_failure_belongs_to_the_version_actually_downloaded(tmp_path, monkeypatch):
+    with endpoint(tmp_path) as (engine, _link, _client):
+        updater = found_a_release(engine, monkeypatch)
+        major, minor, patch = updates.numbers(NEXT)
+        arriving = f"{major}.{minor}.{patch + 1}"
+        monkeypatch.setattr(updates, "latest", lambda: {"version": arriving, "sums": {}})
+
+        def fail(_found):
+            raise AmplifierReachError("update_failed", "The checksum did not match.")
+
+        monkeypatch.setattr(updater, "stage", fail)
+        updater.look()
+        assert state_becomes(updater, "idle")
+        assert engine.store.get("updates.install_failed")["version"] == arriving
+        attempts = []
+        monkeypatch.setattr(updater, "install", lambda **how: attempts.append(how))
+        updater.look()
+        assert attempts == []
+
+
+@pytest.mark.parametrize("previous_result", [None, "failed", "rolled_back", "not_installed"])
+def test_a_manual_install_ignores_backoff_and_clears_the_previous_problem(tmp_path, monkeypatch, previous_result):
+    with endpoint(tmp_path) as (engine, _link, client):
+        updater = found_a_release(engine, monkeypatch)
+        now = time.time()
+        engine.store.set("updates.install_failed", {"version": NEXT, "at": now})
+        engine.store.set("updates.install_problem", "An earlier install failed.")
+        if previous_result:
+            updater.folder.mkdir()
+            (updater.folder / "result.json").write_text(json.dumps({"status": previous_result, "to": NEXT, "at": now}))
+        assert not updater._retry_due(NEXT)
+        started = handing_over(updater, engine, tmp_path, monkeypatch, work_begins=False)
+        stage = updater.stage
+
+        def fetched(found):
+            assert engine.store.get("updates.install_failed") is None
+            assert updater.status()["install_problem"] is None
+            return stage(found)
+
+        monkeypatch.setattr(updater, "stage", fetched)
+        assert client.call("update.install") == {"status": "installing", "version": NEXT}
+        assert started.wait(10) and updater._state == "installing"
+
+
+def test_a_failed_manual_retry_restarts_the_automatic_wait(tmp_path, monkeypatch):
+    with endpoint(tmp_path) as (engine, _link, client):
+        updater = found_a_release(engine, monkeypatch)
+        now = [time.time()]
+        monkeypatch.setattr(updates.time, "time", lambda: now[0])
+        updater.folder.mkdir()
+        (updater.folder / "result.json").write_text(json.dumps({"status": "rolled_back", "to": NEXT, "at": now[0] - 300}))
+        monkeypatch.setattr(updates, "latest", lambda: {"version": NEXT, "sums": {}})
+        attempts = []
+
+        def fail(_found):
+            assert engine.store.get("updates.install_failed") is None
+            assert updater.status()["install_problem"] is None
+            attempts.append(now[0])
+            raise AmplifierReachError("update_failed", "Still unable to install.")
+
+        monkeypatch.setattr(updater, "stage", fail)
+        assert client.call("update.install")["status"] == "installing"
+        assert state_becomes(updater, "idle")
+        failed_at = now[0]
+        assert engine.store.get("updates.install_failed") == {"version": NEXT, "at": failed_at}
+        now[0] = failed_at + 30
+        updater.look()
+        assert len(attempts) == 1
+        # Expiry of the older rollback is not enough; the latest attempt failed more recently.
+        now[0] = failed_at - 300 + updater.settings()["interval_minutes"] * 60
+        updater.look()
+        assert len(attempts) == 1
+        now[0] = failed_at + updater.settings()["interval_minutes"] * 60
+        updater.look()
+        assert state_becomes(updater, "idle")
+        assert len(attempts) == 2
+
+
+@pytest.mark.parametrize("outcome", ["failed", "rolled_back", "not_installed"])
+def test_an_unsuccessful_exchange_waits_before_automatic_retry(tmp_path, monkeypatch, outcome):
+    with endpoint(tmp_path) as (engine, _link, _client):
+        updater = found_a_release(engine, monkeypatch)
+        updater.choose(interval_minutes=15)
+        now = [time.time()]
+        monkeypatch.setattr(updates.time, "time", lambda: now[0])
+        updater.folder.mkdir()
+        result = {"status": outcome, "to": NEXT, "at": now[0]}
+        (updater.folder / "result.json").write_text(json.dumps(result))
+        attempts = []
+        monkeypatch.setattr(updater, "install", lambda **how: attempts.append(how))
+        monkeypatch.setattr(updates, "latest", lambda: {"version": NEXT, "sums": {}})
+        now[0] += 30
+        updater.look()
+        assert attempts == []
+        updater.check()
+        updater.look()
+        assert attempts == []  # Checking again does not reset the exchange's retry time.
+        now[0] = result["at"] + 15 * 60 - 1
+        updater.look()
+        assert attempts == []
+        now[0] += 1
+        updater.look()
+        assert attempts == [{"automatic": True}]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "target"),
+    [("installed", NEXT), ("failed", __version__), ("rolled_back", __version__), ("not_installed", __version__)],
+)
+def test_an_exchange_result_does_not_delay_an_unrelated_release(tmp_path, monkeypatch, outcome, target):
+    with endpoint(tmp_path) as (engine, _link, _client):
+        updater = found_a_release(engine, monkeypatch)
+        updater.folder.mkdir()
+        (updater.folder / "result.json").write_text(json.dumps({"status": outcome, "to": target, "at": time.time()}))
+        attempts = []
+        monkeypatch.setattr(updater, "install", lambda **how: attempts.append(how))
+        updater.look()
+        assert attempts == [{"automatic": True}]
+
+
 PROGRAM = """#!/bin/sh
 # Stands in for the packaged program: it knows its version and whether it is able to start.
 here=$(dirname "$0")
