@@ -50,7 +50,17 @@ def _route(error):
 
 class AmplifierReach:
     caller_side = True
-    def __init__(self, url=None, *, token=None, fingerprint=None, state_dir=None, device=None, device_id=None):
+    def __init__(
+        self,
+        url=None,
+        *,
+        token=None,
+        fingerprint=None,
+        state_dir=None,
+        device=None,
+        device_id=None,
+        target_port=None,
+    ):
         device = device if device is not None else os.getenv("AMPLIFIER_REACH_DEVICE", os.getenv("REACH_DEVICE", "default"))
         self.state_dir = Path(state_dir or state_directory())
         config_path = self.state_dir / "connections.json"
@@ -70,6 +80,7 @@ class AmplifierReach:
         self.token = token or config.get("token")
         self.fingerprint = fingerprint or config.get("fingerprint")
         self.device_id = device_id or config.get("device_id")
+        self.target_port = target_port if target_port is not None else config.get("target_port")
         self.access_mode = config.get("access_mode", "full-computer")
         self.timeout = 180
 
@@ -81,7 +92,8 @@ class AmplifierReach:
             if not isinstance(value, dict) or any(not isinstance(value.get(key), str) or not value[key] for key in ("url", "token", "device_id")):
                 raise ValueError("Incomplete connection")
             client = cls(value["url"], token=value["token"], device_id=value["device_id"],
-                         fingerprint=value.get("fingerprint"), state_dir=state_dir)
+                         fingerprint=value.get("fingerprint"), state_dir=state_dir,
+                         target_port=value.get("target_port"))
             client.access_mode = value.get("access_mode", "full-computer")
             return client
         except (OSError, ValueError, TypeError):
@@ -98,17 +110,18 @@ class AmplifierReach:
         device=None,
         state_dir=None,
         access_mode=None,
+        target_port=None,
     ):
         device = device if device is not None else os.getenv("AMPLIFIER_REACH_DEVICE", os.getenv("REACH_DEVICE", "default"))
         body = {"code": code, "name": name}
         if access_mode is not None:
             body["access_mode"] = access_mode
-        response = request(url, "/pair", body, fingerprint=fingerprint)
+        response = request(url, "/pair", body, fingerprint=fingerprint, target_port=target_port)
         root = Path(state_dir or state_directory())
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = root / "connections.json"
         config = json.loads(path.read_text()) if path.exists() else {}
-        config[device] = {
+        entry = {
             "url": url,
             "token": response["token"],
             "fingerprint": fingerprint,
@@ -116,6 +129,9 @@ class AmplifierReach:
             "link_id": response["link_id"],
             "access_mode": response.get("access_mode", "full-computer"),
         }
+        if target_port is not None:
+            entry["target_port"] = target_port
+        config[device] = entry
         write_durable(path, json.dumps(config, indent=2))
         return cls(state_dir=root, device=device)
 
@@ -136,6 +152,7 @@ class AmplifierReach:
             token=self.token,
             fingerprint=self.fingerprint,
             timeout=self.timeout if timeout is None else timeout,
+            target_port=self.target_port,
         )
         if (
             self.device_id
@@ -310,7 +327,7 @@ class AmplifierReach:
         # Authenticate identity before handing a navigation URL to another surface.
         self.call("system.info")
         result = request(self.url, "/handoff", {"section": section}, token=self.token,
-                         fingerprint=self.fingerprint, timeout=10)
+                         fingerprint=self.fingerprint, timeout=10, target_port=self.target_port)
         return {"url": self.url.rstrip("/") + "/#" + urlencode({"handoff": result.pop("handoff")}),
                 "local_only": urlsplit(self.url).hostname in {"localhost", "127.0.0.1", "::1"}, **result}
 
@@ -323,8 +340,14 @@ class AmplifierReach:
         """
         self.call("system.info")
         result = request(self.url, "/links", {"name": name, "access_mode": access_mode},
-                         token=self.token, fingerprint=self.fingerprint, timeout=10)
-        return {**result, "url": self.url, "fingerprint": self.fingerprint}
+                         token=self.token, fingerprint=self.fingerprint, timeout=10,
+                         target_port=self.target_port)
+        return {
+            **result,
+            "url": self.url,
+            "fingerprint": self.fingerprint,
+            **({"target_port": self.target_port} if self.target_port is not None else {}),
+        }
 
     async def acall(self, method, params=None, *, request_id=None, timeout=None):
         return await asyncio.to_thread(self.call, method, params, request_id=request_id, timeout=timeout)
