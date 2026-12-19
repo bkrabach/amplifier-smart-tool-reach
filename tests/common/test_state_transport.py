@@ -448,6 +448,30 @@ def test_unix_socket_proxy_reaches_strict_local_server_and_keeps_host_defense(tm
         engine.close()
 
 
+def _read_http_request(conn):
+    raw = b""
+    while b"\r\n\r\n" not in raw:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        raw += chunk
+    if b"\r\n\r\n" not in raw:
+        return raw
+    head, _, body = raw.partition(b"\r\n\r\n")
+    content_length = 0
+    for line in head.split(b"\r\n")[1:]:
+        name, sep, value = line.partition(b":")
+        if sep and name.strip().lower() == b"content-length":
+            content_length = int(value.strip())
+            break
+    while len(body) < content_length:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        body += chunk
+    return head + b"\r\n\r\n" + body
+
+
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX is unavailable on this platform")
 def test_unix_socket_sends_default_port_7331_host_header_and_bearer_auth():
     sock_root, sock_path = _short_unix_socket_path()
@@ -462,7 +486,7 @@ def test_unix_socket_sends_default_port_7331_host_header_and_bearer_auth():
             conn, _ = listener.accept()
             with conn:
                 conn.settimeout(5)
-                data = conn.recv(65536)
+                data = _read_http_request(conn)
                 captured.append(data.decode("utf-8", errors="replace"))
                 conn.sendall(
                     f"{status_line}\r\nContent-Type: application/json\r\n"
@@ -591,7 +615,7 @@ def test_http_500_without_structured_error_always_raises_on_tcp_and_unix(content
         conn, _ = listener.accept()
         with conn:
             conn.settimeout(5)
-            conn.recv(65536)
+            _read_http_request(conn)
             conn.sendall(
                 f"HTTP/1.1 500 Internal Server Error\r\nContent-Type: {content_type}\r\n"
                 f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
@@ -645,7 +669,7 @@ def test_unix_socket_rejects_oversized_response(monkeypatch):
             conn, _ = listener.accept()
             with conn:
                 conn.settimeout(5)
-                conn.recv(65536)
+                _read_http_request(conn)
                 conn.sendall(
                     f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                     f"Content-Length: {len(body_bytes)}\r\nConnection: close\r\n\r\n".encode()
