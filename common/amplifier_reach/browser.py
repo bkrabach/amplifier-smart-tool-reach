@@ -273,6 +273,35 @@ def _remove_abandoned_folders(root: Path, in_use: set[str]) -> None:
         _remove_folder(folder, tries=1)
 
 
+def _console_entry(message) -> dict:
+    entry: dict[str, Any] = {
+        "type": message.type,
+        "text": str(message.text)[:8192],
+        "timestamp": time.time(),
+    }
+    location = getattr(message, "location", None)
+    if isinstance(location, dict):
+        url = location.get("url")
+        if isinstance(url, str) and url:
+            entry["url"] = url[:2048]
+    return entry
+
+
+def _pageerror_entry(error) -> dict:
+    name = getattr(error, "name", None)
+    message = getattr(error, "message", None)
+    text = str(message) if message else str(error)
+    if isinstance(name, str) and name and text and not text.startswith(f"{name}:"):
+        text = f"{name}: {text}"
+    elif isinstance(name, str) and name and not text:
+        text = name
+    return {
+        "type": "pageerror",
+        "text": text[:8192],
+        "timestamp": time.time(),
+    }
+
+
 @dataclass
 class _Page:
     page: Any
@@ -284,6 +313,7 @@ class _Page:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     downloads: list = field(default_factory=list)
     console: list = field(default_factory=list)
+    errors_dropped: int = 0
     owned: bool = True
     last_activity: float = 0.0
     last_observed_activity: float = 0.0
@@ -484,9 +514,19 @@ class BrowserManager:
         def download(item):
             record.downloads.append({"id": _id("download"), "item": item})
 
+        def append_console(entry: dict) -> None:
+            record.console.append(entry)
+            if len(record.console) > 100:
+                for dropped in record.console[:-100]:
+                    if dropped.get("type") in {"error", "pageerror"}:
+                        record.errors_dropped += 1
+                del record.console[:-100]
+
         def console(message):
-            record.console.append({"type": message.type, "text": message.text[:8192]})
-            del record.console[:-100]
+            append_console(_console_entry(message))
+
+        def pageerror(error):
+            append_console(_pageerror_entry(error))
 
         def closed(_page):
             # Also reached when the page closes itself or a person closes its window.
@@ -495,6 +535,7 @@ class BrowserManager:
         page.on("framenavigated", navigated)
         page.on("download", download)
         page.on("console", console)
+        page.on("pageerror", pageerror)
         if owned:
             page.on("close", closed)
         return record
@@ -1064,7 +1105,7 @@ class BrowserManager:
             finally:
                 if own_input:
                     await self._mark_input(record, False)
-            return {
+            response = {
                 "status": "completed",
                 "target": self._target(record),
                 "action": action,
@@ -1084,6 +1125,10 @@ class BrowserManager:
                 else "delivered",
                 "result": value,
             }
+            if action == "console":
+                response["pageerror_captured"] = True
+                response["errors_dropped"] = record.errors_dropped
+            return response
 
     async def _action(self, record: _Page, action: str, p: dict):
         page = record.page
