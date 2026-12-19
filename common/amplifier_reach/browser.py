@@ -313,6 +313,7 @@ class _Page:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     downloads: list = field(default_factory=list)
     console: list = field(default_factory=list)
+    errors_dropped: int = 0
     owned: bool = True
     last_activity: float = 0.0
     last_observed_activity: float = 0.0
@@ -513,13 +514,19 @@ class BrowserManager:
         def download(item):
             record.downloads.append({"id": _id("download"), "item": item})
 
+        def append_console(entry: dict) -> None:
+            record.console.append(entry)
+            if len(record.console) > 100:
+                for dropped in record.console[:-100]:
+                    if dropped.get("type") in {"error", "pageerror"}:
+                        record.errors_dropped += 1
+                del record.console[:-100]
+
         def console(message):
-            record.console.append(_console_entry(message))
-            del record.console[:-100]
+            append_console(_console_entry(message))
 
         def pageerror(error):
-            record.console.append(_pageerror_entry(error))
-            del record.console[:-100]
+            append_console(_pageerror_entry(error))
 
         def closed(_page):
             # Also reached when the page closes itself or a person closes its window.
@@ -1120,6 +1127,7 @@ class BrowserManager:
             }
             if action == "console":
                 response["pageerror_captured"] = True
+                response["errors_dropped"] = record.errors_dropped
             return response
 
     async def _action(self, record: _Page, action: str, p: dict):

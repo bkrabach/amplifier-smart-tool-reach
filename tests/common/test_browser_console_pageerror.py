@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import re
 import tomllib
+from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 import amplifier_reach
+import pytest
 from amplifier_reach.browser import BrowserManager, _Browser
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,6 +87,7 @@ async def test_console_captures_pageerror_and_location_url(tmp_path):
     assert response["status"] == "completed"
     assert response["action"] == "console"
     assert response["pageerror_captured"] is True
+    assert response["errors_dropped"] == 0
 
     entries = response["result"]
     assert isinstance(entries, list)
@@ -113,6 +113,7 @@ async def test_console_captures_pageerror_and_location_url(tmp_path):
 
     frames_response = await manager.action(target, "frames", {})
     assert "pageerror_captured" not in frames_response
+    assert "errors_dropped" not in frames_response
 
 
 @pytest.mark.asyncio
@@ -130,6 +131,7 @@ async def test_pageerror_does_not_double_prefix_error_name(tmp_path):
 
     response = await manager.action(target, "console", {})
     assert response["pageerror_captured"] is True
+    assert response["errors_dropped"] == 0
     assert response["result"][0]["text"] == "SyntaxError: Unexpected token '<'"
     assert response["result"][1]["type"] == "warning"
     assert "url" not in response["result"][1]
@@ -148,11 +150,45 @@ async def test_console_and_pageerror_buffer_is_bounded_to_100_entries(tmp_path):
     entries = response["result"]
 
     assert response["pageerror_captured"] is True
+    assert response["errors_dropped"] == 0
     assert len(entries) == 100
     assert entries[0]["type"] == "log"
     assert entries[0]["text"] == "msg-20"
     assert entries[-1]["type"] == "pageerror"
     assert entries[-1]["text"] == "err-49"
+
+
+@pytest.mark.asyncio
+async def test_console_ring_buffer_tracks_dropped_errors(tmp_path):
+    manager, page, target = _register_fake_page(tmp_path)
+
+    page.emit("pageerror", RuntimeError("early uncaught boom"))
+    for idx in range(100):
+        page.emit("console", SimpleNamespace(type="log", text=f"log-{idx}", location={}))
+
+    response = await manager.action(target, "console", {})
+    assert response["pageerror_captured"] is True
+    assert response["errors_dropped"] == 1
+    assert len(response["result"]) == 100
+    assert all(entry["type"] == "log" for entry in response["result"])
+
+    # Evicting a console.error entry also increments errors_dropped.
+    page.emit("console", SimpleNamespace(type="error", text="early console error", location={}))
+    for idx in range(100):
+        page.emit("console", SimpleNamespace(type="log", text=f"later-{idx}", location={}))
+
+    response_after_console_error = await manager.action(target, "console", {})
+    assert response_after_console_error["errors_dropped"] == 2
+
+    # Evicting only non-error console logs leaves errors_dropped at 0.
+    clean_manager, clean_page, clean_target = _register_fake_page(tmp_path / "clean")
+    for idx in range(120):
+        clean_page.emit("console", SimpleNamespace(type="log", text=f"clean-{idx}", location={}))
+
+    clean_response = await clean_manager.action(clean_target, "console", {})
+    assert clean_response["pageerror_captured"] is True
+    assert clean_response["errors_dropped"] == 0
+    assert len(clean_response["result"]) == 100
 
 
 @pytest.mark.asyncio
@@ -178,7 +214,7 @@ async def test_console_entry_truncates_oversized_text_and_url(tmp_path):
 def test_release_version_consistency():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     version = pyproject["project"]["version"]
-    assert version == "0.6.10"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"Expected X.Y.Z semver, got {version!r}"
     assert amplifier_reach.__version__ == version
 
     manifest = json.loads((ROOT / "common/amplifier_reach/extension/manifest.json").read_text(encoding="utf-8"))

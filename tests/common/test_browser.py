@@ -231,6 +231,17 @@ async def test_browser_state_roundtrip_and_console(browser):
     assert not (await browser.action(target, "cookies", {}))["result"]
 
 
+@pytest.mark.asyncio
+async def test_browser_console_captures_real_pageerror(browser):
+    opened = await browser.open(url="data:text/html,<script>throw new Error('boom')</script>")
+    target = opened["target"]
+    response = await browser.action(target, "console", {})
+    assert response["pageerror_captured"] is True
+    assert response["errors_dropped"] == 0
+    pageerrors = [entry for entry in response["result"] if entry["type"] == "pageerror"]
+    assert pageerrors and any("boom" in entry["text"] for entry in pageerrors), response["result"]
+
+
 def test_capabilities_do_not_require_model_configuration(tmp_path):
     caps = BrowserManager(tmp_path).capabilities()
     assert caps["available"]
