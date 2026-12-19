@@ -574,3 +574,152 @@ def test_unix_socket_url_validation_and_connection_errors(tmp_path):
         stalled.close()
         worker.join(1)
         shutil.rmtree(sock_root, ignore_errors=True)
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [
+        ("text/plain", b"Internal Server Error"),
+        ("application/json", b'["oops"]'),
+        ("application/json", b'{"detail": "boom"}'),
+        ("application/json", b'{"error": "string-not-dict"}'),
+        ("application/json", b"null"),
+    ],
+)
+def test_http_500_without_structured_error_always_raises_on_tcp_and_unix(content_type, body):
+    def _serve_one_http_500(listener):
+        conn, _ = listener.accept()
+        with conn:
+            conn.settimeout(5)
+            conn.recv(65536)
+            conn.sendall(
+                f"HTTP/1.1 500 Internal Server Error\r\nContent-Type: {content_type}\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                + body
+            )
+
+    tcp_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp_listener.bind(("127.0.0.1", 0))
+    tcp_listener.listen(2)
+    tcp_listener.settimeout(5)
+    tcp_port = tcp_listener.getsockname()[1]
+    tcp_worker = threading.Thread(target=_serve_one_http_500, args=(tcp_listener,), daemon=True)
+    tcp_worker.start()
+    try:
+        with pytest.raises(AmplifierReachError) as tcp_err:
+            request(f"http://127.0.0.1:{tcp_port}", "/health", timeout=5)
+        assert tcp_err.value.code == "http_error"
+    finally:
+        tcp_worker.join(2)
+        tcp_listener.close()
+
+    if hasattr(socket, "AF_UNIX"):
+        sock_root, sock_path = _short_unix_socket_path()
+        unix_listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        unix_listener.bind(str(sock_path))
+        unix_listener.listen(2)
+        unix_listener.settimeout(5)
+        unix_worker = threading.Thread(target=_serve_one_http_500, args=(unix_listener,), daemon=True)
+        unix_worker.start()
+        try:
+            with pytest.raises(AmplifierReachError) as unix_err:
+                request(f"unix://{sock_path}", "/health", timeout=5)
+            assert unix_err.value.code == "http_error"
+        finally:
+            unix_worker.join(2)
+            unix_listener.close()
+            shutil.rmtree(sock_root, ignore_errors=True)
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX is unavailable on this platform")
+def test_unix_socket_rejects_oversized_response(monkeypatch):
+    monkeypatch.setattr(transport, "MAX_RESPONSE_BYTES", 128)
+    sock_root, sock_path = _short_unix_socket_path()
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(sock_path))
+    listener.listen(4)
+    listener.settimeout(5)
+
+    def serve_once(body_bytes):
+        def run():
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(5)
+                conn.recv(65536)
+                conn.sendall(
+                    f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    f"Content-Length: {len(body_bytes)}\r\nConnection: close\r\n\r\n".encode()
+                    + body_bytes
+                )
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        return worker
+
+    try:
+        small = b'{"ok": true}'
+        worker = serve_once(small)
+        assert request(f"unix://{sock_path}", "/health", timeout=5) == {"ok": True}
+        worker.join(2)
+
+        oversized = json.dumps({"blob": "x" * 256}).encode()
+        worker = serve_once(oversized)
+        with pytest.raises(AmplifierReachError) as too_large:
+            request(f"unix://{sock_path}", "/health", timeout=5)
+        worker.join(2)
+        assert too_large.value.code == "response_too_large"
+        assert too_large.value.details["max_bytes"] == 128
+    finally:
+        listener.close()
+        shutil.rmtree(sock_root, ignore_errors=True)
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="AF_UNIX is unavailable on this platform")
+def test_client_plumbs_target_port_over_unix_and_connect_remote_rejects_unix(tmp_path):
+    from amplifier_reach.client import AmplifierReach
+    from amplifier_reach.installation import connect_remote
+
+    engine = Engine(tmp_path / "server")
+    server = make_server(engine, host="127.0.0.1", port=0, tls=False)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    sock_root, sock_path = _short_unix_socket_path()
+    stop_proxy = _start_unix_tcp_forwarder(sock_path, server.server_port)
+    url = f"unix://{sock_path}"
+    try:
+        with pytest.raises(AmplifierReachError) as remote_err:
+            connect_remote("remote-caller", [url], "123456", state_dir=tmp_path / "remote")
+        assert remote_err.value.code == "invalid_url"
+
+        caller_state = tmp_path / "caller"
+        code = engine.store.new_pairing_code()
+        client = AmplifierReach.pair(
+            url,
+            code,
+            state_dir=caller_state,
+            device="sandbox",
+            target_port=server.server_port,
+        )
+        assert client.target_port == server.server_port
+        info = client.call("system.info")
+        assert info["device_id"] == engine.store.get("device_id")
+
+        conn_file = tmp_path / "sandbox-conn.json"
+        conn_file.write_text(
+            json.dumps(
+                {
+                    "url": url,
+                    "token": client.token,
+                    "device_id": info["device_id"],
+                    "target_port": server.server_port,
+                }
+            )
+        )
+        from_file = AmplifierReach.from_connection_file(conn_file)
+        assert from_file.call("system.info")["device_id"] == info["device_id"]
+    finally:
+        stop_proxy()
+        shutil.rmtree(sock_root, ignore_errors=True)
+        server.shutdown()
+        server.server_close()
+        engine.close()

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import amplifier_reach.browser as browser_module
 import pytest
 from amplifier_reach.browser import (
-    PROXY_ENV_VARS,
+    PROXY_ENV_VAR,
     BrowserError,
     BrowserManager,
     browser_proxy_args,
@@ -237,8 +237,18 @@ def test_dashboard_browser_override_keeps_output_out_of_caller_stream(tmp_path, 
     assert not output.out and not output.err
 
 
+_AMBIENT_PROXY_ENV_VARS = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
+
+
 def _clear_proxy_env(monkeypatch):
-    for name in (*PROXY_ENV_VARS, "AMPLIFIER_REACH_PROXY_RESOLVE"):
+    for name in (PROXY_ENV_VAR, "AMPLIFIER_REACH_PROXY_RESOLVE", *_AMBIENT_PROXY_ENV_VARS):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -263,12 +273,31 @@ async def test_open_leaves_default_launch_args_untouched_without_proxy(tmp_path,
     await manager.open()
     assert "args" not in launch.call_args.kwargs
 
-    # Remote DNS flag alone without an explicit proxy must never alter launches.
+    # Remote DNS flag alone without an explicit AMPLIFIER_REACH_PROXY must never alter launches.
     monkeypatch.setenv("AMPLIFIER_REACH_PROXY_RESOLVE", "remote")
     assert browser_proxy_args() == []
     manager2, launch2 = _mock_browser_manager(tmp_path / "resolve-only")
     await manager2.open()
     assert "args" not in launch2.call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_open_completely_ignores_ambient_proxy_env_vars(tmp_path, monkeypatch):
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setattr(browser_module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(browser_module, "installed_edge", lambda: None)
+    monkeypatch.setenv("HTTP_PROXY", "proxy.corp.example:8080")
+    monkeypatch.setenv("http_proxy", "http://corp.example:8080")
+    monkeypatch.setenv("HTTPS_PROXY", "http://alice:s3cret@proxy:8080")
+    monkeypatch.setenv("https_proxy", "http://alice:s3cret@proxy:8443")
+    monkeypatch.setenv("ALL_PROXY", "socks5h://127.0.0.1:1080")
+    monkeypatch.setenv("all_proxy", "socks5h://127.0.0.1:1081")
+    monkeypatch.setenv("AMPLIFIER_REACH_PROXY_RESOLVE", "remote")
+
+    assert browser_proxy_args() == []
+    manager, launch = _mock_browser_manager(tmp_path)
+    await manager.open()
+    assert "args" not in launch.call_args.kwargs
 
 
 @pytest.mark.asyncio
@@ -287,30 +316,23 @@ async def test_open_leaves_default_launch_args_untouched_without_proxy(tmp_path,
             ],
         ),
         (
-            {"ALL_PROXY": "socks5h://127.0.0.1:1080"},
+            {"AMPLIFIER_REACH_PROXY": "socks5h://127.0.0.1:1080"},
             [
                 "--proxy-server=socks5://127.0.0.1:1080",
                 "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
             ],
         ),
         (
-            {"HTTPS_PROXY": "http://127.0.0.1:8080", "HTTP_PROXY": "http://127.0.0.1:8081"},
-            ["--proxy-server=http://127.0.0.1:8080"],
-        ),
-        (
-            {"HTTP_PROXY": "http://127.0.0.1:8081", "ALL_PROXY": "socks5h://127.0.0.1:1080"},
-            ["--proxy-server=http://127.0.0.1:8081"],
-        ),
-        (
             {
                 "AMPLIFIER_REACH_PROXY": "http://127.0.0.1:9000",
-                "HTTPS_PROXY": "http://127.0.0.1:8080",
+                "HTTPS_PROXY": "http://alice:s3cret@proxy:8080",
+                "HTTP_PROXY": "proxy.corp.example:8080",
                 "ALL_PROXY": "socks5h://127.0.0.1:1080",
             },
             ["--proxy-server=http://127.0.0.1:9000"],
         ),
         (
-            {"https_proxy": "http://127.0.0.1:8443", "AMPLIFIER_REACH_PROXY_RESOLVE": "REMOTE"},
+            {"AMPLIFIER_REACH_PROXY": "http://127.0.0.1:8443", "AMPLIFIER_REACH_PROXY_RESOLVE": "REMOTE"},
             [
                 "--proxy-server=http://127.0.0.1:8443",
                 "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
@@ -342,7 +364,7 @@ async def test_open_preserves_macos_launch_args_when_proxy_is_configured(tmp_pat
     _clear_proxy_env(monkeypatch)
     monkeypatch.setattr(browser_module, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(browser_module, "installed_edge", lambda: None)
-    monkeypatch.setenv("ALL_PROXY", "socks5h://127.0.0.1:1080")
+    monkeypatch.setenv("AMPLIFIER_REACH_PROXY", "socks5h://127.0.0.1:1080")
 
     manager, launch = _mock_browser_manager(tmp_path)
     await manager.open()
@@ -360,6 +382,9 @@ async def test_open_preserves_macos_launch_args_when_proxy_is_configured(tmp_pat
         "http://127.0.0.1:1080 --no-sandbox",
         "http://127.0.0.1:badport",
         "http://proxy,evil:1080",
+        "http://alice:s3cret@127.0.0.1:1080",
+        "http://alice@127.0.0.1:1080",
+        "socks5h://:s3cret@127.0.0.1:1080",
     ],
 )
 async def test_open_rejects_invalid_proxy_without_creating_profile(tmp_path, monkeypatch, bad_proxy):
@@ -371,5 +396,6 @@ async def test_open_rejects_invalid_proxy_without_creating_profile(tmp_path, mon
     with pytest.raises(BrowserError) as exc:
         await manager.open()
     assert exc.value.code == "invalid_proxy"
+    assert "s3cret" not in str(exc.value)
     start.assert_not_awaited()
     assert not (tmp_path / "browsers").exists()

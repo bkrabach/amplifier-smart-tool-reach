@@ -454,6 +454,12 @@ def connect_remote(name, addresses, code, *, fingerprint=None, state_dir=None, a
                                   "as the message from the other computer has them.")
     if access_mode not in {None, "observe-only", "browser-only", "full-computer"}:
         raise AmplifierReachError("invalid_request", "Use --access-mode observe-only, browser-only or full-computer.")
+    for address in addresses:
+        if urlsplit(address).scheme == "unix":
+            raise AmplifierReachError(
+                "invalid_url",
+                "Remote connect --to accepts http://localhost or https:// addresses, not unix:/// socket paths.",
+            )
     # The person at the other computer sees this name, so it also says where this assistant runs.
     here = socket.gethostname()
     shown = name if not here or here.lower() in name.lower() else f"{name} on {here}"

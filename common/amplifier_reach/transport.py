@@ -61,6 +61,7 @@ class Handler(HTTPSHandler):
 
 
 DEFAULT_UNIX_TARGET_PORT = 7331
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 
 
 class UnixHTTPConnection(HTTPConnection):
@@ -207,13 +208,24 @@ class NoRedirect(HTTPRedirectHandler):
         )
 
 
-def _raise_remote_error(result):
+def _raise_remote_error(result, *, status=None):
     if isinstance(result, dict) and isinstance(result.get("error"), dict) and "message" in result["error"]:
         value = result["error"]
         raise AmplifierReachError(value.get("code", "remote_error"), value["message"], details=value.get("details"))
+    if status is not None and status >= 400:
+        raise AmplifierReachError(
+            "http_error", f"Amplifier Reach returned HTTP {status}. Check the helper URL and link."
+        )
 
 
 def _request_unix(socket_path, path, body, headers, timeout, *, target_port=DEFAULT_UNIX_TARGET_PORT):
+    """Send one JSON HTTP/1.1 request over a host-private AF_UNIX socket.
+
+    Trust boundary: AF_UNIX does not authenticate a remote TLS identity. Callers
+    must supply a socket path owned by a trusted local supervisor or sandbox
+    bridge (for example, inside a private runtime directory), never an untrusted
+    or world-writable socket.
+    """
     payload = json.dumps(body).encode() if body is not None else None
     method = "POST" if payload is not None else "GET"
     request_path = path if path.startswith("/") else "/" + path
@@ -222,8 +234,13 @@ def _request_unix(socket_path, path, body, headers, timeout, *, target_port=DEFA
     try:
         conn.request(method, request_path, body=payload, headers=request_headers)
         response = conn.getresponse()
-        raw = response.read()
         status = response.status
+        if 300 <= status < 400:
+            raise AmplifierReachError(
+                "redirect_rejected",
+                "The helper redirected this request. Verify its endpoint before changing the saved connection.",
+            )
+        raw = response.read(MAX_RESPONSE_BYTES + 1)
     except AmplifierReachError:
         raise
     except (HTTPException, TimeoutError, OSError) as error:
@@ -234,10 +251,11 @@ def _request_unix(socket_path, path, body, headers, timeout, *, target_port=DEFA
         ) from error
     finally:
         conn.close()
-    if 300 <= status < 400:
+    if len(raw) > MAX_RESPONSE_BYTES:
         raise AmplifierReachError(
-            "redirect_rejected",
-            "The helper redirected this request. Verify its endpoint before changing the saved connection.",
+            "response_too_large",
+            f"Amplifier Reach response exceeded the {MAX_RESPONSE_BYTES}-byte limit.",
+            details={"max_bytes": MAX_RESPONSE_BYTES, "status": status},
         )
     try:
         result = json.loads(raw)
@@ -249,11 +267,45 @@ def _request_unix(socket_path, path, body, headers, timeout, *, target_port=DEFA
         raise AmplifierReachError(
             "http_error", f"Amplifier Reach returned invalid JSON (HTTP {status}). Check the helper URL and link."
         ) from error
-    _raise_remote_error(result)
-    if status >= 400:
+    _raise_remote_error(result, status=status)
+    return result
+
+
+def _request_tcp(url, path, body, headers, fingerprint, timeout):
+    req = Request(
+        url.rstrip("/") + path, data=json.dumps(body).encode() if body is not None else None, headers=headers
+    )
+    http_status = None
+    try:
+        handlers = [Handler(context=tls_context(url, fingerprint)), NoRedirect()]
+        if fingerprint or urlsplit(url).hostname in {"localhost", "127.0.0.1", "::1"}:
+            handlers.append(ProxyHandler({}))
+        with build_opener(*handlers).open(req, timeout=timeout) as response:
+            http_status = getattr(response, "status", None)
+            try:
+                result = json.load(response)
+            except ValueError as error:
+                raise AmplifierReachError(
+                    "http_error",
+                    f"Amplifier Reach returned invalid JSON (HTTP {http_status}). Check the helper URL and link.",
+                ) from error
+    except HTTPError as error:
+        http_status = error.code
+        try:
+            result = json.load(error)
+        except (ValueError, OSError):
+            raise AmplifierReachError(
+                "http_error", f"Amplifier Reach returned HTTP {error.code}. Check the helper URL and link."
+            ) from error
+        finally:
+            error.close()
+    except (URLError, TimeoutError, OSError) as error:
         raise AmplifierReachError(
-            "http_error", f"Amplifier Reach returned HTTP {status}. Check the helper URL and link."
-        )
+            "connection_failed",
+            "Could not reach the helper through its saved route. Check that it is running, the route is reachable and its certificate is trusted.",
+            details={"cause": str(error), "effect": "unknown" if body is not None else "none"},
+        ) from error
+    _raise_remote_error(result, status=http_status)
     return result
 
 
@@ -272,27 +324,4 @@ def request(url, path, body=None, token=None, fingerprint=None, timeout=180, *, 
         )
     if target_port is not None:
         raise AmplifierReachError("invalid_url", "target_port applies only to unix:/// socket URLs.")
-    req = Request(
-        url.rstrip("/") + path, data=json.dumps(body).encode() if body is not None else None, headers=headers
-    )
-    try:
-        handlers = [Handler(context=tls_context(url, fingerprint)), NoRedirect()]
-        if fingerprint or urlsplit(url).hostname in {"localhost", "127.0.0.1", "::1"}:
-            handlers.append(ProxyHandler({}))
-        with build_opener(*handlers).open(req, timeout=timeout) as response:
-            result = json.load(response)
-    except HTTPError as error:
-        try:
-            result = json.load(error)
-        except (ValueError, OSError):
-            raise AmplifierReachError(
-                "http_error", f"Amplifier Reach returned HTTP {error.code}. Check the helper URL and link."
-            ) from error
-    except (URLError, TimeoutError, OSError) as error:
-        raise AmplifierReachError(
-            "connection_failed",
-            "Could not reach the helper through its saved route. Check that it is running, the route is reachable and its certificate is trusted.",
-            details={"cause": str(error), "effect": "unknown" if body is not None else "none"},
-        ) from error
-    _raise_remote_error(result)
-    return result
+    return _request_tcp(url, path, body, headers, fingerprint, timeout)

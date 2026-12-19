@@ -170,15 +170,7 @@ class BrowserError(RuntimeError):
         self.remedy = message
 
 
-PROXY_ENV_VARS = (
-    "AMPLIFIER_REACH_PROXY",
-    "HTTPS_PROXY",
-    "https_proxy",
-    "HTTP_PROXY",
-    "http_proxy",
-    "ALL_PROXY",
-    "all_proxy",
-)
+PROXY_ENV_VAR = "AMPLIFIER_REACH_PROXY"
 _PROXY_SCHEMES = {"http", "https", "socks", "socks4", "socks5", "socks5h"}
 
 
@@ -194,23 +186,22 @@ def _host_resolver_rules(proxy_host: str | None) -> str:
 
 
 def browser_proxy_args(env: Mapping[str, str] | None = None) -> list[str]:
-    """Return Chromium proxy flags when an explicit proxy env var is configured.
+    """Return Chromium proxy flags when AMPLIFIER_REACH_PROXY is explicitly set.
 
-    Default host launches without proxy env vars return an empty list so
-    Chromium launch arguments remain completely unchanged.
+    Ambient process proxy variables (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and
+    lowercase equivalents) are intentionally ignored so host launches are never
+    altered unexpectedly. Credentials embedded in the proxy URL are rejected so
+    secrets can never appear in Chromium command-line arguments.
     """
     source = os.environ if env is None else env
-    raw_proxy = None
-    for name in PROXY_ENV_VARS:
-        value = source.get(name, "").strip()
-        if value:
-            raw_proxy = value
-            break
+    raw_proxy = source.get(PROXY_ENV_VAR, "").strip()
     if not raw_proxy:
         return []
     if any(ch.isspace() or ord(ch) < 32 for ch in raw_proxy):
         raise BrowserError("invalid_proxy", "Proxy URL must not contain whitespace or control characters.")
     parsed = urlsplit(raw_proxy)
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise BrowserError("invalid_proxy", "Proxy URL must not contain embedded credentials.")
     try:
         _ = parsed.port
     except ValueError as exc:
