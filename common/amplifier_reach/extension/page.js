@@ -296,8 +296,73 @@ export async function pageOperation(command, args = {}) {
       const el = element();
       return envelope({ ...info(el), scroll_unchanged: true });
     }
+    const nonTextInput = new Set([
+      "button",
+      "checkbox",
+      "color",
+      "file",
+      "hidden",
+      "image",
+      "radio",
+      "range",
+      "reset",
+      "submit",
+    ]);
+    const activeElementDeep = () => {
+      let current = document.activeElement;
+      while (current?.shadowRoot?.activeElement)
+        current = current.shadowRoot.activeElement;
+      return current;
+    };
+    const editKind = (el) => {
+      if (!el || el === document.body || el === document.documentElement)
+        return null;
+      if (el.tagName === "INPUT") {
+        if (nonTextInput.has((el.type || "text").toLowerCase())) return null;
+        return "input";
+      }
+      if (el.tagName === "TEXTAREA") return "textarea";
+      if (el.isContentEditable) return "contenteditable";
+      return null;
+    };
+    const requireEditable = (el, explicit) => {
+      const kind = editKind(el);
+      if (!kind)
+        fail(
+          explicit ? "element_not_editable" : "element_required",
+          explicit
+            ? "The selected element is not editable."
+            : "There is no editable focused element; focus an input or pass ref/selector.",
+        );
+      if (el.disabled || el.readOnly || Boolean(el.matches?.(":disabled")))
+        fail(
+          "element_not_editable",
+          "The selected element is disabled or read-only.",
+        );
+      return kind;
+    };
     if (command === "focus") {
-      element().focus({ preventScroll: true });
+      const el = element();
+      if (args.editable) {
+        const kind = requireEditable(el, true);
+        el.focus({ preventScroll: true });
+        const active = activeElementDeep();
+        const focused =
+          active === el ||
+          (kind === "contenteditable" &&
+            active != null &&
+            el.contains(active) &&
+            active.isContentEditable &&
+            active.tagName !== "INPUT" &&
+            active.tagName !== "TEXTAREA");
+        if (!focused)
+          fail(
+            "element_not_editable",
+            "The selected element could not be focused for text input.",
+          );
+      } else {
+        el.focus({ preventScroll: true });
+      }
       return { focused: true };
     }
     if (command === "click") {
@@ -306,24 +371,29 @@ export async function pageOperation(command, args = {}) {
       return { delivery: "dom", count: args.count ?? 1 };
     }
     if (command === "type") {
-      const el = args.ref || args.selector ? element() : document.activeElement;
-      if (!el)
-        fail("element_required", "There is no selected focused element.");
+      if (typeof args.text !== "string")
+        fail("invalid_arguments", "type requires a string text parameter.");
+      const explicit = Boolean(args.ref || args.selector);
+      const el = explicit ? element() : activeElementDeep();
+      const kind = requireEditable(el, explicit);
       const value =
-        (args.append ? (el.value ?? el.textContent ?? "") : "") +
-        String(args.text);
-      const proto =
-        el.tagName === "TEXTAREA"
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-      if ("value" in el && setter) setter.call(el, value);
-      else el.textContent = value;
+        (args.append ? (el.value ?? el.textContent ?? "") : "") + args.text;
+      if (kind === "input" || kind === "textarea") {
+        const proto =
+          kind === "textarea"
+            ? HTMLTextAreaElement.prototype
+            : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        if (setter) setter.call(el, value);
+        else el.value = value;
+      } else {
+        el.textContent = value;
+      }
       el.dispatchEvent(
         new InputEvent("input", {
           bubbles: true,
           inputType: "insertText",
-          data: String(args.text),
+          data: args.text,
         }),
       );
       el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -397,6 +467,8 @@ export async function pageOperation(command, args = {}) {
           "stale_document",
           "ambiguous_element",
           "element_required",
+          "element_not_editable",
+          "invalid_arguments",
         ].includes(e.code)
           ? "not_started"
           : mutate.has(command)

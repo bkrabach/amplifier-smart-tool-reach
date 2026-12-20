@@ -331,3 +331,57 @@ test("a scroll still fails for anything other than its page leaving", async () =
     (e) => e instanceof TypeError,
   );
 });
+test("eval maps script to expression and rejects missing or conflicting expressions before attaching", async () => {
+  const sent = [];
+  const calls = browser();
+  chrome.debugger.sendCommand = async (_t, method, params) => {
+    calls.push(method);
+    sent.push({ method, params });
+    return { result: { value: 42 } };
+  };
+  await execute(request("eval", { expression: "21 * 2" }));
+  await execute(request("eval", { script: "40 + 2" }));
+  await execute(request("eval", { expression: "42", script: "42" }));
+  assert.deepEqual(
+    sent.map((entry) => entry.params.expression),
+    ["21 * 2", "40 + 2", "42"],
+  );
+  calls.length = 0;
+  for (const bad of [
+    {},
+    { expression: "" },
+    { script: "" },
+    { expression: 123 },
+    { script: null },
+    { expression: "1", script: "2" },
+  ]) {
+    await assert.rejects(
+      execute(request("eval", bad)),
+      (e) => e.code === "invalid_arguments" && e.outcome === "not_started",
+    );
+  }
+  assert.deepEqual(calls, []);
+});
+test("type rejects missing or non-string text before attaching or injecting", async () => {
+  const calls = browser();
+  let injected = 0;
+  chrome.scripting.executeScript = async () => {
+    injected++;
+    return [{ result: {} }];
+  };
+  for (const args of [
+    {},
+    { text: undefined },
+    { text: null },
+    { text: 123 },
+    { selector: "#name", trusted: true },
+    { selector: "#name", text: 42, trusted: true },
+  ]) {
+    await assert.rejects(
+      execute(request("type", args)),
+      (e) => e.code === "invalid_arguments" && e.outcome === "not_started",
+    );
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(injected, 0);
+});

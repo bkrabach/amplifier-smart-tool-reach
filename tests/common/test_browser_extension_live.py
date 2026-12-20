@@ -551,3 +551,110 @@ async def test_real_extension_names_a_debugger_refusal_caused_by_another_extensi
     assert "Go" in (await call("read", target))["text"]
     await call("click", target, {"selector": "#go"})
     assert await page.title() == "clicked"
+
+
+async def test_real_extension_type_preserves_dom_enforces_editability_and_eval_maps_script(extension_browser):
+    context, call = extension_browser
+    await context.route(
+        "https://form.test/**",
+        lambda route: route.fulfill(
+            body="""
+            <title>Form fixture</title>
+            <form onsubmit="event.preventDefault(); document.title='submitted:' + document.getElementById('full-name').value">
+              <input id="full-name" type="text" placeholder="Full name">
+              <textarea id="bio"></textarea>
+              <div id="rich" contenteditable="true">seed</div>
+              <input id="check" type="checkbox">
+              <input id="file" type="file">
+              <input id="disabled-in" type="text" disabled value="keep-disabled">
+              <input id="readonly-in" type="text" readonly value="keep-readonly">
+              <fieldset disabled><input id="fs-in" type="text" value="keep-fs"></fieldset>
+              <div id="plain">Plain text</div>
+              <div id="shadow-host"></div>
+              <button id="continue" type="submit">Continue</button>
+            </form>
+            <script>
+              const host = document.getElementById('shadow-host');
+              const root = host.attachShadow({ mode: 'open' });
+              const inner = document.createElement('input');
+              inner.id = 'shadow-input';
+              root.appendChild(inner);
+            </script>
+            """,
+            content_type="text/html",
+        ),
+    )
+    page = await context.new_page()
+    await page.goto("https://form.test/join")
+    tab = next(t for t in await call("tabs") if t["url"] == page.url)
+
+    # 1. Snapshot, then valid-text type with no ref/selector and nothing focused must NOT wipe document.body.
+    snap1 = await call("snapshot", tab)
+    target = {**tab, "document_id": snap1["document_id"]}
+    assert snap1["total"] >= 5
+    with pytest.raises(Exception, match="no editable focused element"):
+        await call("type", target, {"text": "x"})
+    with pytest.raises(Exception, match="string text"):
+        await call("type", target, {})
+    assert await page.locator("#full-name").count() == 1
+    assert await page.locator("#continue").count() == 1
+
+    # Even with body contenteditable, implicit-focus type must not wipe document.body.
+    await page.evaluate("document.body.contentEditable = 'true'; document.body.focus()")
+    with pytest.raises(Exception, match="no editable focused element"):
+        await call("type", target, {"text": "wipe"})
+    await page.evaluate("document.body.contentEditable = 'inherit'")
+    assert await page.locator("#full-name").count() == 1
+
+    # 2. Successful snapshot -> type by ref -> snapshot -> click by fresh ref.
+    snap2 = await call("snapshot", tab)
+    assert snap2["total"] == snap1["total"]
+    assert "Continue" in snap2["text"]
+    name_el = next(e for e in snap2["elements"] if e["tag"] == "input" and e["text"] == "Full name")
+    await call("type", target, {"ref": name_el["ref"], "text": "Charlie"})
+    assert await page.locator("#full-name").input_value() == "Charlie"
+    # Append and empty-string clear both work.
+    await call("type", target, {"ref": name_el["ref"], "text": " K", "append": True})
+    assert await page.locator("#full-name").input_value() == "Charlie K"
+    await call("type", target, {"ref": name_el["ref"], "text": ""})
+    assert await page.locator("#full-name").input_value() == ""
+    await call("type", target, {"ref": name_el["ref"], "text": "Charlie"})
+
+    snap3 = await call("snapshot", tab)
+    btn_el = next(e for e in snap3["elements"] if e["tag"] == "button" and "Continue" in e["text"])
+    await call("click", target, {"ref": btn_el["ref"]})
+    assert await page.title() == "submitted:Charlie"
+
+    # 3. Textarea, contenteditable (with append), focused input, and shadow-DOM focused input.
+    await call("type", target, {"selector": "#bio", "text": "hello"})
+    assert await page.locator("#bio").input_value() == "hello"
+    await call("type", target, {"selector": "#rich", "text": " more", "append": True})
+    assert await page.locator("#rich").text_content() == "seed more"
+    await page.evaluate("document.getElementById('full-name').focus()")
+    await call("type", target, {"text": "Focused"})
+    assert await page.locator("#full-name").input_value() == "Focused"
+    await page.evaluate("document.getElementById('shadow-host').shadowRoot.getElementById('shadow-input').focus()")
+    await call("type", target, {"text": "ShadowVal"})
+    assert await page.evaluate("document.getElementById('shadow-host').shadowRoot.getElementById('shadow-input').value") == "ShadowVal"
+
+    # 4. Non-editable, non-text input, disabled, readonly, and disabled-fieldset inputs are rejected without DOM changes.
+    for selector in ("#check", "#file", "#disabled-in", "#readonly-in", "#fs-in", "#plain", "#continue"):
+        with pytest.raises(Exception, match="not editable|disabled or read-only"):
+            await call("type", target, {"selector": selector, "text": "nope"})
+    assert await page.locator("#plain").text_content() == "Plain text"
+    assert await page.locator("#disabled-in").input_value() == "keep-disabled"
+    assert await page.locator("#readonly-in").input_value() == "keep-readonly"
+    assert await page.locator("#fs-in").input_value() == "keep-fs"
+
+    # 5. Trusted type targeting a disabled input must NOT type into previously focused input A.
+    await page.evaluate("document.getElementById('full-name').value = 'original'; document.getElementById('full-name').focus()")
+    with pytest.raises(Exception, match="disabled or read-only|could not be focused"):
+        await call("type", target, {"selector": "#disabled-in", "text": "leaked", "trusted": True})
+    assert await page.locator("#full-name").input_value() == "original"
+    assert await page.locator("#disabled-in").input_value() == "keep-disabled"
+
+    # 6. Live eval supports both expression and script.
+    res_expr = await call("eval", target, {"expression": "1 + 2"})
+    assert res_expr["result"]["value"] == 3
+    res_script = await call("eval", target, {"script": "document.title"})
+    assert res_script["result"]["value"] == "submitted:Charlie"

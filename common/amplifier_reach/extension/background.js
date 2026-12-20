@@ -416,7 +416,7 @@ async function trusted(request, command) {
     lastPoint = null;
   try {
     if (command === "type") {
-      await page(request, "focus", p);
+      await page(request, "focus", { ...p, editable: true });
       await step("Input.insertText", { text: p.text }, [
         { type: "input", data: p.text, inputType: "insertText" },
       ]);
@@ -1037,12 +1037,28 @@ export async function execute(request) {
       })),
       provenance: "recorded_debugger_response",
     };
-  if (command === "eval")
+  if (command === "eval") {
+    if (
+      p.expression !== undefined &&
+      p.script !== undefined &&
+      p.expression !== p.script
+    )
+      failure(
+        "invalid_arguments",
+        "Pass expression or script, not conflicting values.",
+      );
+    const expression = p.expression ?? p.script;
+    if (typeof expression !== "string" || !expression)
+      failure(
+        "invalid_arguments",
+        "eval requires a non-empty string expression (or script) parameter.",
+      );
     return cdp(request, "Runtime.evaluate", {
-      expression: p.expression,
+      expression,
       awaitPromise: true,
       returnByValue: true,
     });
+  }
   if (command === "grab_image") {
     await selected(request, { page: true });
     const result = await chrome.scripting.executeScript({
@@ -1238,6 +1254,8 @@ export async function execute(request) {
       retrospective: false,
     };
   }
+  if (command === "type" && typeof p.text !== "string")
+    failure("invalid_arguments", "type requires a string text parameter.");
   if (
     ["click", "type", "key", "hover", "scroll", "drag"].includes(command) &&
     (p.trusted ||

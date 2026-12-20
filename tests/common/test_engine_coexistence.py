@@ -749,3 +749,79 @@ def test_browser_action_threads_idle_seconds_into_extension_check_and_preserves_
         assert ext_viewer_busy.value.code == "yielded"
     finally:
         engine_ext.close()
+
+
+def test_browser_action_rejects_top_level_action_args_preserves_envelope_keys_and_batch_reports_failed(tmp_path):
+    from amplifier_reach.browser import BrowserError
+
+    class RecordingBrowser:
+        def __init__(self):
+            self.received = []
+
+        def set_cancel_event(self, _event):
+            pass
+
+        def set_stop_checker(self, _cb):
+            pass
+
+        def set_activity_sensor(self, _cb):
+            pass
+
+        async def target_idle_seconds(self, _target):
+            return 100.0
+
+        async def close(self):
+            pass
+
+        async def action(self, target, action, params=None):
+            self.received.append((action, dict(params or {})))
+            if action == "type" and not isinstance((params or {}).get("text"), str):
+                raise BrowserError("invalid_arguments", "type requires a string text parameter.", details={"effect": "none"})
+            return {"status": "completed", "action": action, "params": params}
+
+    browser = RecordingBrowser()
+    engine = Engine(tmp_path, Native())
+    engine.browser = browser
+    target = {"kind": "browser", "id": "page", "route": "browser_extension", "profile_id": "p", "tab_id": 1}
+    try:
+        # Stray top-level action keys (and mixed nested + stray) are rejected before reaching the browser.
+        for bad_payload in (
+            {"target": target, "action": "click", "ref": "doc:1:2"},
+            {"target": target, "action": "click", "selector": "button[type='submit']"},
+            {"target": target, "action": "type", "params": {"ref": "doc:1:1"}, "text": "Charlie"},
+            {"target": target, "action": "eval", "script": "1+1"},
+        ):
+            with pytest.raises(AmplifierReachError) as err:
+                engine.call("browser.action", bad_payload, request_id="reuse-me")
+            assert err.value.code == "invalid_request"
+            assert err.value.details["effect"] == "none"
+            assert "params" in str(err.value)
+        assert engine.browser.received == []
+
+        # The rejected request_id was not burned and succeeds with the corrected nested shape + valid task/scope metadata.
+        ok = engine.call(
+            "browser.action",
+            {
+                "target": target,
+                "action": "click",
+                "params": {"ref": "doc:1:2"},
+                "task": "task-123",
+                "scope": "page",
+                "wait_seconds": 0,
+                "idle_seconds": 0.0,
+            },
+            request_id="reuse-me",
+        )
+        assert ok["result"]["status"] == "completed"
+        assert engine.browser.received == [("click", {"ref": "doc:1:2", "idle_seconds": 0.0, "wait_seconds": 0})]
+
+        # operations.batch reports failed (not uncertain) when validation raises BrowserError with effect=none.
+        batch = engine.call(
+            "operations.batch",
+            {"steps": [{"method": "browser.action", "params": {"target": target, "action": "type", "params": {}}}]},
+        )
+        assert batch["steps"][0]["status"] == "failed"
+        assert batch["steps"][0]["error"]["code"] == "invalid_arguments"
+        assert batch["steps"][0]["error"]["details"]["effect"] == "none"
+    finally:
+        engine.close()

@@ -1039,3 +1039,90 @@ async def test_browser_host_pushes_incoming_messages_immediately_without_poll_de
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+async def test_browser_action_validates_type_and_eval_params_on_extension_and_protocol_routes(tmp_path):
+    from amplifier_reach.browser import BrowserError, BrowserManager, _Page
+
+    manager = BrowserManager(tmp_path)
+    ext_target = {"profile_id": "p", "connection_id": "c", "tab_id": 1, "route": "browser_extension"}
+    ext_calls = []
+
+    async def fake_ext(command, target, params, *, idle_seconds=None):
+        ext_calls.append((command, dict(params)))
+        return {"ok": True}
+
+    manager._extension_command = fake_ext
+
+    # Extension route: type requires string text ("" is allowed, missing/None/int rejected).
+    for bad in ({}, {"text": None}, {"text": 123}):
+        with pytest.raises(BrowserError) as err:
+            await manager.action(ext_target, "type", bad)
+        assert err.value.code == "invalid_arguments"
+        assert err.value.details == {"effect": "none"}
+    await manager.action(ext_target, "type", {"ref": "r1", "text": ""})
+    assert ext_calls[-1] == ("type", {"ref": "r1", "text": ""})
+
+    # Extension route: eval maps script -> expression, accepts identical pair, rejects missing/conflicting.
+    await manager.action(ext_target, "eval", {"script": "1+1"})
+    assert ext_calls[-1] == ("eval", {"expression": "1+1"})
+    await manager.action(ext_target, "eval", {"expression": "2+2", "script": "2+2"})
+    assert ext_calls[-1] == ("eval", {"expression": "2+2"})
+    for bad in ({}, {"expression": ""}, {"script": ""}, {"expression": "1", "script": "2"}, {"expression": 9}):
+        with pytest.raises(BrowserError) as err:
+            await manager.action(ext_target, "eval", bad)
+        assert err.value.code == "invalid_arguments"
+        assert err.value.details == {"effect": "none"}
+
+    # Extension route: navigate, select, keys required checks.
+    for action_name, bad in (("navigate", {}), ("navigate", {"url": ""}), ("select", {}), ("keys", {}), ("key", {"key": ""})):
+        with pytest.raises(BrowserError) as err:
+            await manager.action(ext_target, action_name, bad)
+        assert err.value.code == "invalid_arguments"
+        assert err.value.details == {"effect": "none"}
+
+    # Protocol route parity: script alias and type string validation.
+    class FakePage:
+        url = "https://example.test"
+        frames = ()
+
+        def is_closed(self):
+            return False
+
+    class FakeBrowser:
+        headless = True
+        display = None
+        selection = None
+
+    record = _Page(page=FakePage(), browser_id="b1", page_id="p1", browser=FakeBrowser())
+    manager._pages["p1"] = record
+    proto_target = {"id": "p1", "page_id": "p1", "browser_id": "b1", "route": "browser_protocol"}
+    proto_calls = []
+
+    async def fake_proto_action(_record, act, p):
+        proto_calls.append((act, dict(p)))
+        return {"ok": True}
+
+    async def fake_idle(*_args, **_kwargs):
+        return None
+
+    async def fake_mark(*_args, **_kwargs):
+        return None
+
+    manager._action = fake_proto_action
+    manager._idle = fake_idle
+    manager._mark_input = fake_mark
+
+    for bad in ({}, {"text": None}, {"text": 42}):
+        with pytest.raises(BrowserError) as err:
+            await manager.action(proto_target, "type", bad)
+        assert err.value.code == "invalid_arguments"
+    await manager.action(proto_target, "type", {"selector": "#a", "text": ""})
+    assert proto_calls[-1] == ("type", {"selector": "#a", "text": ""})
+
+    await manager.action(proto_target, "eval", {"script": "3+3"})
+    assert proto_calls[-1] == ("eval", {"expression": "3+3"})
+    with pytest.raises(BrowserError) as err:
+        await manager.action(proto_target, "eval", {"expression": "1", "script": "2"})
+    assert err.value.code == "invalid_arguments"
+    await manager.close()

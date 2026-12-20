@@ -163,11 +163,13 @@ def existing_edge_endpoint(user_data_dir=None):
 
 
 class BrowserError(RuntimeError):
-    def __init__(self, code: str, message: str, *, outcome: str = "not_started"):
+    def __init__(self, code: str, message: str, *, outcome: str = "not_started", details: dict | None = None):
         super().__init__(message)
         self.code = code
         self.outcome = outcome
         self.remedy = message
+        if details is not None:
+            self.details = dict(details)
 
 
 PROXY_ENV_VAR = "AMPLIFIER_REACH_PROXY"
@@ -372,6 +374,84 @@ EXTENSION_ACTIONS = tuple(
         )
     )
 )
+
+
+def _validate_action_params(action: str, params: dict, *, extension: bool) -> None:
+    """Normalize aliases and validate required parameters before browser dispatch."""
+    if action == "eval":
+        if "expression" in params and "script" in params and params["expression"] != params["script"]:
+            raise BrowserError(
+                "invalid_arguments",
+                "Pass expression or script, not conflicting values.",
+                details={"effect": "none"},
+            )
+        if "expression" not in params and "script" in params:
+            params["expression"] = params.pop("script")
+        else:
+            params.pop("script", None)
+        expression = params.get("expression")
+        if not isinstance(expression, str) or not expression:
+            raise BrowserError(
+                "invalid_arguments",
+                "eval requires a non-empty string expression (or script) parameter.",
+                details={"effect": "none"},
+            )
+        return
+    if action == "type":
+        if not isinstance(params.get("text"), str):
+            raise BrowserError(
+                "invalid_arguments",
+                "type requires a string text parameter.",
+                details={"effect": "none"},
+            )
+        return
+    if action == "navigate":
+        url = params.get("url")
+        if not isinstance(url, str) or not url:
+            raise BrowserError(
+                "invalid_arguments",
+                "navigate requires a non-empty string url parameter.",
+                details={"effect": "none"},
+            )
+        return
+    if action == "select":
+        if "values" not in params:
+            raise BrowserError(
+                "invalid_arguments",
+                "Missing parameters for select: values",
+                details={"effect": "none"},
+            )
+        return
+    if action in {"keys", "key"}:
+        if extension:
+            raw = params.get("keys") if "keys" in params else params.get("key")
+            if raw is None or raw == "" or raw == []:
+                raise BrowserError(
+                    "invalid_arguments",
+                    f"Missing parameters for {action}: keys",
+                    details={"effect": "none"},
+                )
+        elif "keys" not in params:
+            raise BrowserError(
+                "invalid_arguments",
+                "Missing parameters for keys: keys",
+                details={"effect": "none"},
+            )
+        return
+    if not extension:
+        required = {
+            "drag": [] if params.get("path") else ["source", "destination"],
+            "set_cookies": ["cookies"],
+            "upload": ["paths"],
+            "save_download": ["download_id", "path"],
+        }
+        missing = [name for name in required.get(action, []) if name not in params]
+        if missing:
+            raise BrowserError(
+                "invalid_arguments",
+                f"Missing parameters for {action}: {', '.join(missing)}",
+                details={"effect": "none"},
+            )
 
 
 class BrowserManager:
@@ -989,6 +1069,7 @@ class BrowserManager:
                 )
             if params.get("route") == "browser_protocol":
                 params["trusted"] = True
+            _validate_action_params(action, params, extension=True)
             if action == "profiles":
                 return {"status": "completed", "result": self.extension.profiles()}
             if action == "retained":
@@ -1025,20 +1106,7 @@ class BrowserManager:
                 "This backend delivers browser protocol input, not native keyboard or pointer input.",
             )
         record = self._resolve(target)
-        required = {
-            "navigate": ["url"],
-            "eval": ["expression"],
-            "type": ["text"],
-            "keys": ["keys"],
-            "drag": [] if params.get("path") else ["source", "destination"],
-            "select": ["values"],
-            "set_cookies": ["cookies"],
-            "upload": ["paths"],
-            "save_download": ["download_id", "path"],
-        }
-        missing = [name for name in required.get(action, []) if name not in params]
-        if missing:
-            raise BrowserError("invalid_arguments", f"Missing parameters for {action}: {', '.join(missing)}")
+        _validate_action_params(action, params, extension=False)
         read_only = action in {
             "query",
             "screenshot",
