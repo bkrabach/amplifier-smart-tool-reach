@@ -568,6 +568,7 @@ async def test_real_extension_type_preserves_dom_enforces_editability_and_eval_m
               <input id="file" type="file">
               <input id="num-in" type="number" value="10">
               <input id="date-in" type="date" value="2025-01-01">
+              <input id="dt-in" type="datetime-local" value="2025-01-01T00:00">
               <input id="disabled-in" type="text" disabled value="keep-disabled">
               <input id="readonly-in" type="text" readonly value="keep-readonly">
               <fieldset disabled><input id="fs-in" type="text" value="keep-fs"></fieldset>
@@ -651,11 +652,14 @@ async def test_real_extension_type_preserves_dom_enforces_editability_and_eval_m
     assert await page.locator("#readonly-in").input_value() == "keep-readonly"
     assert await page.locator("#fs-in").input_value() == "keep-fs"
 
-    # Constrained number and date inputs accept valid values and reject invalid values without clearing prior values.
-    await call("type", target, {"selector": "#num-in", "text": "42"})
-    assert await page.locator("#num-in").input_value() == "42"
+    # Constrained number, date, and datetime-local inputs accept valid (including browser-normalized) values
+    # and reject invalid values without touching the control or its dirty-value flag.
     with pytest.raises(Exception, match="not valid for input type"):
         await call("type", target, {"selector": "#num-in", "text": "abc"})
+    assert await page.locator("#num-in").input_value() == "10"
+    # Verify dirty-value flag was NOT set on rejection: changing defaultValue still updates displayed value.
+    assert await page.evaluate("(() => { const e = document.getElementById('num-in'); e.defaultValue = '11'; return e.value; })()") == "11"
+    await call("type", target, {"selector": "#num-in", "text": "42"})
     assert await page.locator("#num-in").input_value() == "42"
     await call("type", target, {"selector": "#num-in", "text": "7", "trusted": True})
     assert "7" in await page.locator("#num-in").input_value()
@@ -668,6 +672,10 @@ async def test_real_extension_type_preserves_dom_enforces_editability_and_eval_m
     with pytest.raises(Exception, match="without trusted"):
         await call("type", target, {"selector": "#date-in", "text": "2026-02-04", "trusted": True})
     assert await page.locator("#date-in").input_value() == "2026-02-03"
+
+    # Normalized datetime-local value with :00 seconds is accepted.
+    await call("type", target, {"selector": "#dt-in", "text": "2026-02-03T04:05:00"})
+    assert await page.locator("#dt-in").input_value() == "2026-02-03T04:05"
 
     # 5. Trusted type targeting a disabled, async focus-redirecting, or focus-mutating input must NOT insert text.
     await page.evaluate("document.getElementById('full-name').value = 'original'; document.getElementById('full-name').focus()")

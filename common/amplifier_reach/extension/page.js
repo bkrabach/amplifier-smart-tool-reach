@@ -405,22 +405,26 @@ export async function pageOperation(command, args = {}) {
         kind === "constrained_input" ||
         kind === "textarea"
       ) {
+        if (kind === "constrained_input" && value !== "") {
+          const probe = document.createElementNS(
+            "http://www.w3.org/1999/xhtml",
+            "input",
+          );
+          probe.type = (el.type || "text").toLowerCase();
+          probe.value = value;
+          if (probe.value === "")
+            fail(
+              "invalid_arguments",
+              `Value is not valid for input type ${probe.type}.`,
+            );
+        }
         const proto =
           kind === "textarea"
             ? HTMLTextAreaElement.prototype
             : HTMLInputElement.prototype;
         const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-        const previous = el.value;
         if (setter) setter.call(el, value);
         else el.value = value;
-        if (kind === "constrained_input" && value !== "" && el.value !== value) {
-          if (setter) setter.call(el, previous);
-          else el.value = previous;
-          fail(
-            "invalid_arguments",
-            `Value is not valid for input type ${(el.type || "text").toLowerCase()}.`,
-          );
-        }
       } else {
         el.textContent = value;
       }

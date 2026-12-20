@@ -426,3 +426,30 @@ test("trusted type upgrades post-focus verification failures from not_started to
   assert.equal(focusCalls, 2);
   assert.ok(!calls.includes("Input.insertText"));
 });
+test("trusted type reports unknown when request expires after Input.insertText", async () => {
+  browser();
+  const req = request("type", { selector: "#field", text: "hi", trusted: true });
+  chrome.scripting.executeScript = async ({ args: [command] }) => {
+    if (command === "activity")
+      return [
+        {
+          result: {
+            idle_seconds: 10,
+            last_activity: 0,
+            activity_sequence: 0,
+            visible: true,
+          },
+        },
+      ];
+    if (command === "expect_input") return [{ result: { pending: 1 } }];
+    return [{ result: { focused: true } }];
+  };
+  chrome.debugger.sendCommand = async (_t, method) => {
+    if (method === "Input.insertText") req.expires_at = 0;
+    return {};
+  };
+  await assert.rejects(
+    execute(req),
+    (e) => e.code === "expired" && e.outcome === "unknown",
+  );
+});
