@@ -385,3 +385,44 @@ test("type rejects missing or non-string text before attaching or injecting", as
   assert.deepEqual(calls, []);
   assert.equal(injected, 0);
 });
+test("trusted type upgrades post-focus verification failures from not_started to unknown", async () => {
+  const calls = browser();
+  let focusCalls = 0;
+  chrome.scripting.executeScript = async ({ args: [command, args] }) => {
+    if (command === "activity")
+      return [
+        {
+          result: {
+            idle_seconds: 10,
+            last_activity: 0,
+            activity_sequence: 0,
+            visible: true,
+          },
+        },
+      ];
+    if (command === "expect_input") return [{ result: { pending: 1 } }];
+    if (command === "focus") {
+      focusCalls++;
+      if (args.verify_only)
+        return [
+          {
+            result: {
+              __error: {
+                code: "element_not_editable",
+                message: "The selected element is disabled or read-only.",
+                outcome: "not_started",
+              },
+            },
+          },
+        ];
+      return [{ result: { focused: true } }];
+    }
+    return [{ result: {} }];
+  };
+  await assert.rejects(
+    execute(request("type", { selector: "#mut", text: "hi", trusted: true })),
+    (e) => e.code === "element_not_editable" && e.outcome === "unknown",
+  );
+  assert.equal(focusCalls, 2);
+  assert.ok(!calls.includes("Input.insertText"));
+});

@@ -417,9 +417,14 @@ async function trusted(request, command) {
   try {
     if (command === "type") {
       await page(request, "focus", { ...p, editable: true });
-      await activityCheck();
-      await expect([{ type: "input", data: p.text, inputType: "insertText" }]);
-      await page(request, "focus", { ...p, editable: true, verify_only: true });
+      try {
+        await activityCheck();
+        await expect([{ type: "input", data: p.text, inputType: "insertText" }]);
+        await page(request, "focus", { ...p, editable: true, verify_only: true });
+      } catch (e) {
+        if (e && e.outcome === "not_started") e.outcome = "unknown";
+        throw e;
+      }
       check(request);
       sent = true;
       await chrome.debugger.sendCommand({ tabId }, "Input.insertText", {

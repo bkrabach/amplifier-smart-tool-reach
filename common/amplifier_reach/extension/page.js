@@ -304,6 +304,14 @@ export async function pageOperation(command, args = {}) {
       "email",
       "password",
     ]);
+    const constrainedInputTypes = new Set([
+      "number",
+      "date",
+      "time",
+      "datetime-local",
+      "month",
+      "week",
+    ]);
     const tagOf = (el) => (el?.localName || el?.tagName || "").toLowerCase();
     const activeElementDeep = () => {
       let current = document.activeElement;
@@ -311,27 +319,42 @@ export async function pageOperation(command, args = {}) {
         current = current.shadowRoot.activeElement;
       return current;
     };
-    const editKind = (el) => {
+    const editKind = (el, { trusted = false } = {}) => {
       if (!el || el === document.body || el === document.documentElement)
         return null;
       const tag = tagOf(el);
       if (tag === "input") {
-        if (!textInputTypes.has((el.type || "text").toLowerCase())) return null;
-        return "input";
+        const inputType = (el.type || "text").toLowerCase();
+        if (textInputTypes.has(inputType)) return "input";
+        if (constrainedInputTypes.has(inputType)) {
+          if (trusted && inputType !== "number") return null;
+          return "constrained_input";
+        }
+        return null;
       }
       if (tag === "textarea") return "textarea";
       if (el.isContentEditable) return "contenteditable";
       return null;
     };
-    const requireEditable = (el, explicit) => {
-      const kind = editKind(el);
-      if (!kind)
+    const requireEditable = (el, explicit, { trusted = false } = {}) => {
+      const kind = editKind(el, { trusted });
+      if (!kind) {
+        if (
+          trusted &&
+          tagOf(el) === "input" &&
+          constrainedInputTypes.has((el.type || "").toLowerCase())
+        )
+          fail(
+            "element_not_editable",
+            "Trusted text input is not supported for date/time inputs; use type without trusted.",
+          );
         fail(
           explicit ? "element_not_editable" : "element_required",
           explicit
             ? "The selected element is not editable."
             : "There is no editable focused element; focus an input or pass ref/selector.",
         );
+      }
       if (el.disabled || el.readOnly || Boolean(el.matches?.(":disabled")))
         fail(
           "element_not_editable",
@@ -342,7 +365,7 @@ export async function pageOperation(command, args = {}) {
     if (command === "focus") {
       const el = element();
       if (args.editable) {
-        const kind = requireEditable(el, true);
+        const kind = requireEditable(el, true, { trusted: true });
         if (!args.verify_only) el.focus({ preventScroll: true });
         const active = activeElementDeep();
         const activeTag = tagOf(active);
@@ -377,14 +400,27 @@ export async function pageOperation(command, args = {}) {
       const kind = requireEditable(el, explicit);
       const value =
         (args.append ? (el.value ?? el.textContent ?? "") : "") + args.text;
-      if (kind === "input" || kind === "textarea") {
+      if (
+        kind === "input" ||
+        kind === "constrained_input" ||
+        kind === "textarea"
+      ) {
         const proto =
           kind === "textarea"
             ? HTMLTextAreaElement.prototype
             : HTMLInputElement.prototype;
         const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        const previous = el.value;
         if (setter) setter.call(el, value);
         else el.value = value;
+        if (kind === "constrained_input" && value !== "" && el.value !== value) {
+          if (setter) setter.call(el, previous);
+          else el.value = previous;
+          fail(
+            "invalid_arguments",
+            `Value is not valid for input type ${(el.type || "text").toLowerCase()}.`,
+          );
+        }
       } else {
         el.textContent = value;
       }

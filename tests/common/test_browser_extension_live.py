@@ -566,12 +566,14 @@ async def test_real_extension_type_preserves_dom_enforces_editability_and_eval_m
               <div id="rich" contenteditable="true">seed</div>
               <input id="check" type="checkbox">
               <input id="file" type="file">
+              <input id="num-in" type="number" value="10">
               <input id="date-in" type="date" value="2025-01-01">
               <input id="disabled-in" type="text" disabled value="keep-disabled">
               <input id="readonly-in" type="text" readonly value="keep-readonly">
               <fieldset disabled><input id="fs-in" type="text" value="keep-fs"></fieldset>
               <input id="redirect-a" type="text" onfocus="setTimeout(() => document.getElementById('redirect-b').focus(), 0)">
               <input id="redirect-b" type="text">
+              <input id="mut-focus" type="text" onfocus="document.title='mutated'; this.readOnly=true">
               <div id="plain">Plain text</div>
               <div id="shadow-host"></div>
               <button id="continue" type="submit">Continue</button>
@@ -640,17 +642,34 @@ async def test_real_extension_type_preserves_dom_enforces_editability_and_eval_m
     await call("type", target, {"text": "ShadowVal"})
     assert await page.evaluate("document.getElementById('shadow-host').shadowRoot.getElementById('shadow-input').value") == "ShadowVal"
 
-    # 4. Non-editable, constrained/non-text input, disabled, readonly, and disabled-fieldset inputs are rejected.
-    for selector in ("#check", "#file", "#date-in", "#disabled-in", "#readonly-in", "#fs-in", "#plain", "#continue"):
+    # 4. Non-editable, non-text, disabled, readonly, and disabled-fieldset inputs are rejected.
+    for selector in ("#check", "#file", "#disabled-in", "#readonly-in", "#fs-in", "#plain", "#continue"):
         with pytest.raises(Exception, match="not editable|disabled or read-only"):
             await call("type", target, {"selector": selector, "text": "nope"})
     assert await page.locator("#plain").text_content() == "Plain text"
-    assert await page.locator("#date-in").input_value() == "2025-01-01"
     assert await page.locator("#disabled-in").input_value() == "keep-disabled"
     assert await page.locator("#readonly-in").input_value() == "keep-readonly"
     assert await page.locator("#fs-in").input_value() == "keep-fs"
 
-    # 5. Trusted type targeting a disabled input or async focus-redirecting input must NOT type into the wrong field.
+    # Constrained number and date inputs accept valid values and reject invalid values without clearing prior values.
+    await call("type", target, {"selector": "#num-in", "text": "42"})
+    assert await page.locator("#num-in").input_value() == "42"
+    with pytest.raises(Exception, match="not valid for input type"):
+        await call("type", target, {"selector": "#num-in", "text": "abc"})
+    assert await page.locator("#num-in").input_value() == "42"
+    await call("type", target, {"selector": "#num-in", "text": "7", "trusted": True})
+    assert "7" in await page.locator("#num-in").input_value()
+
+    await call("type", target, {"selector": "#date-in", "text": "2026-02-03"})
+    assert await page.locator("#date-in").input_value() == "2026-02-03"
+    with pytest.raises(Exception, match="not valid for input type"):
+        await call("type", target, {"selector": "#date-in", "text": "nope"})
+    assert await page.locator("#date-in").input_value() == "2026-02-03"
+    with pytest.raises(Exception, match="without trusted"):
+        await call("type", target, {"selector": "#date-in", "text": "2026-02-04", "trusted": True})
+    assert await page.locator("#date-in").input_value() == "2026-02-03"
+
+    # 5. Trusted type targeting a disabled, async focus-redirecting, or focus-mutating input must NOT insert text.
     await page.evaluate("document.getElementById('full-name').value = 'original'; document.getElementById('full-name').focus()")
     with pytest.raises(Exception, match="disabled or read-only|did not retain focus"):
         await call("type", target, {"selector": "#disabled-in", "text": "leaked", "trusted": True})
@@ -662,6 +681,11 @@ async def test_real_extension_type_preserves_dom_enforces_editability_and_eval_m
     assert await page.locator("#redirect-a").input_value() == ""
     assert await page.locator("#redirect-b").input_value() == ""
 
+    with pytest.raises(Exception, match="disabled or read-only"):
+        await call("type", target, {"selector": "#mut-focus", "text": "leaked", "trusted": True})
+    assert await page.locator("#mut-focus").input_value() == ""
+    assert await page.title() == "mutated"
+
     # Trusted type into a contenteditable element succeeds.
     await call("type", target, {"selector": "#rich", "text": "!", "trusted": True})
     assert "!" in (await page.locator("#rich").text_content() or "")
@@ -670,7 +694,7 @@ async def test_real_extension_type_preserves_dom_enforces_editability_and_eval_m
     res_expr = await call("eval", target, {"expression": "1 + 2"})
     assert res_expr["result"]["value"] == 3
     res_script = await call("eval", target, {"script": "document.title"})
-    assert res_script["result"]["value"] == "submitted:Charlie"
+    assert res_script["result"]["value"] == "mutated"
 
 
 async def test_real_extension_type_works_on_xhtml_documents(extension_browser):
