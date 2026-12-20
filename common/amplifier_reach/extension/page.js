@@ -296,8 +296,95 @@ export async function pageOperation(command, args = {}) {
       const el = element();
       return envelope({ ...info(el), scroll_unchanged: true });
     }
+    const textInputTypes = new Set([
+      "text",
+      "search",
+      "url",
+      "tel",
+      "email",
+      "password",
+    ]);
+    const constrainedInputTypes = new Set([
+      "number",
+      "date",
+      "time",
+      "datetime-local",
+      "month",
+      "week",
+    ]);
+    const tagOf = (el) => (el?.localName || el?.tagName || "").toLowerCase();
+    const activeElementDeep = () => {
+      let current = document.activeElement;
+      while (current?.shadowRoot?.activeElement)
+        current = current.shadowRoot.activeElement;
+      return current;
+    };
+    const editKind = (el, { trusted = false } = {}) => {
+      if (!el || el === document.body || el === document.documentElement)
+        return null;
+      const tag = tagOf(el);
+      if (tag === "input") {
+        const inputType = (el.type || "text").toLowerCase();
+        if (textInputTypes.has(inputType)) return "input";
+        if (constrainedInputTypes.has(inputType)) {
+          if (trusted && inputType !== "number") return null;
+          return "constrained_input";
+        }
+        return null;
+      }
+      if (tag === "textarea") return "textarea";
+      if (el.isContentEditable) return "contenteditable";
+      return null;
+    };
+    const requireEditable = (el, explicit, { trusted = false } = {}) => {
+      const kind = editKind(el, { trusted });
+      if (!kind) {
+        if (
+          trusted &&
+          tagOf(el) === "input" &&
+          constrainedInputTypes.has((el.type || "").toLowerCase())
+        )
+          fail(
+            "element_not_editable",
+            "Trusted text input is not supported for date/time inputs; use type without trusted.",
+          );
+        fail(
+          explicit ? "element_not_editable" : "element_required",
+          explicit
+            ? "The selected element is not editable."
+            : "There is no editable focused element; focus an input or pass ref/selector.",
+        );
+      }
+      if (el.disabled || el.readOnly || Boolean(el.matches?.(":disabled")))
+        fail(
+          "element_not_editable",
+          "The selected element is disabled or read-only.",
+        );
+      return kind;
+    };
     if (command === "focus") {
-      element().focus({ preventScroll: true });
+      const el = element();
+      if (args.editable) {
+        const kind = requireEditable(el, true, { trusted: true });
+        if (!args.verify_only) el.focus({ preventScroll: true });
+        const active = activeElementDeep();
+        const activeTag = tagOf(active);
+        const focused =
+          active === el ||
+          (kind === "contenteditable" &&
+            active != null &&
+            el.contains(active) &&
+            active.isContentEditable &&
+            activeTag !== "input" &&
+            activeTag !== "textarea");
+        if (!focused)
+          fail(
+            "focus_lost",
+            "The selected element did not retain focus for text input.",
+          );
+      } else {
+        el.focus({ preventScroll: true });
+      }
       return { focused: true };
     }
     if (command === "click") {
@@ -306,24 +393,46 @@ export async function pageOperation(command, args = {}) {
       return { delivery: "dom", count: args.count ?? 1 };
     }
     if (command === "type") {
-      const el = args.ref || args.selector ? element() : document.activeElement;
-      if (!el)
-        fail("element_required", "There is no selected focused element.");
+      if (typeof args.text !== "string")
+        fail("invalid_arguments", "type requires a string text parameter.");
+      const explicit = Boolean(args.ref || args.selector);
+      const el = explicit ? element() : activeElementDeep();
+      const kind = requireEditable(el, explicit);
       const value =
-        (args.append ? (el.value ?? el.textContent ?? "") : "") +
-        String(args.text);
-      const proto =
-        el.tagName === "TEXTAREA"
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-      if ("value" in el && setter) setter.call(el, value);
-      else el.textContent = value;
+        (args.append ? (el.value ?? el.textContent ?? "") : "") + args.text;
+      if (
+        kind === "input" ||
+        kind === "constrained_input" ||
+        kind === "textarea"
+      ) {
+        if (kind === "constrained_input" && value !== "") {
+          const probe = document.createElementNS(
+            "http://www.w3.org/1999/xhtml",
+            "input",
+          );
+          probe.type = (el.type || "text").toLowerCase();
+          probe.value = value;
+          if (probe.value === "")
+            fail(
+              "invalid_arguments",
+              `Value is not valid for input type ${probe.type}.`,
+            );
+        }
+        const proto =
+          kind === "textarea"
+            ? HTMLTextAreaElement.prototype
+            : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        if (setter) setter.call(el, value);
+        else el.value = value;
+      } else {
+        el.textContent = value;
+      }
       el.dispatchEvent(
         new InputEvent("input", {
           bubbles: true,
           inputType: "insertText",
-          data: String(args.text),
+          data: args.text,
         }),
       );
       el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -397,6 +506,8 @@ export async function pageOperation(command, args = {}) {
           "stale_document",
           "ambiguous_element",
           "element_required",
+          "element_not_editable",
+          "invalid_arguments",
         ].includes(e.code)
           ? "not_started"
           : mutate.has(command)

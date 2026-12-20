@@ -331,3 +331,125 @@ test("a scroll still fails for anything other than its page leaving", async () =
     (e) => e instanceof TypeError,
   );
 });
+test("eval maps script to expression and rejects missing or conflicting expressions before attaching", async () => {
+  const sent = [];
+  const calls = browser();
+  chrome.debugger.sendCommand = async (_t, method, params) => {
+    calls.push(method);
+    sent.push({ method, params });
+    return { result: { value: 42 } };
+  };
+  await execute(request("eval", { expression: "21 * 2" }));
+  await execute(request("eval", { script: "40 + 2" }));
+  await execute(request("eval", { expression: "42", script: "42" }));
+  assert.deepEqual(
+    sent.map((entry) => entry.params.expression),
+    ["21 * 2", "40 + 2", "42"],
+  );
+  calls.length = 0;
+  for (const bad of [
+    {},
+    { expression: "" },
+    { script: "" },
+    { expression: 123 },
+    { script: null },
+    { expression: "1", script: "2" },
+  ]) {
+    await assert.rejects(
+      execute(request("eval", bad)),
+      (e) => e.code === "invalid_arguments" && e.outcome === "not_started",
+    );
+  }
+  assert.deepEqual(calls, []);
+});
+test("type rejects missing or non-string text before attaching or injecting", async () => {
+  const calls = browser();
+  let injected = 0;
+  chrome.scripting.executeScript = async () => {
+    injected++;
+    return [{ result: {} }];
+  };
+  for (const args of [
+    {},
+    { text: undefined },
+    { text: null },
+    { text: 123 },
+    { selector: "#name", trusted: true },
+    { selector: "#name", text: 42, trusted: true },
+  ]) {
+    await assert.rejects(
+      execute(request("type", args)),
+      (e) => e.code === "invalid_arguments" && e.outcome === "not_started",
+    );
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(injected, 0);
+});
+test("trusted type upgrades post-focus verification failures from not_started to unknown", async () => {
+  const calls = browser();
+  let focusCalls = 0;
+  chrome.scripting.executeScript = async ({ args: [command, args] }) => {
+    if (command === "activity")
+      return [
+        {
+          result: {
+            idle_seconds: 10,
+            last_activity: 0,
+            activity_sequence: 0,
+            visible: true,
+          },
+        },
+      ];
+    if (command === "expect_input") return [{ result: { pending: 1 } }];
+    if (command === "focus") {
+      focusCalls++;
+      if (args.verify_only)
+        return [
+          {
+            result: {
+              __error: {
+                code: "element_not_editable",
+                message: "The selected element is disabled or read-only.",
+                outcome: "not_started",
+              },
+            },
+          },
+        ];
+      return [{ result: { focused: true } }];
+    }
+    return [{ result: {} }];
+  };
+  await assert.rejects(
+    execute(request("type", { selector: "#mut", text: "hi", trusted: true })),
+    (e) => e.code === "element_not_editable" && e.outcome === "unknown",
+  );
+  assert.equal(focusCalls, 2);
+  assert.ok(!calls.includes("Input.insertText"));
+});
+test("trusted type reports unknown when request expires after Input.insertText", async () => {
+  browser();
+  const req = request("type", { selector: "#field", text: "hi", trusted: true });
+  chrome.scripting.executeScript = async ({ args: [command] }) => {
+    if (command === "activity")
+      return [
+        {
+          result: {
+            idle_seconds: 10,
+            last_activity: 0,
+            activity_sequence: 0,
+            visible: true,
+          },
+        },
+      ];
+    if (command === "expect_input") return [{ result: { pending: 1 } }];
+    return [{ result: { focused: true } }];
+  };
+  chrome.debugger.sendCommand = async (_t, method) => {
+    if (method === "Input.insertText") req.expires_at = 0;
+    return {};
+  };
+  await assert.rejects(
+    execute(req),
+    (e) => e.code === "expired" && e.outcome === "unknown",
+  );
+});

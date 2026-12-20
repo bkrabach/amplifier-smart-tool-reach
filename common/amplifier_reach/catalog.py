@@ -107,9 +107,11 @@ METHODS = {
         {
             "target": "page target",
             "action": "navigate, query, eval, click, type, keys, scroll, profile inventory, captures, archives and diagnostic operations advertised by system.capabilities",
-            "params": "action arguments; examples: click {selector} or {x,y}, type {text,selector}, keys {keys}, eval {expression,arg}, query {selector}",
+            "params": "nested object of action arguments (do not pass action arguments at top level); examples: click {ref} or {selector} or {x,y}, type {text,ref|selector}, keys {keys}, eval {expression,arg}, query {selector}",
             "idle_seconds": "optional required target idle threshold in seconds (0 to 10; omitted uses browser default 1.0). Set 0 for user-requested foreground actions; in-action human overlap, Stop, work fences and active viewer gestures still apply",
+            "wait_seconds": "optional idle wait timeout in seconds before refusing a busy target (default 10)",
             "work": "work reference from the latest observation or reobserve_required result; needed once anything on this device has been interrupted",
+            "task": "optional durable task identifier for cancellation scoping",
             "viewer_activity": "optional activity value from control.activity for that direct viewer gesture",
         },
     ),

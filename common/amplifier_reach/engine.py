@@ -1101,6 +1101,26 @@ class Engine:
         arguments = params.get("params", {})
         idle_seconds = _validate_idle_seconds(params.get("idle_seconds")) if method.endswith("action") else None
         if method == "browser.action":
+            allowed_top_level = {
+                "target",
+                "action",
+                "params",
+                "idle_seconds",
+                "wait_seconds",
+                "work",
+                "viewer_activity",
+                "task",
+                "scope",
+            }
+            unexpected_keys = sorted(set(params) - allowed_top_level)
+            if unexpected_keys:
+                raise AmplifierReachError(
+                    "invalid_request",
+                    "Pass browser action arguments inside 'params' "
+                    f"(unexpected top-level keys: {', '.join(unexpected_keys)}). "
+                    'Example: {"target": ..., "action": "click", "params": {"ref": ...}}.',
+                    details={"effect": "none"},
+                )
             arguments = {} if arguments is None else arguments
             if not isinstance(arguments, dict):
                 raise AmplifierReachError(
