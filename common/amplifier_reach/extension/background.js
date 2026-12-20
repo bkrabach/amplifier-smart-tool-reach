@@ -417,9 +417,15 @@ async function trusted(request, command) {
   try {
     if (command === "type") {
       await page(request, "focus", { ...p, editable: true });
-      await step("Input.insertText", { text: p.text }, [
-        { type: "input", data: p.text, inputType: "insertText" },
-      ]);
+      await activityCheck();
+      await expect([{ type: "input", data: p.text, inputType: "insertText" }]);
+      await page(request, "focus", { ...p, editable: true, verify_only: true });
+      check(request);
+      sent = true;
+      await chrome.debugger.sendCommand({ tabId }, "Input.insertText", {
+        text: p.text,
+      });
+      await activityCheck();
       return { delivery: "cdp", native_shortcut: false };
     }
     if (command === "key") {

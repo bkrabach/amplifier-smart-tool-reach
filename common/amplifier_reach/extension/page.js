@@ -296,18 +296,15 @@ export async function pageOperation(command, args = {}) {
       const el = element();
       return envelope({ ...info(el), scroll_unchanged: true });
     }
-    const nonTextInput = new Set([
-      "button",
-      "checkbox",
-      "color",
-      "file",
-      "hidden",
-      "image",
-      "radio",
-      "range",
-      "reset",
-      "submit",
+    const textInputTypes = new Set([
+      "text",
+      "search",
+      "url",
+      "tel",
+      "email",
+      "password",
     ]);
+    const tagOf = (el) => (el?.localName || el?.tagName || "").toLowerCase();
     const activeElementDeep = () => {
       let current = document.activeElement;
       while (current?.shadowRoot?.activeElement)
@@ -317,11 +314,12 @@ export async function pageOperation(command, args = {}) {
     const editKind = (el) => {
       if (!el || el === document.body || el === document.documentElement)
         return null;
-      if (el.tagName === "INPUT") {
-        if (nonTextInput.has((el.type || "text").toLowerCase())) return null;
+      const tag = tagOf(el);
+      if (tag === "input") {
+        if (!textInputTypes.has((el.type || "text").toLowerCase())) return null;
         return "input";
       }
-      if (el.tagName === "TEXTAREA") return "textarea";
+      if (tag === "textarea") return "textarea";
       if (el.isContentEditable) return "contenteditable";
       return null;
     };
@@ -345,20 +343,21 @@ export async function pageOperation(command, args = {}) {
       const el = element();
       if (args.editable) {
         const kind = requireEditable(el, true);
-        el.focus({ preventScroll: true });
+        if (!args.verify_only) el.focus({ preventScroll: true });
         const active = activeElementDeep();
+        const activeTag = tagOf(active);
         const focused =
           active === el ||
           (kind === "contenteditable" &&
             active != null &&
             el.contains(active) &&
             active.isContentEditable &&
-            active.tagName !== "INPUT" &&
-            active.tagName !== "TEXTAREA");
+            activeTag !== "input" &&
+            activeTag !== "textarea");
         if (!focused)
           fail(
-            "element_not_editable",
-            "The selected element could not be focused for text input.",
+            "focus_lost",
+            "The selected element did not retain focus for text input.",
           );
       } else {
         el.focus({ preventScroll: true });

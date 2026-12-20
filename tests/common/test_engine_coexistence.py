@@ -815,13 +815,58 @@ def test_browser_action_rejects_top_level_action_args_preserves_envelope_keys_an
         assert ok["result"]["status"] == "completed"
         assert engine.browser.received == [("click", {"ref": "doc:1:2", "idle_seconds": 0.0, "wait_seconds": 0})]
 
-        # operations.batch reports failed (not uncertain) when validation raises BrowserError with effect=none.
-        batch = engine.call(
+        # operations.batch exercises real BrowserManager ExtensionError -> BrowserError conversion:
+        # pre-mutation not_started refusals report failed (effect=none), while post-focus unknown reports uncertain.
+        from amplifier_reach.browser import BrowserManager
+        from amplifier_reach.browser_extension import ExtensionError
+
+        real_manager = BrowserManager(tmp_path / "ext-state")
+
+        async def fake_ext_cmd(command, _target, _params, _check=None):
+            if command == "activity":
+                return {"tab_active": False, "window_focused": False}
+            if _params.get("selector") == "#disabled":
+                raise ExtensionError("element_not_editable", "disabled", outcome="not_started")
+            raise ExtensionError("focus_lost", "focus moved", outcome="unknown")
+
+        real_manager.extension.command = fake_ext_cmd
+        engine.browser = real_manager
+
+        batch_not_started = engine.call(
             "operations.batch",
-            {"steps": [{"method": "browser.action", "params": {"target": target, "action": "type", "params": {}}}]},
+            {
+                "steps": [
+                    {
+                        "method": "browser.action",
+                        "params": {
+                            "target": target,
+                            "action": "type",
+                            "params": {"selector": "#disabled", "text": "x"},
+                        },
+                    }
+                ]
+            },
         )
-        assert batch["steps"][0]["status"] == "failed"
-        assert batch["steps"][0]["error"]["code"] == "invalid_arguments"
-        assert batch["steps"][0]["error"]["details"]["effect"] == "none"
+        assert batch_not_started["steps"][0]["status"] == "failed"
+        assert batch_not_started["steps"][0]["error"]["code"] == "element_not_editable"
+        assert batch_not_started["steps"][0]["error"]["details"]["effect"] == "none"
+
+        batch_unknown = engine.call(
+            "operations.batch",
+            {
+                "steps": [
+                    {
+                        "method": "browser.action",
+                        "params": {
+                            "target": target,
+                            "action": "type",
+                            "params": {"selector": "#redirect", "text": "x"},
+                        },
+                    }
+                ]
+            },
+        )
+        assert batch_unknown["steps"][0]["status"] == "uncertain"
+        assert batch_unknown["steps"][0]["error"]["code"] == "focus_lost"
     finally:
         engine.close()

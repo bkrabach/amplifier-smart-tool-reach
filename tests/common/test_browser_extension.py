@@ -1117,6 +1117,7 @@ async def test_browser_action_validates_type_and_eval_params_on_extension_and_pr
         with pytest.raises(BrowserError) as err:
             await manager.action(proto_target, "type", bad)
         assert err.value.code == "invalid_arguments"
+        assert err.value.details == {"effect": "none"}
     await manager.action(proto_target, "type", {"selector": "#a", "text": ""})
     assert proto_calls[-1] == ("type", {"selector": "#a", "text": ""})
 
@@ -1125,4 +1126,5 @@ async def test_browser_action_validates_type_and_eval_params_on_extension_and_pr
     with pytest.raises(BrowserError) as err:
         await manager.action(proto_target, "eval", {"expression": "1", "script": "2"})
     assert err.value.code == "invalid_arguments"
+    assert err.value.details == {"effect": "none"}
     await manager.close()

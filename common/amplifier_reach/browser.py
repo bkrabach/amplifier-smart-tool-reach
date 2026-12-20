@@ -1538,7 +1538,12 @@ class BrowserManager:
                     )
             return result
         except ExtensionError as exc:
-            raise BrowserError(exc.code, str(exc), outcome=exc.outcome) from exc
+            raise BrowserError(
+                exc.code,
+                str(exc),
+                outcome=exc.outcome,
+                details={"effect": "none"} if exc.outcome == "not_started" else None,
+            ) from exc
 
     async def close(self, target: dict | None = None) -> dict:
         """Close a selected page, or shut down owned browsers and disconnect attachments."""
