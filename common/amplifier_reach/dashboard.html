@@ -1259,8 +1259,15 @@
         run(
           () =>
             withButton($("grant"), async () => {
-              await call("native.request_permissions", { kind: "all" });
-              note("permissionNote", "Allow Amplifier Reach access in the macOS window that opened.");
+              const receipt = await call("native.request_permissions", { kind: "all" });
+              const result = receipt?.result || receipt;
+              const accessibilityRequested = (result?.requested || []).includes("accessibility");
+              note(
+                "permissionNote",
+                accessibilityRequested
+                  ? "Allow Amplifier Reach access in the macOS window that opened. Accessibility may appear as “System & App Protection Override” on macOS 27.3 and later. If Amplifier Reach is not listed, add it with +."
+                  : "Allow Amplifier Reach access in the macOS window that opened.",
+              );
               await permissions();
             }),
           "permissionNote",

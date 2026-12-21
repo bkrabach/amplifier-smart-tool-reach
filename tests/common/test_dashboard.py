@@ -95,6 +95,63 @@ async def test_mac_permission_card_updates_after_grant_without_check_again(tmp_p
         engine.close()
 
 
+@pytest.mark.asyncio
+async def test_mac_permission_grant_shows_accessibility_hint_only_when_accessibility_requested(tmp_path):
+    class PermissionNative(HighDpiNative):
+        next_requested = "accessibility"
+
+        def capabilities(self):
+            return {"permission_setup": {"missing": ["accessibility", "screen_capture"]}}
+
+        def request_permissions(self, kind="all"):
+            assert kind == "all"
+            return {
+                "requested": [self.next_requested],
+                "permission_setup": self.capabilities()["permission_setup"],
+                "grant_requires_os_confirmation": True,
+            }
+
+    class MacHelper(Engine):
+        async def acall(self, method, params=None, *, request_id=None, access_mode="full-computer"):
+            result = await super().acall(method, params, request_id=request_id, access_mode=access_mode)
+            if method == "system.info":
+                result["platform"] = "Darwin"
+            return result
+
+    native = PermissionNative()
+    engine = MacHelper(tmp_path, native)
+    server = make_server(engine, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    token = engine.store.pair(engine.store.new_pairing_code(), "Permission note test")["token"]
+    try:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(**browser_options())
+            ui = await browser.new_page()
+            await ui.goto(f"http://127.0.0.1:{server.server_port}/#token={token}")
+            await ui.locator("#permissions").wait_for(state="visible")
+            await ui.locator("#grant").click()
+            note = ui.locator("#permissionNote")
+            await note.wait_for(state="visible")
+            accessibility_text = await note.inner_text()
+            assert "System & App Protection Override" in accessibility_text
+            assert "add it with +" in accessibility_text
+
+            native.next_requested = "screen_capture"
+            await ui.locator("#grant").click()
+            await ui.wait_for_function(
+                "() => document.getElementById('permissionNote')?.textContent === "
+                "'Allow Amplifier Reach access in the macOS window that opened.'"
+            )
+            screen_text = await note.inner_text()
+            assert "add it with +" not in screen_text
+            assert "System & App Protection Override" not in screen_text
+            await browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        engine.close()
+
+
 async def test_dashboard_lists_background_programs_and_stops_only_the_one_asked(tmp_path):
     engine = Engine(tmp_path, HighDpiNative(), idle_seconds=0.01)
     server = make_server(engine, port=0)

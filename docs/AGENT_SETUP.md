@@ -272,7 +272,10 @@ setup once. Installer diagnostics go to stderr and the result to stdout. Agents
 can perform routine visible setup rather than delegating commands to the person.
 On macOS, `native.request_permissions` opens the exact native grant flow. OS consent
 and browser-managed policy may require the actual user; do not report a grant
-before the capability readback confirms it.
+before the capability readback confirms it. On macOS 27.3 and later, Accessibility
+may appear as **System & App Protection Override** in Privacy & Security; if Amplifier
+Reach is not listed automatically, add it with `+` (use ⇧⌘G in the file picker to
+reach a hidden folder).
 
 macOS may also show a separate screen-access confirmation after setup. An agent
 with existing authorized native access can use the supported system UI to handle
