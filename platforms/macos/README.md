@@ -60,7 +60,10 @@ item remain available to retry setup. `request_permissions(kind="all")` exposes
 the same model-free, one-panel-at-a-time operation. Amplifier Reach never changes macOS
 privacy databases or confirms an OS authorization for the person. If macOS
 requests a restart, quit and reopen Amplifier Reach. The stable app identity retains
-existing grants across signed updates.
+existing grants across signed updates. On macOS 27.3 and later, Accessibility may
+appear as **System & App Protection Override** in Privacy & Security; if Amplifier
+Reach is not listed automatically, add it with `+` (use ⇧⌘G in the file picker to
+reach a hidden folder).
 Screen capture setup uses Apple's ScreenCaptureKit permission request with a
 declared purpose in both app bundles, without taking a screenshot. If macOS
 declines the request, Amplifier Reach opens the Screen Recording settings pane; only the

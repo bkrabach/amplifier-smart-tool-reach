@@ -1,12 +1,14 @@
 """Transport behavior that can run on any development OS, without input access."""
 
 import importlib.util
+import re
 import sys
 import threading
 import time
 from pathlib import Path
 
 import pytest
+from amplifier_reach import browser_host
 
 spec = importlib.util.spec_from_file_location(
     "reach_macos_backend_under_test",
@@ -155,3 +157,73 @@ def test_foreground_is_only_a_read_only_native_request(backend, monkeypatch):
     monkeypatch.setattr(backend, "_request", request)
     assert backend.foreground()["available"] is False
     assert calls == [("foreground", {})]
+
+
+def test_request_permissions_accepts_files_and_folders_and_forwards_to_helper(backend, monkeypatch):
+    calls = []
+    expected = {
+        "requested": ["files_and_folders"],
+        "permission_setup": {"missing": []},
+        "grant_requires_os_confirmation": True,
+    }
+
+    def request(method, **arguments):
+        calls.append((method, arguments))
+        return expected
+
+    monkeypatch.setattr(backend, "_request", request)
+    assert backend.request_permissions("files_and_folders") == expected
+    assert calls == [("request_permissions", {"params": {"kind": "files_and_folders"}})]
+
+
+def test_request_permissions_files_and_folders_over_pipe(backend):
+    assert backend.request_permissions("files_and_folders") == {"ready": True}
+
+
+def test_request_permissions_defaults_to_all_and_validates_kinds(backend, monkeypatch):
+    calls = []
+
+    def request(method, **arguments):
+        calls.append((method, arguments))
+        return {"requested": [arguments["params"]["kind"]]}
+
+    monkeypatch.setattr(backend, "_request", request)
+    assert backend.request_permissions() == {"requested": ["all"]}
+    for kind in ("all", "accessibility", "screen_capture", "input_monitoring", "files_and_folders"):
+        assert backend.request_permissions(kind) == {"requested": [kind]}
+
+    expected_calls = [
+        ("request_permissions", {"params": {"kind": "all"}}),
+        *(("request_permissions", {"params": {"kind": kind}}) for kind in (
+            "all",
+            "accessibility",
+            "screen_capture",
+            "input_monitoring",
+            "files_and_folders",
+        )),
+    ]
+    assert calls == expected_calls
+
+    calls.clear()
+    for invalid in ("wayland_portal", "unknown", ""):
+        with pytest.raises(ValueError, match="Unknown macOS permission kind"):
+            backend.request_permissions(invalid)
+    assert calls == []
+
+
+def test_edge_permission_setup_kind_is_accepted_by_macos_backend():
+    assert browser_host.edge_permission_setup()["kind"] in module.MACOS_PERMISSION_KINDS
+
+
+def test_macos_permission_kinds_stay_in_sync_with_swift_helper():
+    swift_source = (
+        Path(__file__).parents[2]
+        / "platforms/macos/amplifier_reach_macos/native/AmplifierReachMacOS.swift"
+    ).read_text(encoding="utf-8")
+    block = re.search(r"let\s+permissionSettings\s*=\s*\[(?P<body>.*?)\]", swift_source, re.DOTALL)
+    assert block is not None, "Could not locate permissionSettings dictionary in AmplifierReachMacOS.swift"
+    swift_settings = dict(re.findall(r'"([^"]+)"\s*:\s*"([^"]+)"', block.group("body")))
+    assert swift_settings["files_and_folders"] == (
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+    )
+    assert module.MACOS_PERMISSION_KINDS == {"all"} | set(swift_settings)

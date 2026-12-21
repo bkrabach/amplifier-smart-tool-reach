@@ -17,6 +17,10 @@ from pathlib import Path
 
 from amplifier_reach.native_input import INPUT_PROTOCOL_FEATURES, input_requirements
 
+MACOS_PERMISSION_KINDS = frozenset(
+    {"all", "accessibility", "screen_capture", "input_monitoring", "files_and_folders"}
+)
+
 
 class NativeInputError(RuntimeError):
     def __init__(self, message, code=None):
@@ -208,8 +212,9 @@ class MacOSBackend:
         return self._request("capabilities")
 
     def request_permissions(self, kind: str = "all") -> dict:
-        if kind not in {"all", "accessibility", "screen_capture", "input_monitoring"}:
-            raise ValueError("Unknown macOS permission kind")
+        if kind not in MACOS_PERMISSION_KINDS:
+            valid = ", ".join(sorted(MACOS_PERMISSION_KINDS))
+            raise ValueError(f"Unknown macOS permission kind: {kind!r}; expected one of {valid}")
         return self._request("request_permissions", params={"kind": kind})
 
     def displays(self) -> list[dict]:
