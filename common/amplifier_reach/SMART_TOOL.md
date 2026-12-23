@@ -128,7 +128,7 @@ finally:
 Keep returned target/document identity and observation work references. Scripts
 use the library and ordered batches rather than parsing CLI output. Observations
 and browser screenshots support `detail: "fast" | "inspect"` (`"fast"` for compact
-1×/≤1440px JPEG loops, `"inspect"` default PNG), `settle_ms` (`0..5000`) for
+1x/<=1440px JPEG loops, `"inspect"` default PNG), `settle_ms` (`0..5000`) for
 cancellable post-action waits inside `operations.batch`, pixel-free persisted
 receipts (`omitted: "not_persisted"`), and `stale_observation` (`effect: "none"`)
 with a fresh observation when a macOS pointer target changes before input. If an effect

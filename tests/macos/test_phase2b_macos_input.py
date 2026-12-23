@@ -342,6 +342,7 @@ print("actual event monitor assertions passed")
         jitter = "struct PointerJitter {" + self.source.split("struct PointerJitter {", 1)[1].split("var pointerJitter:", 1)[0]
         keys = "let keyCodes:" + self.source.split("let keyCodes:", 1)[1].split("func tree(", 1)[0]
         denial = "func normalizedAppName(" + self.source.split("func normalizedAppName(", 1)[1].split("func parseRegionRect(", 1)[0]
+        freshness = "func selectedForAction(" + self.source.split("func selectedForAction(", 1)[1].split("func currentCursor(", 1)[0]
         code = "func inputNumber(" + self.source.split("func inputNumber(", 1)[1].split("func action(", 1)[0]
         output = self.swift("bounded-action", r'''
 import Foundation
@@ -367,7 +368,10 @@ var downAt: Double = 0, releasedAt: Double = 0
 struct Failure: Error {
     let description: String
     let code: String?
-    init(_ message: String, code: String? = nil) { description = message; self.code = code }
+    let details: [String: Any]?
+    init(_ message: String, code: String? = nil, details: [String: Any]? = nil) {
+        description = message; self.code = code; self.details = details
+    }
 }
 func now() -> Double { ProcessInfo.processInfo.systemUptime }
 func locked<T>(_ body: () throws -> T) rethrows -> T {
@@ -436,7 +440,7 @@ func native<T>(_ target: [String:Any], admitted: UInt64, _ body: (UInt64,Double)
     return try body(admitted, lastHuman)
 }
 func check(_ initial: UInt64, _ human: Double, target: [String:Any]) throws { try checkInterruption(initial,human) }
-''' + jitter + keys + denial + code + r'''
+''' + jitter + keys + denial + freshness + code + r'''
 func run(_ name: String, _ params: [String:Any]) throws {
     let options = try BoundedInput(name, params)
     _ = try boundedAction(source, row:selected(source), name:name, params:params, options:options, admitted:generation)
