@@ -12,7 +12,6 @@ import time
 from pathlib import Path
 
 import pytest
-
 from amplifier_reach.browser import _image_dimensions
 from amplifier_reach.catalog import METHODS
 from amplifier_reach.engine import Engine
@@ -246,11 +245,35 @@ def test_detail_fast_inspect_validation_and_legacy_backend_fallback(tmp_path: Pa
         assert browser.observe_calls == []
         assert browser.action_calls == []
 
-        # Legacy backend lacking a 'detail' parameter silently drops the hint rather than failing.
+        # Positive browser.observe with detail='fast' surfaces top-level timings.
+        b_fast = engine.call("browser.observe", {"target": browser.tab, "detail": "fast"})
+        assert b_fast["screenshot"]["media_type"] == "image/jpeg"
+        assert b_fast["timings"]["capture_ms"] == 8.2
+        assert "total_ms" in b_fast["timings"]
+
+        # Even after a Stop (nonzero generation), invalid browser.action(screenshot) detail fails
+        # closed with invalid_request BEFORE target resolution, idle wait, or reobserve_required.
+        engine.call("control.stop", {"scope": "device"})
+        obs_before = len(browser.observe_calls)
+        with pytest.raises(AmplifierReachError) as stop_exc:
+            engine.call(
+                "browser.action",
+                {"target": browser.tab, "action": "screenshot", "params": {"detail": "bogus"}},
+            )
+        assert stop_exc.value.code == "invalid_request"
+        assert len(browser.observe_calls) == obs_before
+        assert browser.action_calls == []
+
+        # Legacy backend lacking a 'detail' or 'denylist' parameter drops 'detail' in full-computer
+        # mode, but fails closed with 'unsupported' in observe-only mode where denylist is required.
         legacy = LegacyNoDetailBackend()
         engine.backend = legacy
         out = engine.call("desktop.observe", {"target": backend.window, "detail": "fast"})
         assert out["screenshot"]["mime_type"] == "image/png"
+        assert len(legacy.observe_calls) == 1
+        with pytest.raises(AmplifierReachError) as obs_only_exc:
+            engine.call("desktop.observe", {"target": backend.window}, access_mode="observe-only")
+        assert obs_only_exc.value.code == "unsupported"
         assert len(legacy.observe_calls) == 1
     finally:
         engine.close()

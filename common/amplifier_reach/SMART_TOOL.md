@@ -126,7 +126,12 @@ finally:
 ```
 
 Keep returned target/document identity and observation work references. Scripts
-use the library and ordered batches rather than parsing CLI output. If an effect
+use the library and ordered batches rather than parsing CLI output. Observations
+and browser screenshots support `detail: "fast" | "inspect"` (`"fast"` for compact
+1×/≤1440px JPEG loops, `"inspect"` default PNG), `settle_ms` (`0..5000`) for
+cancellable post-action waits inside `operations.batch`, pixel-free persisted
+receipts (`omitted: "not_persisted"`), and `stale_observation` (`effect: "none"`)
+with a fresh observation when a macOS pointer target changes before input. If an effect
 is uncertain, inspect its request receipt and current state before retrying.
 Metadata inventory does not refresh or wake tabs. Captures distinguish live,
 retained and newly fetched content; missed events and discarded memory are not

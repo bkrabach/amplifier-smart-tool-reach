@@ -710,21 +710,14 @@ class Engine:
             await asyncio.sleep(sleep_for)
 
     @staticmethod
-    def _action_observe_filters(target, native: bool, arguments, params=None) -> tuple[list, list, set[str]]:
-        if not native:
+    def _action_observe_filters(target, native: bool, arguments) -> tuple[list, list, set[str]]:
+        if not native or not isinstance(arguments, dict):
             return [], [], set()
         is_display_or_region = isinstance(target, dict) and target.get("kind") in {"display", "region"}
-        denylist = []
-        for source in (params, arguments):
-            raw_denylist = source.get("denylist") if isinstance(source, dict) else None
-            if isinstance(raw_denylist, (list, tuple, set)):
-                denylist.extend(raw_denylist)
-        exclude = []
-        if is_display_or_region:
-            for source in (params, arguments):
-                raw_exclude = source.get("exclude_window_ids") if isinstance(source, dict) else None
-                if isinstance(raw_exclude, (list, tuple, set)):
-                    exclude.extend(raw_exclude)
+        raw_denylist = arguments.get("denylist")
+        denylist = list(raw_denylist) if isinstance(raw_denylist, (list, tuple, set)) else []
+        raw_exclude = arguments.get("exclude_window_ids") if is_display_or_region else None
+        exclude = list(raw_exclude) if isinstance(raw_exclude, (list, tuple, set)) else []
         required = set()
         if denylist and is_display_or_region:
             required.add("denylist")
@@ -796,7 +789,7 @@ class Engine:
                 _validate_region_target(raw_target)
             combined_denylist = _combined_denylist(extra_denylist, defaults=sensitive_defaults)
             effective_required = set(required_filters)
-            if is_display_or_region and combined_denylist:
+            if combined_denylist and (is_display_or_region or sensitive_defaults):
                 effective_required.add("denylist")
             observe_kwargs = _observe_kwargs(
                 backend.observe,
@@ -1161,20 +1154,13 @@ class Engine:
                 snapshot=snapshot,
             )
             self._check_control(scopes, snapshot)
-            refreshed_target = (
-                observation.get("target", target)
-                if isinstance(observation, dict) and isinstance(observation.get("target"), dict)
-                else target
+            return self._recovery_result(
+                code="reobserve_required",
+                target=target,
+                observation=observation,
+                snapshot=self._work(scopes)["generations"],
+                message="The target is idle. Choose a new action from this fresh observation; the earlier action was not replayed.",
             )
-            return {
-                "status": "not_started",
-                "code": "reobserve_required",
-                "effect": "none",
-                "target": refreshed_target,
-                "observation": observation,
-                "work": self._work(scopes),
-                "message": "The target is idle. Choose a new action from this fresh observation; the earlier action was not replayed.",
-            }
         if method == "control.stop":
             scope = params.get("scope", "device")
             result = {**self.store.stop(scope), "reason": "human_requested"}
@@ -1304,6 +1290,8 @@ class Engine:
                 raise AmplifierReachError(
                     "invalid_request", "params must be an object.", details={"effect": "none"},
                 )
+            if action == "screenshot" and "detail" in arguments:
+                _validate_detail(arguments.get("detail"))
             if "idle_seconds" in arguments:
                 nested_idle = _validate_idle_seconds(arguments["idle_seconds"])
                 if idle_seconds is None:
@@ -1476,7 +1464,7 @@ class Engine:
                     waited or (not params.get("work") and any(snapshot.values()))
                 ):
                     observation = unavailable = None
-                    reobserve_denylist, reobserve_exclude, required_filters = self._action_observe_filters(target, native, arguments, params)
+                    reobserve_denylist, reobserve_exclude, required_filters = self._action_observe_filters(target, native, arguments)
                     try:
                         observation = await self._observe_target(
                             target,
@@ -1538,7 +1526,7 @@ class Engine:
                             self._check_control(scopes, snapshot)
                             reason = stale_details.get("reason") or "stale_observation"
                             observation = unavailable = None
-                            reobserve_denylist, reobserve_exclude, required_filters = self._action_observe_filters(target, True, arguments, params)
+                            reobserve_denylist, reobserve_exclude, required_filters = self._action_observe_filters(target, True, arguments)
                             try:
                                 observation = await self._observe_target(
                                     target,
@@ -1580,8 +1568,6 @@ class Engine:
                         else:
                             raise
                 elif method == "browser.action":
-                    if action == "screenshot" and isinstance(arguments, dict) and "detail" in arguments:
-                        _validate_detail(arguments.get("detail"))
                     self._running[request_id]["state"] = "working"
                     self._indicate("update", "working")
                     token = self._browser_stop_snapshot.set(snapshot)
