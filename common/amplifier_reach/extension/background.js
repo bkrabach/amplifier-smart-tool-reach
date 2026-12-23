@@ -1154,6 +1154,10 @@ export async function execute(request) {
   }
   if (command === "screenshot") {
     await selected(request, { page: true });
+    if (p.detail !== undefined && p.detail !== "fast" && p.detail !== "inspect") {
+      failure("invalid_request", "detail must be 'fast' or 'inspect'.");
+    }
+    const fast = p.detail === "fast";
     const rootRequest = { ...request, args: { ...p, frame_id: 0 } };
     const before = await page(rootRequest, "read", { limit: 0 });
     let data,
@@ -1170,11 +1174,16 @@ export async function execute(request) {
           "target_not_visible",
           "Visible capture requires the selected tab already active; no tab was activated.",
         );
+      const visibleOptions = fast
+        ? { format: "jpeg", quality: 80 }
+        : { format: "png" };
       data = (
-        await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" })
+        await chrome.tabs.captureVisibleTab(tab.windowId, visibleOptions)
       ).split(",")[1];
     } else {
-      const options = { format: "png", fromSurface: true };
+      const options = fast
+        ? { format: "jpeg", quality: 80, fromSurface: true }
+        : { format: "png", fromSurface: true };
       if (p.frame_id) {
         const frame = await doc(request.target.tab_id, p.frame_id);
         const tree = await cdp(request, "Page.getFrameTree");
@@ -1218,6 +1227,19 @@ export async function execute(request) {
           height: m.cssContentSize.height,
           scale: 1,
         };
+      } else if (fast && !options.clip) {
+        const g = before.geometry || {};
+        const vw = Math.max(1, Number(g.viewport_width) || 1);
+        const vh = Math.max(1, Number(g.viewport_height) || 1);
+        const dpr = Math.max(1, Number(g.device_scale_factor) || 1);
+        const scale = Math.min(1, 1440 / Math.max(vw, vh)) / dpr;
+        options.clip = {
+          x: Number(g.scroll_x) || 0,
+          y: Number(g.scroll_y) || 0,
+          width: vw,
+          height: vh,
+          scale,
+        };
       }
       imageRect = options.clip || null;
       data = (await cdp(request, "Page.captureScreenshot", options)).data;
@@ -1238,7 +1260,7 @@ export async function execute(request) {
         };
     return {
       base64: data,
-      media_type: "image/png",
+      media_type: fast ? "image/jpeg" : "image/png",
       geometry: { ...view.geometry, target_rect: targetRect },
       coordinate_space: "CSS viewport pixels",
       full_page: !!p.full_page,

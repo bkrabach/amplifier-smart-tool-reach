@@ -453,3 +453,84 @@ test("trusted type reports unknown when request expires after Input.insertText",
     (e) => e.code === "expired" && e.outcome === "unknown",
   );
 });
+test("screenshot detail='fast' uses scaled document-relative CDP JPEG clip and caps wide Retina viewports", async () => {
+  browser();
+  const cdpCalls = [];
+  chrome.scripting.executeScript = async ({ args: [command] }) => {
+    if (command === "read") {
+      return [
+        {
+          result: {
+            document_id: "doc-1",
+            geometry: {
+              viewport_width: 1728,
+              viewport_height: 1080,
+              device_scale_factor: 2,
+              scroll_x: 120,
+              scroll_y: 450,
+            },
+          },
+        },
+      ];
+    }
+    return [{ result: {} }];
+  };
+  chrome.debugger.sendCommand = async (_t, method, params) => {
+    cdpCalls.push({ method, params });
+    if (method === "Page.captureScreenshot") return { data: "ZmFrZQ==" };
+    return {};
+  };
+  const out = await execute(request("screenshot", { detail: "fast" }));
+  assert.equal(out.media_type, "image/jpeg");
+  assert.equal(out.route, "cdp");
+  const shot = cdpCalls.find((c) => c.method === "Page.captureScreenshot");
+  assert.ok(shot);
+  assert.equal(shot.params.format, "jpeg");
+  assert.equal(shot.params.quality, 80);
+  // Document-relative clip preserves scroll offsets and caps Retina wide viewports to <= 1440px:
+  // min(1, 1440 / 1728) / 2 == 0.416666...
+  assert.equal(shot.params.clip.x, 120);
+  assert.equal(shot.params.clip.y, 450);
+  assert.equal(shot.params.clip.width, 1728);
+  assert.equal(shot.params.clip.height, 1080);
+  assert.ok(Math.abs(shot.params.clip.scale - (1440 / 1728) / 2) < 1e-9);
+  assert.deepEqual(out.geometry.target_rect, { x: 0, y: 0, width: 1728, height: 1080 });
+});
+test("screenshot detail='fast' on visible_tab uses jpeg and invalid detail fails closed", async () => {
+  browser();
+  const prevGet = chrome.tabs.get;
+  chrome.tabs.get = async (id) => ({ ...(await prevGet(id)), active: true });
+  let visibleArgs = null;
+  chrome.tabs.captureVisibleTab = async (_wid, opts) => {
+    visibleArgs = opts;
+    return "data:image/jpeg;base64,ZmFrZQ==";
+  };
+  chrome.scripting.executeScript = async ({ args: [command] }) => {
+    if (command === "read") {
+      return [
+        {
+          result: {
+            document_id: "doc-1",
+            geometry: {
+              viewport_width: 1200,
+              viewport_height: 800,
+              device_scale_factor: 2,
+              scroll_x: 0,
+              scroll_y: 0,
+            },
+          },
+        },
+      ];
+    }
+    return [{ result: {} }];
+  };
+  const out = await execute(
+    request("screenshot", { capture_hidden: false, detail: "fast" }),
+  );
+  assert.equal(out.media_type, "image/jpeg");
+  assert.deepEqual(visibleArgs, { format: "jpeg", quality: 80 });
+  await assert.rejects(
+    execute(request("screenshot", { detail: "ultra" })),
+    (e) => e.code === "invalid_request",
+  );
+});

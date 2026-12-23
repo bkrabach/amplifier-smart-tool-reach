@@ -23,10 +23,13 @@ MACOS_PERMISSION_KINDS = frozenset(
 
 
 class NativeInputError(RuntimeError):
-    def __init__(self, message, code=None):
+    def __init__(self, message, code=None, details=None):
         super().__init__(message)
         self.code = code
-        self.details = {"effect": "none"} if code == "unsupported" else {}
+        if isinstance(details, dict):
+            self.details = dict(details)
+        else:
+            self.details = {"effect": "none"} if code == "unsupported" else {}
 
 
 class MacOSBackend:
@@ -193,7 +196,11 @@ class MacOSBackend:
                 except queue.Empty:
                     continue
                 if reply.get("error"):
-                    raise NativeInputError(reply["error"], reply.get("error_code"))
+                    raise NativeInputError(
+                        reply["error"],
+                        reply.get("error_code"),
+                        reply.get("error_details"),
+                    )
                 return reply.get("result")
         except (BrokenPipeError, OSError) as exc:
             raise RuntimeError("Native helper connection failed; observe before retrying a mutation") from exc
@@ -232,6 +239,7 @@ class MacOSBackend:
         screenshot: bool = True,
         *,
         accessibility: bool = True,
+        detail: str | None = None,
         exclude_window_ids: list[int] | None = None,
         denylist: list[str] | None = None,
     ) -> dict:
@@ -239,6 +247,8 @@ class MacOSBackend:
             "screenshot": screenshot,
             "accessibility": accessibility,
         }
+        if detail is not None:
+            params["detail"] = detail
         if exclude_window_ids:
             params["exclude_window_ids"] = list(exclude_window_ids)
         if denylist:

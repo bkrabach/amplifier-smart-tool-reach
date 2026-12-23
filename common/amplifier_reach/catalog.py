@@ -28,17 +28,19 @@ METHODS = {
     ),
     "desktop.targets": ("List desktops and native windows; Linux discovery is best effort, with per-display discovery status and explicit omissions", {}),
     "desktop.observe": (
-        "Capture the selected native window, display, or screen region; built-in sensitive-target filtering applies only to observe-only. Check native capabilities: display/region capture and overlay exclusion require macOS 14+; macOS 13 retains window screenshots",
+        "Capture the selected native window, display, or screen region; built-in sensitive-target filtering applies only to observe-only. Check native capabilities: display/region capture and overlay exclusion require macOS 14+; macOS 13 retains window screenshots. Returns refreshed target geometry, cursor position (when available), and monotonic timings",
         {
             "target": "window target object or ID, {kind: 'display', display_id?}, or {kind: 'region', display_id?, rect: {x, y, width, height}}",
             "screenshot": "boolean, default true",
             "accessibility": "boolean, default true (set false for fast visual-only capture)",
+            "detail": "optional 'fast' (1x logical downscaled JPEG <=1440px when supported) or 'inspect' (default full-resolution PNG); always use returned width/height/scale_x/scale_y for coordinate mapping",
+            "settle_ms": "optional integer 0..5000 (default 0): cancellable UI settle wait before capture, useful as the final step in operations.batch",
             "exclude_window_ids": "optional list of CGWindowID integers to exclude via ScreenCaptureKit SCContentFilter",
             "denylist": "optional list of exact app names (case-insensitive, optional .app suffix), exact window titles, or title:substring selectors; honored in every mode; built-in app/title defaults apply only to observe-only",
         },
     ),
     "desktop.action": (
-        "Operate the selected native window, display, or region",
+        "Operate the selected native window, display, or region. Pass the target returned by the latest observation so window geometry changes or closed/occluded targets fail closed with stale_observation (effect: none) and a fresh view instead of acting on stale coordinates",
         {
             "target": "window target object or ID, or for clipboard_capture also {kind: 'display', display_id?} or {kind: 'region', display_id?, rect: {x, y, width, height}}",
             "action": "key, type, click, move, scroll, drag, hold, focus, open, close, clipboard_read, clipboard_write, clipboard_capture or platform UI action",
@@ -95,10 +97,12 @@ METHODS = {
         {"endpoint": "CDP HTTP/WebSocket URL"},
     ),
     "browser.observe": (
-        "Read structured page state and optional screenshot. If the picture is not taken in time the rest is still returned, with screenshot_error in place of screenshot. Built-in sensitive-host and private/incognito refusal applies only to observe-only",
+        "Read structured page state and optional screenshot. Pass the returned target to follow-up actions so document/activity fences stay bound. If the picture is not taken in time the rest is still returned, with screenshot_error in place of screenshot. Built-in sensitive-host and private/incognito refusal applies only to observe-only",
         {
             "target": "page target",
             "screenshot": "boolean, default true",
+            "detail": "optional 'fast' (1x CSS / <=1440px JPEG when supported; visible-tab route uses JPEG without resizing) or 'inspect' (default PNG)",
+            "settle_ms": "optional integer 0..5000 (default 0): cancellable UI settle wait before capture, useful as the final step in operations.batch",
             "denylist": "optional list of hostnames to refuse in every mode: exact host or subdomain suffix, never URL path/query or page title",
         },
     ),
@@ -107,7 +111,7 @@ METHODS = {
         {
             "target": "page target",
             "action": "navigate, query, eval, click, type, keys, scroll, profile inventory, captures, archives and diagnostic operations advertised by system.capabilities",
-            "params": "nested object of action arguments (do not pass action arguments at top level); examples: click {ref} or {selector} or {x,y}, type {text,ref|selector}, keys {keys}, eval {expression,arg}, query {selector}",
+            "params": "nested object of action arguments (do not pass action arguments at top level); examples: click {ref} or {selector} or {x,y}, type {text,ref|selector}, keys {keys}, eval {expression,arg}, query {selector}, screenshot {detail?: 'fast'|'inspect', full_page?: bool}",
             "idle_seconds": "optional required target idle threshold in seconds (0 to 10; omitted uses browser default 1.0). Set 0 for user-requested foreground actions; in-action human overlap, Stop, work fences and active viewer gestures still apply",
             "wait_seconds": "optional idle wait timeout in seconds before refusing a busy target (default 10)",
             "work": "work reference from the latest observation or reobserve_required result; needed once anything on this device has been interrupted",

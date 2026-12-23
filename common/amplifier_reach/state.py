@@ -208,11 +208,43 @@ class Store:
             )
         return None
 
+    @staticmethod
+    def _strip_persisted_screenshots(value):
+        """Strip raw screenshot base64 pixels before persisting receipts in SQLite.
+
+        Covers both ``screenshot`` sub-objects and direct ``browser.action``
+        ``screenshot`` image payloads (dicts carrying ``base64`` alongside an
+        ``image/*`` ``mime_type``/``media_type``). Preserves live responses and
+        leaves non-image base64 payloads (e.g. ``files.read``) intact. Deleting
+        ``base64`` avoids empty/non-string image blocks on replay in MCP extractors.
+        """
+        if isinstance(value, dict):
+            mime = value.get("mime_type") or value.get("media_type")
+            if "base64" in value and isinstance(mime, str) and mime.startswith("image/"):
+                return {
+                    **{sk: Store._strip_persisted_screenshots(sv) for sk, sv in value.items() if sk != "base64"},
+                    "omitted": "not_persisted",
+                }
+            out = {}
+            for k, v in value.items():
+                if k == "screenshot" and isinstance(v, dict) and "base64" in v:
+                    out[k] = {
+                        **{sk: Store._strip_persisted_screenshots(sv) for sk, sv in v.items() if sk != "base64"},
+                        "omitted": "not_persisted",
+                    }
+                else:
+                    out[k] = Store._strip_persisted_screenshots(v)
+            return out
+        if isinstance(value, list):
+            return [Store._strip_persisted_screenshots(item) for item in value]
+        return value
+
     def finish_operation(self, request_id, result, state="complete"):
+        persisted = self._strip_persisted_screenshots(result)
         with self.connect() as db:
             db.execute(
                 "UPDATE operations SET state=?,result=?,updated=? WHERE id=?",
-                (state, json.dumps(result), time.time(), request_id),
+                (state, json.dumps(persisted), time.time(), request_id),
             )
 
     def operation(self, request_id, mode="full-computer"):
