@@ -96,9 +96,20 @@ finally:
 
 Batches preserve each completed, uncertain and skipped step. They stop dependent
 work after failure and do not promise rollback. Preserve request IDs for lost
-responses: `operations.get` reads the earlier receipt. Repeating a completed ID
-returns that result; it is not a new operation. Inspect uncertain effects before
-choosing a new action.
+responses: `operations.get` reads the earlier receipt (persisted receipts strip
+raw screenshot `base64` bytes and mark `"omitted": "not_persisted"`, while live
+responses retain the image). Repeating a completed ID returns that result; it is
+not a new operation. Inspect uncertain effects before choosing a new action.
+
+`desktop.observe`, `browser.observe`, and `browser.action` `screenshot` accept
+an optional `detail` hint: `"fast"` returns a compact 1×/≤1440px JPEG (or JPEG
+on visible-tab browser routes) for rapid navigation and verification loops;
+`"inspect"` (default) returns full-resolution PNG. `desktop.observe` and
+`browser.observe` also accept `settle_ms` (`0..5000`), a cancellable UI settle
+wait useful on the final step of `operations.batch`. When a macOS pointer action
+sees that a window resized, closed, or became occluded before any input was
+emitted, Reach returns `stale_observation` (`effect: "none"`) with a fresh
+observation and updated `target` so the caller can replan without re-approval.
 
 `Engine()` embeds the same library locally; call `Engine.close()` when finished.
 `Amplifier Reach` connects to a persistent helper. Closing the control panel leaves the target

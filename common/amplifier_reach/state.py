@@ -212,16 +212,24 @@ class Store:
     def _strip_persisted_screenshots(value):
         """Strip raw screenshot base64 pixels before persisting receipts in SQLite.
 
-        Preserves live responses (caller gets the untouched dict) and leaves non-screenshot
-        base64 payloads (e.g. files.read) intact. Deleting the 'base64' key avoids empty/non-string
-        image blocks on replay in MCP extractors.
+        Covers both ``screenshot`` sub-objects and direct ``browser.action``
+        ``screenshot`` image payloads (dicts carrying ``base64`` alongside an
+        ``image/*`` ``mime_type``/``media_type``). Preserves live responses and
+        leaves non-image base64 payloads (e.g. ``files.read``) intact. Deleting
+        ``base64`` avoids empty/non-string image blocks on replay in MCP extractors.
         """
         if isinstance(value, dict):
+            mime = value.get("mime_type") or value.get("media_type")
+            if "base64" in value and isinstance(mime, str) and mime.startswith("image/"):
+                return {
+                    **{sk: Store._strip_persisted_screenshots(sv) for sk, sv in value.items() if sk != "base64"},
+                    "omitted": "not_persisted",
+                }
             out = {}
             for k, v in value.items():
                 if k == "screenshot" and isinstance(v, dict) and "base64" in v:
                     out[k] = {
-                        **{sk: sv for sk, sv in v.items() if sk != "base64"},
+                        **{sk: Store._strip_persisted_screenshots(sv) for sk, sv in v.items() if sk != "base64"},
                         "omitted": "not_persisted",
                     }
                 else:

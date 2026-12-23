@@ -206,7 +206,7 @@ def _validate_idle_seconds(value):
 def _validate_detail(value):
     if value is None:
         return None
-    if value not in {"fast", "inspect"}:
+    if not isinstance(value, str) or value not in {"fast", "inspect"}:
         raise AmplifierReachError(
             "invalid_request",
             "detail must be 'fast' or 'inspect'.",
@@ -288,7 +288,7 @@ def _observe_kwargs(
     def supported(name):
         return accepts_var or (sig is not None and name in sig.parameters)
 
-    for name in set(required) | ({"denylist"} if denylist else set()):
+    for name in set(required):
         if not supported(name):
             raise AmplifierReachError(
                 "unsupported", f"This platform backend does not support {name} filtering.",
@@ -710,37 +710,40 @@ class Engine:
             await asyncio.sleep(sleep_for)
 
     @staticmethod
-    def _action_observe_filters(target, native: bool, arguments) -> tuple[list, list, set[str]]:
-        is_display_or_region = (
-            native
-            and isinstance(target, dict)
-            and target.get("kind") in {"display", "region"}
-        )
-        if not is_display_or_region or not isinstance(arguments, dict):
+    def _action_observe_filters(target, native: bool, arguments, params=None) -> tuple[list, list, set[str]]:
+        if not native:
             return [], [], set()
-        raw_denylist = arguments.get("denylist")
-        raw_exclude = arguments.get("exclude_window_ids")
-        denylist = list(raw_denylist) if isinstance(raw_denylist, (list, tuple, set)) else []
-        exclude = list(raw_exclude) if isinstance(raw_exclude, (list, tuple, set)) else []
+        is_display_or_region = isinstance(target, dict) and target.get("kind") in {"display", "region"}
+        denylist = []
+        for source in (params, arguments):
+            raw_denylist = source.get("denylist") if isinstance(source, dict) else None
+            if isinstance(raw_denylist, (list, tuple, set)):
+                denylist.extend(raw_denylist)
+        exclude = []
+        if is_display_or_region:
+            for source in (params, arguments):
+                raw_exclude = source.get("exclude_window_ids") if isinstance(source, dict) else None
+                if isinstance(raw_exclude, (list, tuple, set)):
+                    exclude.extend(raw_exclude)
         required = set()
-        if denylist:
+        if denylist and is_display_or_region:
             required.add("denylist")
         if exclude:
             required.add("exclude_window_ids")
         return denylist, exclude, required
 
-    async def _settle_sleep(self, settle_ms: int, scopes, snapshot) -> float:
+    async def _settle_sleep(self, settle_ms: int, snapshot) -> float:
         if settle_ms <= 0:
             return 0.0
         t0 = time.monotonic()
         deadline = t0 + (settle_ms / 1000.0)
         while True:
-            self._check_control(scopes, snapshot)
+            self._check_control((), snapshot)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             await asyncio.sleep(min(0.05, remaining))
-        self._check_control(scopes, snapshot)
+        self._check_control((), snapshot)
         return round((time.monotonic() - t0) * 1000.0, 2)
 
     async def _observe_target(
@@ -756,7 +759,6 @@ class Engine:
         denylist=None,
         required_filters=(),
         settle_ms: int = 0,
-        scopes=(),
         snapshot=None,
     ) -> dict:
         """Single policy-checked observation path for observe, wait_ready, reobserve_required, and stale_observation."""
@@ -766,10 +768,15 @@ class Engine:
         extra_denylist = _normalize_denylist(denylist)
         sensitive_defaults = access_mode == "observe-only"
         backend = self.native() if native else self.browsers()
-        settled_ms = await self._settle_sleep(settle_ms, scopes, snapshot)
         if native:
             is_display_or_region = isinstance(raw_target, dict) and raw_target.get("kind") in {"display", "region"}
             validated_exclude = _validate_exclude_window_ids(exclude_window_ids)
+            if not isinstance(accessibility, bool):
+                raise AmplifierReachError(
+                    "invalid_request",
+                    "accessibility must be a boolean.",
+                    details={"effect": "none"},
+                )
             if is_display_or_region or "exclude_window_ids" in required_filters or validated_exclude:
                 native_caps = await self._native_capabilities()
                 kind = raw_target.get("kind") if is_display_or_region else "window"
@@ -785,30 +792,44 @@ class Engine:
                         "unsupported", "This platform backend does not support the requested capture/filtering.",
                         details={"effect": "none"},
                     )
-            if not isinstance(accessibility, bool):
-                raise AmplifierReachError(
-                    "invalid_request",
-                    "accessibility must be a boolean.",
-                    details={"effect": "none"},
-                )
+            if is_display_or_region and raw_target.get("kind") == "region":
+                _validate_region_target(raw_target)
+            combined_denylist = _combined_denylist(extra_denylist, defaults=sensitive_defaults)
+            effective_required = set(required_filters)
+            if is_display_or_region and combined_denylist:
+                effective_required.add("denylist")
             observe_kwargs = _observe_kwargs(
                 backend.observe,
                 screenshot=screenshot,
                 accessibility=accessibility,
                 detail=detail,
                 exclude_window_ids=validated_exclude,
-                denylist=_combined_denylist(extra_denylist, defaults=sensitive_defaults),
-                required=set(required_filters),
+                denylist=combined_denylist,
+                required=effective_required,
             )
+            settled_ms = await self._settle_sleep(settle_ms, snapshot)
             if is_display_or_region:
-                if raw_target.get("kind") == "region":
-                    _validate_region_target(raw_target)
                 target = dict(raw_target)
             else:
                 target = await self._target(raw_target, True)
-                _check_sensitive_desktop_target(target, extra_denylist, defaults=sensitive_defaults)
+                resolved_target = dict(target) if isinstance(target, dict) else {}
+                if (sensitive_defaults or extra_denylist) and resolved_target.get("id"):
+                    targets_fn = getattr(backend, "targets", None)
+                    if callable(targets_fn):
+                        try:
+                            live_windows = await self._invoke(targets_fn)
+                        except Exception:
+                            live_windows = []
+                        for win in live_windows if isinstance(live_windows, list) else []:
+                            if isinstance(win, dict) and str(win.get("id")) == str(resolved_target.get("id")):
+                                resolved_target = {**resolved_target, **win}
+                                break
+                _check_sensitive_desktop_target(resolved_target, extra_denylist, defaults=sensitive_defaults)
             result = await self._invoke(backend.observe, target, **observe_kwargs)
+            if not is_display_or_region and isinstance(result, dict) and isinstance(result.get("target"), dict):
+                _check_sensitive_desktop_target(result["target"], extra_denylist, defaults=sensitive_defaults)
         else:
+            settled_ms = await self._settle_sleep(settle_ms, snapshot)
             target = await self._target(raw_target, False)
             resolved_tab = dict(target) if isinstance(target, dict) else {}
             if (sensitive_defaults or extra_denylist) and resolved_tab.get("id") and (
@@ -827,17 +848,9 @@ class Engine:
                                 resolved_tab["incognito"] = True
                             break
             _check_sensitive_browser_target(resolved_tab, extra_denylist, defaults=sensitive_defaults)
-            browser_kwargs = _observe_kwargs(
-                backend.observe,
-                screenshot=screenshot,
-                accessibility=False,
-                detail=detail,
-                exclude_window_ids=[],
-                denylist=[],
-            )
-            browser_kwargs.pop("accessibility", None)
-            browser_kwargs.pop("exclude_window_ids", None)
-            browser_kwargs.pop("denylist", None)
+            browser_kwargs = {"screenshot": screenshot}
+            if detail is not None:
+                browser_kwargs["detail"] = detail
             result = await self._invoke(backend.observe, target, **browser_kwargs)
             if isinstance(result, dict):
                 browser_target = result.get("target")
@@ -858,6 +871,37 @@ class Engine:
             if settled_ms > 0:
                 timings["settle_ms"] = settled_ms
             result = {**result, "timings": timings}
+        return result
+
+    def _recovery_result(
+        self,
+        *,
+        code: str,
+        target,
+        observation,
+        snapshot,
+        message: str,
+        reason: str | None = None,
+        unavailable: dict | None = None,
+    ) -> dict:
+        refreshed_target = (
+            observation.get("target", target)
+            if isinstance(observation, dict) and isinstance(observation.get("target"), dict)
+            else target
+        )
+        result = {
+            "status": "not_started",
+            "code": code,
+            "effect": "none",
+            "target": refreshed_target,
+            "observation": observation,
+            "work": {"incarnation": self._incarnation, "generations": snapshot},
+            "message": message,
+        }
+        if reason is not None:
+            result["reason"] = reason
+        if unavailable:
+            result["observation_error"] = unavailable
         return result
 
     async def acall(self, method, params=None, *, request_id=None, access_mode="full-computer"):
@@ -1114,15 +1158,19 @@ class Engine:
                 denylist=params.get("denylist"),
                 exclude_window_ids=params.get("exclude_window_ids"),
                 required_filters=set(params) & {"exclude_window_ids", "denylist"},
-                scopes=scopes,
                 snapshot=snapshot,
             )
             self._check_control(scopes, snapshot)
+            refreshed_target = (
+                observation.get("target", target)
+                if isinstance(observation, dict) and isinstance(observation.get("target"), dict)
+                else target
+            )
             return {
                 "status": "not_started",
                 "code": "reobserve_required",
                 "effect": "none",
-                "target": target,
+                "target": refreshed_target,
                 "observation": observation,
                 "work": self._work(scopes),
                 "message": "The target is idle. Choose a new action from this fresh observation; the earlier action was not replayed.",
@@ -1189,12 +1237,8 @@ class Engine:
             if method.endswith("targets"):
                 return await self._invoke(backend.targets)
             snapshot = entry_snapshot
-            raw_target = params.get("target")
-            scopes = []
-            if isinstance(raw_target, dict) and raw_target.get("id"):
-                scopes = [str(raw_target["id"])]
             result = await self._observe_target(
-                raw_target,
+                params.get("target"),
                 native=native,
                 access_mode=access_mode,
                 screenshot=params.get("screenshot", True),
@@ -1204,10 +1248,9 @@ class Engine:
                 denylist=params.get("denylist"),
                 required_filters=set(params) & {"exclude_window_ids", "denylist"},
                 settle_ms=params.get("settle_ms"),
-                scopes=scopes,
                 snapshot=snapshot,
             )
-            self._check_control(scopes, snapshot)
+            self._check_control((), snapshot)
             return {**result, "work": {"incarnation": self._incarnation, "generations": snapshot}}
         if method == "environment.list":
             return await self._invoke(self.desktops().list)
@@ -1433,7 +1476,7 @@ class Engine:
                     waited or (not params.get("work") and any(snapshot.values()))
                 ):
                     observation = unavailable = None
-                    reobserve_denylist, reobserve_exclude, required_filters = self._action_observe_filters(target, native, arguments)
+                    reobserve_denylist, reobserve_exclude, required_filters = self._action_observe_filters(target, native, arguments, params)
                     try:
                         observation = await self._observe_target(
                             target,
@@ -1444,7 +1487,6 @@ class Engine:
                             exclude_window_ids=reobserve_exclude,
                             denylist=reobserve_denylist,
                             required_filters=required_filters,
-                            scopes=scopes,
                             snapshot=snapshot,
                         )
                     except Exception as error:
@@ -1453,24 +1495,23 @@ class Engine:
                         # needs none, so still hand back the current work reference.
                         if native or getattr(error, "code", None) not in NO_PAGE_TO_VIEW:
                             raise
-                        unavailable = {"code": error.code, "message": str(error)}
+                        unavailable = {"code": getattr(error, "code", None) or "observation_failed", "message": str(error)}
                     self._check_control(scopes, snapshot)
-                    result = {
-                        "status": "not_started",
-                        "code": "reobserve_required",
-                        "effect": "none",
-                        "target": target,
-                        "observation": observation,
-                        "work": {"incarnation": self._incarnation, "generations": snapshot},
-                        "message": "Activity interrupted this action. Use this fresh view to choose the next action; no input was sent and no approval is needed.",
-                    }
-                    if unavailable:
-                        result["observation_error"] = unavailable
-                        result["message"] = (
-                            "Activity interrupted this action; no input was sent and no approval is needed. "
-                            "This target has no page to view. Repeat an action that needs no view with this "
-                            "work reference, or observe a live page first."
-                        )
+                    message = (
+                        "Activity interrupted this action; no input was sent and no approval is needed. "
+                        "This target has no page to view. Repeat an action that needs no view with this "
+                        "work reference, or observe a live page first."
+                        if unavailable
+                        else "Activity interrupted this action. Use this fresh view and returned target to choose the next action; no input was sent and no approval is needed."
+                    )
+                    result = self._recovery_result(
+                        code="reobserve_required",
+                        target=target,
+                        observation=observation,
+                        snapshot=snapshot,
+                        message=message,
+                        unavailable=unavailable,
+                    )
                 elif method == "desktop.action":
                     self._native_scopes = set(scopes)
                     self._running[request_id]["state"] = "working"
@@ -1497,7 +1538,7 @@ class Engine:
                             self._check_control(scopes, snapshot)
                             reason = stale_details.get("reason") or "stale_observation"
                             observation = unavailable = None
-                            reobserve_denylist, reobserve_exclude, required_filters = self._action_observe_filters(target, True, arguments)
+                            reobserve_denylist, reobserve_exclude, required_filters = self._action_observe_filters(target, True, arguments, params)
                             try:
                                 observation = await self._observe_target(
                                     target,
@@ -1508,30 +1549,39 @@ class Engine:
                                     exclude_window_ids=reobserve_exclude,
                                     denylist=reobserve_denylist,
                                     required_filters=required_filters,
-                                    scopes=scopes,
                                     snapshot=snapshot,
                                 )
                             except Exception as obs_err:
                                 unavailable = {
-                                    "code": getattr(obs_err, "code", "observation_failed"),
+                                    "code": getattr(obs_err, "code", None) or "observation_failed",
                                     "message": str(obs_err),
                                 }
                             self._check_control(scopes, snapshot)
-                            result = {
-                                "status": "not_started",
-                                "code": "stale_observation",
-                                "effect": "none",
-                                "reason": reason,
-                                "target": observation.get("target", target) if isinstance(observation, dict) else target,
-                                "observation": observation,
-                                "work": {"incarnation": self._incarnation, "generations": snapshot},
-                                "message": f"{stale_err} Use this fresh view to choose the next action; no input was sent.",
-                            }
+                            summary = str(stale_err).rstrip(".")
                             if unavailable:
-                                result["observation_error"] = unavailable
+                                message = (
+                                    f"{summary}. No input was sent; fresh observation failed "
+                                    f"({unavailable['code']}). Refresh targets or select another target."
+                                )
+                            else:
+                                message = (
+                                    f"{summary}. No input was sent; use the returned observation "
+                                    "and target for the next action."
+                                )
+                            result = self._recovery_result(
+                                code="stale_observation",
+                                target=target,
+                                observation=observation,
+                                snapshot=snapshot,
+                                message=message,
+                                reason=reason,
+                                unavailable=unavailable,
+                            )
                         else:
                             raise
                 elif method == "browser.action":
+                    if action == "screenshot" and isinstance(arguments, dict) and "detail" in arguments:
+                        _validate_detail(arguments.get("detail"))
                     self._running[request_id]["state"] = "working"
                     self._indicate("update", "working")
                     token = self._browser_stop_snapshot.set(snapshot)

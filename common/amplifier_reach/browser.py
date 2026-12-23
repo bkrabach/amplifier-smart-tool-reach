@@ -960,21 +960,24 @@ class BrowserManager:
             "generation": record.epoch,
         }
 
+    @staticmethod
+    def _normalize_detail(value) -> str:
+        if value is None:
+            return "inspect"
+        if not isinstance(value, str) or value not in {"fast", "inspect"}:
+            raise BrowserError("invalid_request", "detail must be 'fast' or 'inspect'.", outcome="not_started")
+        return value
+
     async def _screenshot(self, record: _Page, *, full_page: bool = False, detail: str = "inspect") -> dict:
         fast = detail == "fast"
         t0 = time.monotonic()
         if fast:
-            try:
-                data = await record.page.screenshot(type="jpeg", quality=80, scale="css", full_page=full_page)
-                media_type = "image/jpeg"
-            except TypeError:
-                # Older/mocked Playwright page doubles may not accept scale/quality kwargs.
-                data = await record.page.screenshot(type="jpeg", full_page=full_page)
-                media_type = "image/jpeg"
+            data = await record.page.screenshot(type="jpeg", quality=80, scale="css", full_page=full_page)
+            media_type = "image/jpeg"
         else:
             data = await record.page.screenshot(type="png", full_page=full_page)
             media_type = "image/png"
-        total_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        capture_ms = round((time.monotonic() - t0) * 1000.0, 2)
         dims = _image_dimensions(data)
         if dims is None:
             raise BrowserError("screenshot_failed", "Could not decode screenshot dimensions.")
@@ -1001,15 +1004,16 @@ class BrowserManager:
             "base64": base64.b64encode(data).decode(),
             "width": width,
             "height": height,
+            "bytes": len(data),
             "captured_at": _now(),
             "coordinate_space": "CSS viewport pixels",
             "full_page": full_page,
             "geometry": geometry,
-            "timings": {"total_ms": total_ms, "bytes": len(data)},
+            "timings": {"capture_ms": capture_ms, "bytes": len(data)},
         }
 
     async def observe(self, target: dict, screenshot: bool = True, *, detail: str | None = None, **params) -> dict:
-        effective_detail = detail or "inspect"
+        effective_detail = self._normalize_detail(detail)
         if target.get("route") == "browser_extension" or target.get("profile_id"):
             if target.get("tab_id") is None:
                 raise BrowserError(
@@ -1027,8 +1031,17 @@ class BrowserManager:
             observed = {"status": "completed", "route": "browser_extension", "target": updated, **result}
             if screenshot:
                 try:
+                    t0 = time.monotonic()
                     shot_params = {"detail": effective_detail} if effective_detail != "inspect" else {}
-                    observed["screenshot"] = await self._extension_command("screenshot", updated, shot_params)
+                    shot = await self._extension_command("screenshot", updated, shot_params)
+                    capture_ms = round((time.monotonic() - t0) * 1000.0, 2)
+                    observed["screenshot"] = shot
+                    shot_b64 = shot.get("base64") if isinstance(shot, dict) else None
+                    shot_bytes = (len(shot_b64) * 3) // 4 if isinstance(shot_b64, str) else None
+                    timings = {"capture_ms": capture_ms}
+                    if shot_bytes is not None:
+                        timings["bytes"] = shot_bytes
+                    observed["timings"] = timings
                 except BrowserError as exc:
                     observed["screenshot_error"] = {"code": exc.code, "message": str(exc)}
             return observed
@@ -1066,7 +1079,11 @@ class BrowserManager:
             from playwright.async_api import TimeoutError as PictureLate
 
             try:
-                result["screenshot"] = await self._screenshot(record, detail=detail)
+                shot = await self._screenshot(record, detail=detail)
+                shot_timings = shot.pop("timings", None)
+                result["screenshot"] = shot
+                if isinstance(shot_timings, dict):
+                    result["timings"] = shot_timings
             except (PictureLate, TimeoutError):
                 # The text and elements already read are worth having when the picture is late.
                 # Any other failure, such as a page that closed meanwhile, is the observation's own.
@@ -1135,6 +1152,8 @@ class BrowserManager:
                     self.state_dir, self._extension_command, target, action, params
                 )
             else:
+                if action == "screenshot" and "detail" in params:
+                    self._normalize_detail(params.get("detail"))
                 params = {
                     **{k: target[k] for k in ("observed_activity", "page_document") if k in target},
                     **params,
@@ -1389,9 +1408,7 @@ class BrowserManager:
                 await asyncio.sleep(min(timeout, 1000) / 1000)
             return None
         if action == "screenshot":
-            shot_detail = p.get("detail") or "inspect"
-            if shot_detail not in {"fast", "inspect"}:
-                raise BrowserError("invalid_request", "detail must be 'fast' or 'inspect'.", outcome="not_started")
+            shot_detail = self._normalize_detail(p.get("detail") if "detail" in p else None)
             return await self._screenshot(record, full_page=bool(p.get("full_page", False)), detail=shot_detail)
         if action == "tabs":
             return [t for t in self.targets() if t["browser_id"] == record.browser_id]

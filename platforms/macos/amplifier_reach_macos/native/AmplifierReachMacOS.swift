@@ -531,11 +531,11 @@ func inputApplicationFrontmost(_ pid: pid_t, _ initial: UInt64, _ human: Double)
     }
     return frontmost
 }
-func check(_ initial: UInt64, _ human: Double, target: [String: Any], foreground: Bool = true) throws {
+func check(_ initial: UInt64, _ human: Double, target: [String: Any], foreground: Bool = true, staleOnMissing: Bool = false) throws {
     try checkInterruption(initial,human)
     // AX messaging can wait on the target application. Do not hold the input
     // state lock: a person or Stop must still be able to release held input.
-    let row = try selected(target)
+    let row = staleOnMissing ? try selectedForAction(target) : try selected(target)
     if foreground {
         let pid = pid_t(row[kCGWindowOwnerPID as String] as? Int ?? 0)
         let app = AXUIElementCreateApplication(pid)
@@ -561,7 +561,7 @@ func native<T>(_ target: [String: Any], admitted: UInt64, _ body: (UInt64, Doubl
     inputLock.lock(); defer { inputLock.unlock() }
     guard locked({ generation == admitted }) else { throw Failure("Action cancelled while queued") }
     let initial=admitted; let human=locked { lastHuman }
-    let row = try selected(target)
+    let row = try selectedForAction(target)
     let ax = try axWindow(row)
     let currentActivity = activity(target)
     guard (currentActivity["desktop_idle_seconds"] as? Double ?? 0) >= 1 else {
@@ -579,7 +579,7 @@ func native<T>(_ target: [String: Any], admitted: UInt64, _ body: (UInt64, Doubl
     if try !inputApplicationFrontmost(app.processIdentifier,initial,human) {
         guard app.activate(options:[]) else { throw Failure("macOS could not activate the selected process; input was not sent") }
         for _ in 0..<100 {
-            try check(initial,human,target:target,foreground:false)
+            try check(initial,human,target:target,foreground:false,staleOnMissing:true)
             if try inputApplicationFrontmost(app.processIdentifier,initial,human) { break }
             Thread.sleep(forTimeInterval:0.01)
         }
@@ -1479,10 +1479,13 @@ func inputPause(until deadline: Double, initial: UInt64, human: Double) throws {
 func boundedAction(_ target: [String: Any], row: [String: Any], name: String,
                    params: [String: Any], options: BoundedInput, admitted: UInt64) throws -> [String: Any] {
     let endTarget = params["end_target"] as? [String: Any]
-    let endRow = try endTarget.map { try selected($0) } ?? row
+    let endRow = try endTarget.map { try selectedForAction($0) } ?? row
+    let mouse = name == "drag" || params["kind"] as? String == "mouse"
+    if mouse, let endTarget {
+        try checkWindowSizeMatches(endRow, target: endTarget)
+    }
     try guardDeniedInput(row, options.denylist)
     try guardDeniedInput(endRow, options.denylist)
-    let mouse = name == "drag" || params["kind"] as? String == "mouse"
     let origin = params["origin"] as? [String: Any] ?? params
     let start = try mouse ? boundedPoint(
         origin, row: row, display: options.displaySpace,
@@ -1531,14 +1534,37 @@ func boundedAction(_ target: [String: Any], row: [String: Any], name: String,
         throw Failure("Bounded input requires physical-input monitoring; no input sent", code: "unsupported")
     }
     return try native(target, admitted: admitted) { initial, human in
+        var inputEmitted = false
         func guardTargets() throws {
             try checkInterruption(initial, human)
-            let current = try selected(target)
-            guard bounds(current) == bounds(row) else { throw Failure("Source window moved; re-observe") }
+            let current = inputEmitted ? try selected(target) : try selectedForAction(target)
+            if bounds(current) != bounds(row) {
+                if !inputEmitted {
+                    let resized = abs(Double(bounds(current).width - bounds(row).width)) > 2.0
+                        || abs(Double(bounds(current).height - bounds(row).height)) > 2.0
+                    throw Failure(
+                        "Source window changed geometry; re-observe",
+                        code: "stale_observation",
+                        details: ["effect": "none", "reason": resized ? "window_resized" : "window_moved"]
+                    )
+                }
+                throw Failure("Source window moved; re-observe")
+            }
             try guardDeniedInput(current, options.denylist)
             if let endTarget {
-                let currentEnd = try selected(endTarget)
-                guard bounds(currentEnd) == bounds(endRow) else { throw Failure("Destination window moved; re-observe") }
+                let currentEnd = inputEmitted ? try selected(endTarget) : try selectedForAction(endTarget)
+                if bounds(currentEnd) != bounds(endRow) {
+                    if !inputEmitted {
+                        let resized = abs(Double(bounds(currentEnd).width - bounds(endRow).width)) > 2.0
+                            || abs(Double(bounds(currentEnd).height - bounds(endRow).height)) > 2.0
+                        throw Failure(
+                            "Destination window changed geometry; re-observe",
+                            code: "stale_observation",
+                            details: ["effect": "none", "reason": resized ? "window_resized" : "window_moved"]
+                        )
+                    }
+                    throw Failure("Destination window moved; re-observe")
+                }
                 try guardDeniedInput(currentEnd, options.denylist)
             }
             try guardPathDenylist()
@@ -1547,11 +1573,19 @@ func boundedAction(_ target: [String: Any], row: [String: Any], name: String,
         try guardTargets()
         if mouse {
             guard pointerHitsWindow(start, row: row, window: try axWindow(row)) else {
-                throw Failure("Source window is not the pointer recipient; no input sent")
+                throw Failure(
+                    "Source window is not the pointer recipient; no input sent",
+                    code: "stale_observation",
+                    details: ["effect": "none", "reason": "target_occluded"]
+                )
             }
             if endTarget != nil {
                 guard pointerHitsWindow(end, row: endRow, window: try axWindow(endRow)) else {
-                    throw Failure("Destination window is covered; no input sent")
+                    throw Failure(
+                        "Destination window is covered; no input sent",
+                        code: "stale_observation",
+                        details: ["effect": "none", "reason": "target_occluded"]
+                    )
                 }
             }
         }
@@ -1562,13 +1596,14 @@ func boundedAction(_ target: [String: Any], row: [String: Any], name: String,
             try locked {
                 try checkLease(lease, initial, human)
                 if mouse && options.tolerance > 0 { pointerJitter = PointerJitter(anchor: start, tolerance: options.tolerance) }
-                for code in codes { try keyEvent(code, down: true, flags: flags) }
+                for code in codes { inputEmitted = true; try keyEvent(code, down: true, flags: flags) }
                 if mouse {
                     guard let down = CGEvent(mouseEventSource: nil, mouseType: number == 1 ? .rightMouseDown : .leftMouseDown,
                                              mouseCursorPosition: start, mouseButton: button) else { throw Failure("Cannot create pointer event") }
                     down.flags = flags
+                    inputEmitted = true
                     heldButtons.insert(number); emit(down)
-                } else if !codes.contains(heldKey!) { try keyEvent(heldKey!, down: true, flags: flags) }
+                } else if !codes.contains(heldKey!) { inputEmitted = true; try keyEvent(heldKey!, down: true, flags: flags) }
             }
             if name == "drag" {
                 for index in 1..<path.count {
@@ -1610,7 +1645,10 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
     if boundedInputRequested(name, params) {
         let options = try BoundedInput(name, params)
         let row = try selectedForAction(target)
-        try checkWindowSizeMatches(row, target: target)
+        let isMouseBounded = name == "drag" || params["kind"] as? String == "mouse"
+        if isMouseBounded {
+            try checkWindowSizeMatches(row, target: target)
+        }
         return try boundedAction(target, row: row, name: name, params: params, options: options, admitted: admitted)
     }
     if name == "clipboard_read" {
@@ -1630,7 +1668,10 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
         return ["status":"dispatched","delivery":"launch-services"]
     }
     let row = try selectedForAction(target)
-    try checkWindowSizeMatches(row, target: target)
+    let isPointerAction = ["click", "double_click", "right_click", "move", "hover", "drag", "scroll"].contains(name)
+    if isPointerAction {
+        try checkWindowSizeMatches(row, target: target)
+    }
     if name == "accessibility" || name == "set_value" {
         guard let ref = params["ref"] as? String, let entry = locked({ references[ref] }), entry.1 == targetID(target) else { throw Failure("Stale Accessibility reference; observe the selected window again") }
         var pid: pid_t = 0
@@ -1663,19 +1704,14 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
     return try native(target, admitted: admitted) { initial,human in
         var inputEmitted = false
         func guardInput(_ phase: String = "native input") throws {
-            do { try check(initial,human,target:target) }
+            do { try check(initial,human,target:target,staleOnMissing:!inputEmitted) }
             catch let failure as Failure {
                 if failure.code != nil { throw failure }
                 throw Failure("\(phase): \(failure)")
             } catch {
                 throw Failure("\(phase): \(error)")
             }
-            let currentRow: [String: Any]
-            do {
-                currentRow = try selected(target)
-            } catch let failure as Failure where failure.code == nil && !inputEmitted {
-                throw Failure(failure.description, code: "stale_observation", details: ["effect": "none", "reason": "window_closed"])
-            }
+            let currentRow = inputEmitted ? try selected(target) : try selectedForAction(target)
             if bounds(currentRow) != bounds(row) {
                 if !inputEmitted {
                     let resized = abs(Double(bounds(currentRow).width - bounds(row).width)) > 2.0
