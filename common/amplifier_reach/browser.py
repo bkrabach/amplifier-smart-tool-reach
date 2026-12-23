@@ -27,6 +27,41 @@ from typing import Any
 from urllib.parse import urlsplit
 
 
+def _image_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Return (width, height) for PNG or JPEG bytes using stdlib only."""
+    if len(data) >= 24 and data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return struct.unpack(">II", data[16:24])
+    if len(data) >= 4 and data[:2] == b"\xff\xd8":
+        i = 2
+        n = len(data)
+        while i + 1 < n:
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and data[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = data[i]
+            i += 1
+            if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                continue
+            if i + 2 > n:
+                break
+            seg_len = struct.unpack(">H", data[i : i + 2])[0]
+            if seg_len < 2 or i + seg_len > n:
+                break
+            if marker in {
+                0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+            } and seg_len >= 7:
+                height, width = struct.unpack(">HH", data[i + 3 : i + 7])
+                return (width, height)
+            i += seg_len
+    return None
+
+
+
 def installed_edge() -> str | None:
     """Find installed stable Edge without downloading a browser or changing it."""
     if sys.platform == "win32":
@@ -925,9 +960,25 @@ class BrowserManager:
             "generation": record.epoch,
         }
 
-    async def _screenshot(self, record: _Page, *, full_page: bool = False) -> dict:
-        data = await record.page.screenshot(type="png", full_page=full_page)
-        width, height = struct.unpack(">II", data[16:24])
+    async def _screenshot(self, record: _Page, *, full_page: bool = False, detail: str = "inspect") -> dict:
+        fast = detail == "fast"
+        t0 = time.monotonic()
+        if fast:
+            try:
+                data = await record.page.screenshot(type="jpeg", quality=80, scale="css", full_page=full_page)
+                media_type = "image/jpeg"
+            except TypeError:
+                # Older/mocked Playwright page doubles may not accept scale/quality kwargs.
+                data = await record.page.screenshot(type="jpeg", full_page=full_page)
+                media_type = "image/jpeg"
+        else:
+            data = await record.page.screenshot(type="png", full_page=full_page)
+            media_type = "image/png"
+        total_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        dims = _image_dimensions(data)
+        if dims is None:
+            raise BrowserError("screenshot_failed", "Could not decode screenshot dimensions.")
+        width, height = dims
         geometry = await record.page.evaluate("""() => ({viewport_width:innerWidth,viewport_height:innerHeight,
             device_scale_factor:devicePixelRatio,scroll_x:scrollX,scroll_y:scrollY,
             document_width:Math.max(document.documentElement.scrollWidth,innerWidth),
@@ -946,7 +997,7 @@ class BrowserManager:
             screenshot_scale_y=height / rect["height"],
         )
         return {
-            "media_type": "image/png",
+            "media_type": media_type,
             "base64": base64.b64encode(data).decode(),
             "width": width,
             "height": height,
@@ -954,9 +1005,11 @@ class BrowserManager:
             "coordinate_space": "CSS viewport pixels",
             "full_page": full_page,
             "geometry": geometry,
+            "timings": {"total_ms": total_ms, "bytes": len(data)},
         }
 
-    async def observe(self, target: dict, screenshot: bool = True, **params) -> dict:
+    async def observe(self, target: dict, screenshot: bool = True, *, detail: str | None = None, **params) -> dict:
+        effective_detail = detail or "inspect"
         if target.get("route") == "browser_extension" or target.get("profile_id"):
             if target.get("tab_id") is None:
                 raise BrowserError(
@@ -974,15 +1027,16 @@ class BrowserManager:
             observed = {"status": "completed", "route": "browser_extension", "target": updated, **result}
             if screenshot:
                 try:
-                    observed["screenshot"] = await self._extension_command("screenshot", updated, {})
+                    shot_params = {"detail": effective_detail} if effective_detail != "inspect" else {}
+                    observed["screenshot"] = await self._extension_command("screenshot", updated, shot_params)
                 except BrowserError as exc:
                     observed["screenshot_error"] = {"code": exc.code, "message": str(exc)}
             return observed
         record = self._resolve(target)
         async with record.lock:
-            return await self._observe(record, screenshot, params)
+            return await self._observe(record, screenshot, params, detail=effective_detail)
 
-    async def _observe(self, record: _Page, screenshot: bool, params: dict) -> dict:
+    async def _observe(self, record: _Page, screenshot: bool, params: dict, *, detail: str = "inspect") -> dict:
         """Capture under the caller's page lock, including refresh-before-replan."""
         await self.activity(self._target(record))
         observed_activity, observed_epoch = record.last_activity, record.epoch
@@ -1012,7 +1066,7 @@ class BrowserManager:
             from playwright.async_api import TimeoutError as PictureLate
 
             try:
-                result["screenshot"] = await self._screenshot(record)
+                result["screenshot"] = await self._screenshot(record, detail=detail)
             except (PictureLate, TimeoutError):
                 # The text and elements already read are worth having when the picture is late.
                 # Any other failure, such as a page that closed meanwhile, is the observation's own.
@@ -1335,7 +1389,10 @@ class BrowserManager:
                 await asyncio.sleep(min(timeout, 1000) / 1000)
             return None
         if action == "screenshot":
-            return await self._screenshot(record, full_page=bool(p.get("full_page", False)))
+            shot_detail = p.get("detail") or "inspect"
+            if shot_detail not in {"fast", "inspect"}:
+                raise BrowserError("invalid_request", "detail must be 'fast' or 'inspect'.", outcome="not_started")
+            return await self._screenshot(record, full_page=bool(p.get("full_page", False)), detail=shot_detail)
         if action == "tabs":
             return [t for t in self.targets() if t["browser_id"] == record.browser_id]
         if action == "new_tab":
@@ -1524,8 +1581,9 @@ class BrowserManager:
                 }
             if command == "screenshot" and result.get("base64"):
                 data = base64.b64decode(result["base64"])
-                if data.startswith(b"\x89PNG"):
-                    result["width"], result["height"] = struct.unpack(">II", data[16:24])
+                dims = _image_dimensions(data)
+                if dims is not None:
+                    result["width"], result["height"] = dims
                 result["coordinate_space"] = "CSS viewport pixels"
                 geometry = result.setdefault("geometry", {})
                 rect = geometry.get("target_rect")

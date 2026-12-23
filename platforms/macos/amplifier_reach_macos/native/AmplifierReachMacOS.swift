@@ -55,7 +55,12 @@ var references: [String: (AXUIElement, String)] = [:]
 struct Failure: Error, CustomStringConvertible {
     let description: String
     let code: String?
-    init(_ message: String, code: String? = nil) { description = message; self.code = code }
+    let details: [String: Any]?
+    init(_ message: String, code: String? = nil, details: [String: Any]? = nil) {
+        description = message
+        self.code = code
+        self.details = details
+    }
 }
 func locked<T>(_ body: () throws -> T) rethrows -> T {
     stateLock.lock(); defer { stateLock.unlock() }; return try body()
@@ -106,6 +111,60 @@ func selected(_ target: [String: Any]) throws -> [String: Any] {
         }
     }
     return row
+}
+func selectedForAction(_ target: [String: Any]) throws -> [String: Any] {
+    do {
+        return try selected(target)
+    } catch let failure as Failure where failure.code == nil {
+        throw Failure(failure.description, code: "stale_observation", details: ["effect": "none", "reason": "window_closed"])
+    }
+}
+func checkWindowSizeMatches(_ row: [String: Any], target: [String: Any]) throws {
+    guard let geom = target["geometry"] as? [String: Any],
+          let expectedWidth = (geom["width"] as? NSNumber)?.doubleValue,
+          let expectedHeight = (geom["height"] as? NSNumber)?.doubleValue,
+          expectedWidth.isFinite, expectedHeight.isFinite, expectedWidth > 0, expectedHeight > 0 else {
+        return
+    }
+    let current = bounds(row)
+    if abs(Double(current.width) - expectedWidth) > 2.0 || abs(Double(current.height) - expectedHeight) > 2.0 {
+        throw Failure(
+            "Selected window resized since last observation; re-observe before continuing",
+            code: "stale_observation",
+            details: ["effect": "none", "reason": "window_resized"]
+        )
+    }
+}
+func currentCursor() -> [String: Any]? {
+    guard let point = CGEvent(source: nil)?.location, point.x.isFinite, point.y.isFinite else { return nil }
+    var cursor: [String: Any] = ["x": Double(point.x), "y": Double(point.y)]
+    let displays = displayRecords()
+    if let display = displays.first(where: { $0.frame.contains(point) }) {
+        cursor["display_id"] = Int(display.displayID)
+    }
+    return cursor
+}
+func fastPixelDimensions(logicalSize: CGSize, maxEdge: Double = 1440.0) -> (width: Int, height: Int) {
+    let w = max(1.0, Double(logicalSize.width))
+    let h = max(1.0, Double(logicalSize.height))
+    let longest = max(w, h)
+    let ratio = longest > maxEdge ? (maxEdge / longest) : 1.0
+    return (max(1, Int((w * ratio).rounded())), max(1, Int((h * ratio).rounded())))
+}
+func configureCaptureSize(_ cfg: SCStreamConfiguration, logicalSize: CGSize, scale: Double, fast: Bool) {
+    if fast {
+        let dims = fastPixelDimensions(logicalSize: logicalSize)
+        cfg.width = dims.width
+        cfg.height = dims.height
+        cfg.scalesToFit = true
+        return
+    }
+    cfg.width = max(1, Int((logicalSize.width * CGFloat(scale)).rounded()))
+    cfg.height = max(1, Int((logicalSize.height * CGFloat(scale)).rounded()))
+    cfg.scalesToFit = false
+}
+func msElapsed(since start: Double) -> Double {
+    return ((now() - start) * 1000.0 * 100.0).rounded() / 100.0
 }
 // The window server's number for an Accessibility window: the one exact tie between
 // the two views of a window. Apple does not publish this call. It is looked up at
@@ -623,6 +682,38 @@ func encodePNG(_ image: CGImage) throws -> Data {
     }
     return data as Data
 }
+func encodeJPEG(_ image: CGImage, quality: Double = 0.80, flattenOpaque: Bool = false) throws -> Data {
+    var source = image
+    if flattenOpaque {
+        let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        if let ctx = CGContext(
+            data: nil,
+            width: image.width,
+            height: image.height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) {
+            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            if let flattened = ctx.makeImage() {
+                source = flattened
+            }
+        }
+    }
+    let data = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, "public.jpeg" as CFString, 1, nil) else {
+        throw Failure("Cannot create in-memory JPEG encoder")
+    }
+    let options = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+    CGImageDestinationAddImage(destination, source, options)
+    guard CGImageDestinationFinalize(destination) else {
+        throw Failure("In-memory JPEG encoding failed")
+    }
+    return data as Data
+}
 func encodeTIFF(_ image: CGImage) throws -> Data {
     let rep = NSBitmapImageRep(cgImage: image)
     guard let data = rep.tiffRepresentation(using: .lzw, factor: 0.0), !data.isEmpty else {
@@ -949,7 +1040,8 @@ func captureDisplayOrRegionImage(
     captureOrigin: CGRect,
     isRegion: Bool,
     excludeWindowIDs: Set<Int>,
-    denylist: [String]
+    denylist: [String],
+    fast: Bool = false
 ) throws -> (image: CGImage, excludedIDs: [Int], denylistExcludedCount: Int) {
     guard #available(macOS 14.0, *) else {
         throw Failure("ScreenCaptureKit display/region capture requires macOS 14.0 or newer", code: "unsupported")
@@ -991,15 +1083,14 @@ func captureDisplayOrRegionImage(
                 height: captureOrigin.height
             )
         }
-        cfg.width = max(1, Int((captureOrigin.width * CGFloat(displayScale)).rounded()))
-        cfg.height = max(1, Int((captureOrigin.height * CGFloat(displayScale)).rounded()))
+        configureCaptureSize(cfg, logicalSize: captureOrigin.size, scale: displayScale, fast: fast)
         cfg.showsCursor = false
-        cfg.scalesToFit = false
         let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
         return (cgImage, excludedNumbers, deniedCount)
     }
 }
-func observeDisplayOrRegion(_ target: [String: Any], kind: String, screenshot: Bool, excludeWindowIDs: Set<Int>, denylist: [String]) throws -> [String: Any] {
+func observeDisplayOrRegion(_ target: [String: Any], kind: String, screenshot: Bool, detail: String, excludeWindowIDs: Set<Int>, denylist: [String]) throws -> [String: Any] {
+    let t0 = now()
     let (displayInfo, captureOrigin) = try resolveDisplayOrRegion(target, kind: kind)
     var result: [String: Any] = [
         "target": target,
@@ -1011,24 +1102,34 @@ func observeDisplayOrRegion(_ target: [String: Any], kind: String, screenshot: B
         "scale": displayInfo.scale,
         "secure_input_active": IsSecureEventInputEnabled(),
     ]
+    if let cursor = currentCursor() {
+        result["cursor"] = cursor
+    }
     if !screenshot {
         result["excluded_window_ids"] = Array(excludeWindowIDs).sorted()
         result["denylist_excluded_count"] = 0
+        result["timings"] = ["total_ms": msElapsed(since: t0)]
         return result
     }
+    let fast = (detail == "fast")
     let displayScale = displayInfo.scale
+    let tCap = now()
     let (image, excludedIDs, denylistExcludedCount) = try captureDisplayOrRegionImage(
         displayInfo: displayInfo,
         captureOrigin: captureOrigin,
         isRegion: kind == "region",
         excludeWindowIDs: excludeWindowIDs,
-        denylist: denylist
+        denylist: denylist,
+        fast: fast
     )
-    let bytes = try encodePNG(image)
+    let captureMs = msElapsed(since: tCap)
+    let tEnc = now()
+    let bytes = fast ? try encodeJPEG(image, quality: 0.80, flattenOpaque: false) : try encodePNG(image)
+    let encodeMs = msElapsed(since: tEnc)
     result["excluded_window_ids"] = excludedIDs
     result["denylist_excluded_count"] = denylistExcludedCount
     result["screenshot"] = [
-        "mime_type": "image/png",
+        "mime_type": fast ? "image/jpeg" : "image/png",
         "base64": bytes.base64EncodedString(),
         "width": image.width,
         "height": image.height,
@@ -1040,11 +1141,17 @@ func observeDisplayOrRegion(_ target: [String: Any], kind: String, screenshot: B
         "excluded_window_ids": excludedIDs,
         "denylist_excluded_count": denylistExcludedCount,
     ]
+    result["timings"] = [
+        "capture_ms": captureMs,
+        "encode_ms": encodeMs,
+        "bytes": bytes.count,
+        "total_ms": msElapsed(since: t0),
+    ]
     return result
 }
-func captureWindow(_ windowNumberInt: Int, rowBounds: CGRect, scale: Double) throws -> CGImage {
+func captureWindow(_ windowNumberInt: Int, rowBounds: CGRect, scale: Double, fast: Bool = false) throws -> (image: CGImage, usedScreenCaptureKit: Bool) {
     if #available(macOS 14.0, *) {
-        return try captureWithScreenCaptureKit {
+        let image: CGImage = try captureWithScreenCaptureKit {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             guard let scWin = content.windows.first(where: { Int($0.windowID) == windowNumberInt }) else {
                 throw Failure("Window capture failed; the window may be minimized, protected, or unavailable")
@@ -1054,12 +1161,11 @@ func captureWindow(_ windowNumberInt: Int, rowBounds: CGRect, scale: Double) thr
             let rect = filter.contentRect.width > 0 && filter.contentRect.height > 0 ? filter.contentRect : rowBounds
             let pixelScale = max(1.0, Double(filter.pointPixelScale))
             let effectiveScale = pixelScale > 1.0 ? pixelScale : scale
-            cfg.width = max(1, Int((rect.width * CGFloat(effectiveScale)).rounded()))
-            cfg.height = max(1, Int((rect.height * CGFloat(effectiveScale)).rounded()))
+            configureCaptureSize(cfg, logicalSize: rect.size, scale: effectiveScale, fast: fast)
             cfg.showsCursor = false
-            cfg.scalesToFit = false
             return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
         }
+        return (image, true)
     } else {
         // macOS 13 predates SCScreenshotManager. Preserve its existing window
         // capture route and never leave the private temporary PNG behind.
@@ -1078,17 +1184,22 @@ func captureWindow(_ windowNumberInt: Int, rowBounds: CGRect, scale: Double) thr
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw Failure("Window capture failed; check Screen Recording permission and window availability")
         }
-        return image
+        return (image, false)
     }
 }
 func observe(_ target: [String: Any], params: [String: Any]) throws -> [String: Any] {
+    let t0 = now()
     let screenshot = params["screenshot"] as? Bool ?? true
     let wantAccessibility = params["accessibility"] as? Bool ?? true
+    let detail = params["detail"] as? String ?? "inspect"
+    guard detail == "fast" || detail == "inspect" else {
+        throw Failure("detail must be 'fast' or 'inspect'", code: "invalid_request", details: ["effect": "none"])
+    }
     let excludeWindowIDs = parseExcludeWindowIDs(params)
     let denylist = parseDenylist(params)
     let kind = target["kind"] as? String ?? "window"
     if kind == "display" || kind == "region" {
-        return try observeDisplayOrRegion(target, kind: kind, screenshot: screenshot, excludeWindowIDs: excludeWindowIDs, denylist: denylist)
+        return try observeDisplayOrRegion(target, kind: kind, screenshot: screenshot, detail: detail, excludeWindowIDs: excludeWindowIDs, denylist: denylist)
     }
     let row = try selected(target)
     let ownerName = row[kCGWindowOwnerName as String] as? String ?? ""
@@ -1104,8 +1215,10 @@ func observe(_ target: [String: Any], params: [String: Any]) throws -> [String: 
     locked { references = references.filter { $0.value.1 != id } }
     let rowBounds = bounds(row)
     let displayInfo = displayForRect(rowBounds, in: displayRecords())
+    var refreshedTarget = target
+    refreshedTarget["geometry"] = rectJSON(rowBounds)
     var result: [String: Any] = [
-        "target": target,
+        "target": refreshedTarget,
         "observed_at": ISO8601DateFormatter().string(from: Date()),
         "geometry": rectJSON(rowBounds),
         "coordinate_space": "global-screen-points",
@@ -1116,22 +1229,32 @@ func observe(_ target: [String: Any], params: [String: Any]) throws -> [String: 
         result["display_id"] = Int(displayInfo.displayID)
         result["scale"] = displayInfo.scale
     }
+    if let cursor = currentCursor() {
+        result["cursor"] = cursor
+    }
     if wantAccessibility {
         var count = 0
         do { result["accessibility"] = tree(try axWindow(row), target: id, depth: 0, count: &count) }
         catch { result["accessibility_error"] = String(describing: error) }
     }
+    var timings: [String: Any] = [:]
     if screenshot {
         guard CGPreflightScreenCaptureAccess() else {
             throw Failure("Screen Recording access is missing. Enable Amplifier Reach in System Settings > Privacy & Security > Screen Recording")
         }
         let scale = displayInfo?.scale ?? 1.0
-        let image = try captureWindow(windowNumberInt, rowBounds: rowBounds, scale: scale)
-        let bytes = try encodePNG(image)
+        let wantFast = (detail == "fast")
+        let tCap = now()
+        let (image, usedSCK) = try captureWindow(windowNumberInt, rowBounds: rowBounds, scale: scale, fast: wantFast)
+        let captureMs = msElapsed(since: tCap)
+        let useJPEG = wantFast && usedSCK
+        let tEnc = now()
+        let bytes = useJPEG ? try encodeJPEG(image, quality: 0.80, flattenOpaque: true) : try encodePNG(image)
+        let encodeMs = msElapsed(since: tEnc)
         let current = try selected(target)
         guard bounds(current) == rowBounds else { throw Failure("Window moved during capture; observe again") }
         result["screenshot"] = [
-            "mime_type": "image/png",
+            "mime_type": useJPEG ? "image/jpeg" : "image/png",
             "base64": bytes.base64EncodedString(),
             "width": image.width,
             "height": image.height,
@@ -1139,7 +1262,12 @@ func observe(_ target: [String: Any], params: [String: Any]) throws -> [String: 
             "scale_y": Double(image.height) / Double(rowBounds.height),
             "origin": rectJSON(rowBounds),
         ]
+        timings["capture_ms"] = captureMs
+        timings["encode_ms"] = encodeMs
+        timings["bytes"] = bytes.count
     }
+    timings["total_ms"] = msElapsed(since: t0)
+    result["timings"] = timings
     return result
 }
 func clipboardCapture(_ target: [String: Any], params: [String: Any], admitted: UInt64) throws -> [String: Any] {
@@ -1196,7 +1324,7 @@ func clipboardCapture(_ target: [String: Any], params: [String: Any], admitted: 
     let rowBounds = bounds(row)
     let displayInfo = displayForRect(rowBounds, in: displayRecords())
     let scale = displayInfo?.scale ?? 1.0
-    let image = try captureWindow(windowNumberInt, rowBounds: rowBounds, scale: scale)
+    let (image, _) = try captureWindow(windowNumberInt, rowBounds: rowBounds, scale: scale)
     let current = try selected(target)
     guard bounds(current) == rowBounds else {
         throw Failure("Window moved during capture; observe and retry")
@@ -1481,7 +1609,9 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
     // app. All legacy calls retain their owning backend's original semantics.
     if boundedInputRequested(name, params) {
         let options = try BoundedInput(name, params)
-        return try boundedAction(target, row: selected(target), name: name, params: params, options: options, admitted: admitted)
+        let row = try selectedForAction(target)
+        try checkWindowSizeMatches(row, target: target)
+        return try boundedAction(target, row: row, name: name, params: params, options: options, admitted: admitted)
     }
     if name == "clipboard_read" {
         return try clipboardRead()
@@ -1499,7 +1629,8 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
         guard process.terminationStatus == 0 else { throw Failure("App could not be opened") }
         return ["status":"dispatched","delivery":"launch-services"]
     }
-    let row = try selected(target)
+    let row = try selectedForAction(target)
+    try checkWindowSizeMatches(row, target: target)
     if name == "accessibility" || name == "set_value" {
         guard let ref = params["ref"] as? String, let entry = locked({ references[ref] }), entry.1 == targetID(target) else { throw Failure("Stale Accessibility reference; observe the selected window again") }
         var pid: pid_t = 0
@@ -1530,10 +1661,33 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
         return ["status":"dispatched","delivery":"accessibility","target":target]
     }
     return try native(target, admitted: admitted) { initial,human in
+        var inputEmitted = false
         func guardInput(_ phase: String = "native input") throws {
             do { try check(initial,human,target:target) }
-            catch { throw Failure("\(phase): \(error)") }
-            guard bounds(try selected(target)) == bounds(row) else { throw Failure("Selected window moved; re-observe before continuing") }
+            catch let failure as Failure {
+                if failure.code != nil { throw failure }
+                throw Failure("\(phase): \(failure)")
+            } catch {
+                throw Failure("\(phase): \(error)")
+            }
+            let currentRow: [String: Any]
+            do {
+                currentRow = try selected(target)
+            } catch let failure as Failure where failure.code == nil && !inputEmitted {
+                throw Failure(failure.description, code: "stale_observation", details: ["effect": "none", "reason": "window_closed"])
+            }
+            if bounds(currentRow) != bounds(row) {
+                if !inputEmitted {
+                    let resized = abs(Double(bounds(currentRow).width - bounds(row).width)) > 2.0
+                        || abs(Double(bounds(currentRow).height - bounds(row).height)) > 2.0
+                    throw Failure(
+                        "Selected window changed geometry; re-observe before continuing",
+                        code: "stale_observation",
+                        details: ["effect": "none", "reason": resized ? "window_resized" : "window_moved"]
+                    )
+                }
+                throw Failure("Selected window moved; re-observe before continuing")
+            }
         }
         if name == "keys" || name == "key" {
             let chord = params["keys"] as? String ?? (params["keys"] as? [String])?.joined(separator:"+") ?? params["key"] as? String ?? ""
@@ -1542,8 +1696,8 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
             guard (1...100).contains(repetitions) else { throw Failure("repeat must be between 1 and 100") }
             for _ in 0..<repetitions {
                 try guardInput("before key chord")
-                for modifier in modifiers { try guardInput("before modifier down"); try keyEvent(modifier,down:true,flags:flags) }
-                try guardInput("before key down"); try keyEvent(code,down:true,flags:flags)
+                for modifier in modifiers { try guardInput("before modifier down"); inputEmitted = true; try keyEvent(modifier,down:true,flags:flags) }
+                try guardInput("before key down"); inputEmitted = true; try keyEvent(code,down:true,flags:flags)
                 Thread.sleep(forTimeInterval:0.02)
                 // Mandatory release cannot wait for an AX query on the receiving app.
                 try keyEvent(code,down:false,flags:flags)
@@ -1558,6 +1712,7 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
                 guard let down = CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:true), let up = CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:false) else { throw Failure("Cannot create native text events") }
                 down.keyboardSetUnicodeString(stringLength:units.count,unicodeString:&units)
                 up.keyboardSetUnicodeString(stringLength:units.count,unicodeString:&units)
+                inputEmitted = true
                 locked { heldKeys.insert(0); emit(down) }
                 locked { if heldKeys.remove(0) != nil { emit(up) } }
             }
@@ -1583,13 +1738,20 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
             }
             func guardPointer(_ at: CGPoint) throws {
                 guard try pointerMatches(at) else {
+                    if !inputEmitted {
+                        throw Failure(
+                            "Selected window is not the pointer recipient at this position; pointer input was not sent",
+                            code: "stale_observation",
+                            details: ["effect": "none", "reason": "target_occluded"]
+                        )
+                    }
                     throw Failure("Selected window is not the pointer recipient at this position; input was stopped")
                 }
             }
             if try !pointerMatches(p) {
                 try checkInterruption(initial,human)
                 guard AXUIElementPerformAction(selectedWindow,kAXRaiseAction as CFString) == .success else {
-                    throw Failure("Selected window could not be raised; pointer input was not sent")
+                    throw Failure("Selected window could not be raised; pointer input was not sent", code: "stale_observation", details: ["effect": "none", "reason": "target_occluded"])
                 }
                 var ready=false
                 let deadline=now()+1
@@ -1598,13 +1760,14 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
                     if try pointerMatches(p) { ready=true;break }
                     Thread.sleep(forTimeInterval:0.01)
                 }
-                guard ready else { throw Failure("Selected window is covered at the requested point; pointer input was not sent") }
+                guard ready else { throw Failure("Selected window is covered at the requested point; pointer input was not sent", code: "stale_observation", details: ["effect": "none", "reason": "target_occluded"]) }
             }
             try guardPointer(p)
-            for modifier in mouseModifiers { try guardInput(); try keyEvent(modifier,down:true,flags:mouseFlags) }
+            for modifier in mouseModifiers { try guardInput(); inputEmitted = true; try keyEvent(modifier,down:true,flags:mouseFlags) }
             defer { for modifier in mouseModifiers.reversed() { try? keyEvent(modifier,down:false) } }
             if name == "hover" || name == "move" {
                 guard let event=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:p,mouseButton:.left) else { throw Failure("Cannot create native pointer event") }
+                inputEmitted = true
                 event.flags=mouseFlags; emit(event)
             } else if name == "scroll" {
                 let unit = params["unit"] as? String ?? "pixels"
@@ -1626,6 +1789,7 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
                       let event = CGEvent(scrollWheelEvent2Source:nil,units:unit == "pixels" ? .pixel : .line,wheelCount:2,wheel1:Int32(-dy.rounded()),wheel2:Int32(-dx.rounded()),wheel3:0) else { throw Failure("Invalid scroll delta") }
                 // Establish the hover recipient before posting a wheel event.
                 guard let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:p,mouseButton:.left) else { throw Failure("Cannot create native pointer event") }
+                inputEmitted = true
                 move.flags=mouseFlags; emit(move)
                 try guardPointer(p)
                 event.location=p; event.flags=mouseFlags; emit(event)
@@ -1643,6 +1807,7 @@ func action(_ target: [String: Any], name: String, params: [String: Any], admitt
                     guard let down=CGEvent(mouseEventSource:nil,mouseType:downType,mouseCursorPosition:p,mouseButton:button) else { throw Failure("Cannot create pointer event") }
                     down.flags=mouseFlags
                     down.setIntegerValueField(.mouseEventClickState,value:Int64(n))
+                    inputEmitted = true
                     locked { heldButtons.insert(number); emit(down) }
                     var destination=p
                     if name == "drag" {
@@ -1787,7 +1952,10 @@ DispatchQueue.global(qos:.userInitiated).async {
             do { reply(["id":id,"result":try handle(request,admitted:admitted)]) }
             catch {
                 var failure: [String:Any] = ["id":id,"error":String(describing:error)]
-                if let code = (error as? Failure)?.code { failure["error_code"] = code }
+                if let typed = error as? Failure {
+                    if let code = typed.code { failure["error_code"] = code }
+                    if let details = typed.details { failure["error_details"] = details }
+                }
                 reply(failure)
             }
         }

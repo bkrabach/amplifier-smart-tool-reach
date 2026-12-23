@@ -208,11 +208,35 @@ class Store:
             )
         return None
 
+    @staticmethod
+    def _strip_persisted_screenshots(value):
+        """Strip raw screenshot base64 pixels before persisting receipts in SQLite.
+
+        Preserves live responses (caller gets the untouched dict) and leaves non-screenshot
+        base64 payloads (e.g. files.read) intact. Deleting the 'base64' key avoids empty/non-string
+        image blocks on replay in MCP extractors.
+        """
+        if isinstance(value, dict):
+            out = {}
+            for k, v in value.items():
+                if k == "screenshot" and isinstance(v, dict) and "base64" in v:
+                    out[k] = {
+                        **{sk: sv for sk, sv in v.items() if sk != "base64"},
+                        "omitted": "not_persisted",
+                    }
+                else:
+                    out[k] = Store._strip_persisted_screenshots(v)
+            return out
+        if isinstance(value, list):
+            return [Store._strip_persisted_screenshots(item) for item in value]
+        return value
+
     def finish_operation(self, request_id, result, state="complete"):
+        persisted = self._strip_persisted_screenshots(result)
         with self.connect() as db:
             db.execute(
                 "UPDATE operations SET state=?,result=?,updated=? WHERE id=?",
-                (state, json.dumps(result), time.time(), request_id),
+                (state, json.dumps(persisted), time.time(), request_id),
             )
 
     def operation(self, request_id, mode="full-computer"):
