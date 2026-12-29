@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
 
+import yaml
+
 from amplifier_reach import __version__
 from amplifier_reach.errors import AmplifierReachError
 from amplifier_reach.state import state_directory
@@ -37,6 +39,7 @@ DEFAULT_MAX_ERROR_LINES = 40
 DEFAULT_LOG_TAIL_BYTES = 65536
 MAX_SCANNED_LOG_FILES = 8
 MAX_LINE_LENGTH = 500
+MAX_REDACT_INPUT_LENGTH = 4096
 MAX_COMMAND_LENGTH = 240
 MAX_PROCESS_ITEMS = 50
 MAX_HEALTH_DETAIL_KEYS = 50
@@ -87,6 +90,9 @@ _EXACT_SENSITIVE_KEYS = frozenset({
     "dsn",
     "auth",
     "session_id",
+    "sessionid",
+    "jsessionid",
+    "phpsessid",
     "access_key_id",
     "authorization",
     "proxy_authorization",
@@ -95,6 +101,9 @@ _EXACT_SENSITIVE_KEYS = frozenset({
     "x_api_key",
     "x_auth_token",
     "x_access_token",
+    "x_amz_signature",
+    "x_amz_security_token",
+    "x_amz_credential",
 })
 
 _SENSITIVE_SUBSTRINGS = (
@@ -118,38 +127,53 @@ _SENSITIVE_QUERY_KEYS = frozenset({
     "password",
     "passwd",
     "pwd",
+    "pass",
     "session_id",
+    "sessionid",
+    "jsessionid",
+    "phpsessid",
+    "sid",
+    "x_amz_signature",
+    "x_amz_security_token",
+    "x_amz_credential",
 })
 
-_URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/\s@:]*:[^/\s@]+)(@)")
+# Strictly linear-time URL candidate scanner (disjoint char classes, zero backtracking).
+_URL_CANDIDATE_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+")
+_HOST_CHARS_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]+$")
 
-_QUOTED_KV_RE = re.compile(
-    r"""(["'])([A-Za-z0-9_.-]+)\1(\s*:\s*)(["'])((?:\\.|(?!\4).)*?)\4"""
+# Strictly linear-time quoted value scanners: every alternation branch has disjoint leading chars
+# and handles truncated/unclosed quotes at EOL without backtracking.
+_DOUBLE_QUOTED_VAL_RE = re.compile(r'"(?:[^"\\\r\n]|\\[^\r\n])*(?:"|\\?(?=\r|\n|$))')
+_SINGLE_QUOTED_VAL_RE = re.compile(r"'(?:[^'\\\r\n]|\\[^\r\n])*(?:'|\\?(?=\r|\n|$))")
+_ESCAPED_DOUBLE_QUOTED_VAL_RE = re.compile(r'\\"(?:[^\\\r\n]|\\\\|\\[^"\\\r\n])*(?:\\"|\\?(?=\r|\n|$))')
+_ESCAPED_SINGLE_QUOTED_VAL_RE = re.compile(r"\\'(?:[^\\\r\n]|\\\\|\\[^'\\\r\n])*(?:\\'|\\?(?=\r|\n|$))")
+
+_UNQUOTED_JSON_SCALAR_RE = re.compile(r"[^\s\"',}\]\[\r\n]+")
+_ESCAPED_UNQUOTED_JSON_SCALAR_RE = re.compile(r"[^\s\"',}\]\[\r\n\\]+")
+_UNQUOTED_KV_VAL_RE = re.compile(r"[^\s\"'&,;}{]+")
+_UNQUOTED_HEADER_VAL_RE = re.compile(r"[^\r\n;\"',}{]+")
+
+# Prefix-only key scanners: non-sensitive keys advance past the prefix without ever scanning values.
+_QUOTED_KEY_PREFIX_RE = re.compile(
+    r'(?:(?<!\\)"([A-Za-z0-9_.-]+)"|(?<!\\)\'([A-Za-z0-9_.-]+)\'|\\"([A-Za-z0-9_.-]+)\\"|\\\'([A-Za-z0-9_.-]+)\\\')[ \t]*:[ \t]*'
 )
-_QUOTED_KEY_UNQUOTED_VAL_RE = re.compile(
-    r"""(["'])([A-Za-z0-9_.-]+)\1(\s*:\s*)([^\s"',}\]\[\r\n]+)"""
-)
-_COOKIE_HEADER_RE = re.compile(r"(\b(?:Set-)?Cookie\s*[:=]\s*)([^\r\n]+)", re.IGNORECASE)
-_AUTH_QUOTED_RE = re.compile(
-    r"""(\b(?:Proxy-)?Authorization\s*[:=]\s*)(["'])((?:\\.|(?!\2).)*?)\2""",
+_COOKIE_HEADER_RE = re.compile(
+    r"(?<![\w\"'\\])((?:Set[-_])?Cookie[ \t]*[:=][ \t]*)([^\r\n]+)",
     re.IGNORECASE,
 )
-_AUTH_UNQUOTED_RE = re.compile(
-    r"(\b(?:Proxy-)?Authorization\s*[:=]\s*"
+_AUTH_HEADER_RE = re.compile(
+    r"(?<![\w\"'\\])((?:Proxy-)?Authorization[ \t]*[:=][ \t]*"
     r"(?:(?:Bearer|Basic|Token|ApiKey|Api-Key|Digest|OAuth|HMAC|Negotiate|NTLM|SharedKey|"
-    r"SharedAccessSignature|AWS4-HMAC-SHA256)\s+)?)([^\s\"',;}{]+)",
+    r"SharedAccessSignature|AWS4-HMAC-SHA256)[ \t]+)?)([^\r\n]+)",
     re.IGNORECASE,
 )
-_SENSITIVE_HEADER_QUOTED_RE = re.compile(
-    r"""(\b(?:X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token)\s*[:=]\s*)(["'])((?:\\.|(?!\2).)*?)\2""",
-    re.IGNORECASE,
-)
-_SENSITIVE_HEADER_UNQUOTED_RE = re.compile(
-    r"(\b(?:X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token)\s*[:=]\s*)([^\r\n;\"',}{]+)",
+_SENSITIVE_HEADER_PREFIX_RE = re.compile(
+    r"(?<![\w\"'\\])((?:X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Amz-Security-Token|X-Amz-Signature)[ \t]*[:=][ \t]*)",
     re.IGNORECASE,
 )
 _STANDALONE_SCHEME_RE = re.compile(
-    r"\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})",
+    r"\b(Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})",
     re.IGNORECASE,
 )
 _KNOWN_TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -164,15 +188,10 @@ _KNOWN_TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "[REDACTED_JWT]",
     ),
 )
-_QUERY_PARAM_RE = re.compile(r"([?&]([A-Za-z0-9_.-]+)=)([^&\s\"'#<>]+)")
-_KV_QUOTED_RE = re.compile(
-    r"""((?:--)?([A-Za-z0-9_.-]+)\s*(?:=|:)\s*)(["'])((?:\\.|(?!\3).)*?)\3"""
-)
-_CLI_FLAG_QUOTED_RE = re.compile(
-    r"""(--([A-Za-z0-9_-]+)\s+)(["'])((?:\\.|(?!\3).)*?)\3"""
-)
-_CLI_FLAG_UNQUOTED_RE = re.compile(r"""(--([A-Za-z0-9_-]+)\s+)([^\s"'&,;}{]+)""")
-_KV_UNQUOTED_RE = re.compile(r"""((?:--)?([A-Za-z0-9_.-]+)\s*(?:=|:)\s*)([^\s"'&,;}{]+)""")
+# Matches URL query (?k=v, &k=v), fragment (#k=v), and matrix (;k=v) parameters linearly.
+_QUERY_PARAM_RE = re.compile(r"([?&#;]([A-Za-z0-9_.-]+)=)([^?&#;\s\"'<>]+)")
+_KV_PREFIX_RE = re.compile(r"(?<![\w])(?:--)?([A-Za-z0-9_.-]+)[ \t]*([=:])[ \t]*")
+_CLI_FLAG_PREFIX_RE = re.compile(r"(?<![\w])--([A-Za-z0-9_-]+)[ \t]+")
 
 _ERROR_LINE_RE = re.compile(
     r"(?:\b(?:ERROR|CRITICAL|FATAL|EXCEPTION|TRACEBACK|PANIC|UNHANDLED)\b|"
@@ -221,35 +240,218 @@ def _is_sensitive_key(raw_key: str) -> bool:
     return any(word in norm for word in _SENSITIVE_SUBSTRINGS)
 
 
-def _redact_quoted_kv(match: re.Match[str]) -> str:
-    q1, key, sep, q2, _val = match.groups()
-    if _is_sensitive_key(key):
-        return f"{q1}{key}{q1}{sep}{q2}[REDACTED]{q2}"
-    return match.group(0)
+def _is_sensitive_query_key(raw_key: str) -> bool:
+    norm = _normalize_key_name(raw_key)
+    if not norm or norm in _BENIGN_KEY_NAMES:
+        return False
+    if norm in _SENSITIVE_QUERY_KEYS or norm.endswith(("_signature", "_sig", "_pass", "_session_id", "_sessionid")):
+        return True
+    return _is_sensitive_key(raw_key)
 
 
-def _redact_quoted_key_unquoted_val(match: re.Match[str]) -> str:
-    q1, key, sep, val = match.groups()
-    if val.lower() in {"null", "true", "false"} or val.startswith("[REDACTED"):
-        return match.group(0)
-    if _is_sensitive_key(key):
-        return f"{q1}{key}{q1}{sep}[REDACTED]"
-    return match.group(0)
+def _redact_url_userinfo_match(match: re.Match[str]) -> str:
+    raw = match.group(0)
+    scheme_end = raw.index("://") + 3
+    prefix = raw[:scheme_end]
+    rest = raw[scheme_end:]
+    q_idx = rest.find("?")
+    h_idx = rest.find("#")
+    if q_idx == -1 and h_idx == -1:
+        before_qf, qf = rest, ""
+    elif q_idx == -1:
+        before_qf, qf = rest[:h_idx], rest[h_idx:]
+    elif h_idx == -1:
+        before_qf, qf = rest[:q_idx], rest[q_idx:]
+    else:
+        cut = min(q_idx, h_idx)
+        before_qf, qf = rest[:cut], rest[cut:]
+    if "@" not in before_qf:
+        return raw
+    slash_idx = before_qf.find("/")
+    if slash_idx == -1:
+        _userinfo, host_tail = before_qf.rsplit("@", 1)
+        if host_tail:
+            return f"{prefix}[REDACTED]@{host_tail}{qf}"
+        return raw
+    first_seg = before_qf[:slash_idx]
+    last_at = before_qf.rfind("@")
+    if last_at < slash_idx:
+        _userinfo, host_part = first_seg.rsplit("@", 1)
+        if host_part:
+            return f"{prefix}[REDACTED]@{host_part}{before_qf[slash_idx:]}{qf}"
+        return raw
+    # last_at > slash_idx: detect user:pass containing '/' before the last @host (e.g. user:p@ss/w@rd@host/path)
+    if ":" in first_seg:
+        user_part, after_colon = first_seg.split(":", 1)
+        is_host_port = ("." in user_part or user_part.lower() == "localhost") and after_colon.isdigit()
+        if not is_host_port:
+            after_at = before_qf[last_at + 1 :]
+            candidate_host = after_at.split("/", 1)[0].rstrip(",);}]\\")
+            if candidate_host and _HOST_CHARS_RE.match(candidate_host):
+                return f"{prefix}[REDACTED]@{after_at}{qf}"
+    if "@" in first_seg:
+        _userinfo, host_part = first_seg.rsplit("@", 1)
+        if host_part:
+            return f"{prefix}[REDACTED]@{host_part}{before_qf[slash_idx:]}{qf}"
+    return raw
+
+
+def _scan_balanced_container(text: str, start: int, *, escaped: bool = False) -> int:
+    """Return end index of a balanced {...} or [...] container on the current line (strictly O(n))."""
+    n = len(text)
+    depth = 0
+    in_quote: str | None = None
+    i = start
+    while i < n:
+        ch = text[i]
+        if ch in "\r\n":
+            break
+        if in_quote is not None:
+            if ch == "\\":
+                if escaped and i + 1 < n and text[i + 1] == in_quote:
+                    in_quote = None
+                    i += 2
+                    continue
+                i += 2
+                continue
+            if not escaped and ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if escaped and ch == "\\" and i + 1 < n and text[i + 1] in {'"', "'"}:
+            in_quote = text[i + 1]
+            i += 2
+            continue
+        if not escaped and ch in {'"', "'"}:
+            in_quote = ch
+            i += 1
+            continue
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+            if depth <= 0:
+                return i + 1
+        i += 1
+    return i
+
+
+def _redact_quoted_kv_pairs(text: str) -> str:
+    """Redact sensitive JSON / quoted / escaped-JSON key values (strings, scalars, objects, arrays) in O(n)."""
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _QUOTED_KEY_PREFIX_RE.search(text, pos)
+        if match is None:
+            out.append(text[pos:])
+            break
+        key = match.group(1) or match.group(2) or match.group(3) or match.group(4) or ""
+        is_escaped = bool(match.group(3) or match.group(4))
+        val_start = match.end()
+        if not _is_sensitive_key(key) or val_start >= n:
+            out.append(text[pos:val_start])
+            pos = val_start
+            continue
+        out.append(text[pos:val_start])
+        if is_escaped:
+            if text.startswith('\\"', val_start):
+                val_m = _ESCAPED_DOUBLE_QUOTED_VAL_RE.match(text, val_start)
+                if val_m:
+                    out.append('\\"[REDACTED]\\"')
+                    pos = val_m.end()
+                    continue
+            elif text.startswith("\\'", val_start):
+                val_m = _ESCAPED_SINGLE_QUOTED_VAL_RE.match(text, val_start)
+                if val_m:
+                    out.append("\\'[REDACTED]\\'")
+                    pos = val_m.end()
+                    continue
+            elif text[val_start] in "{[":
+                val_end = _scan_balanced_container(text, val_start, escaped=True)
+                out.append('\\"[REDACTED]\\"')
+                pos = val_end
+                continue
+            else:
+                val_m = _ESCAPED_UNQUOTED_JSON_SCALAR_RE.match(text, val_start)
+                if val_m:
+                    raw_val = val_m.group(0)
+                    if raw_val.lower() not in {"null", "true", "false"} and not raw_val.startswith("[REDACTED"):
+                        out.append("[REDACTED]")
+                        pos = val_m.end()
+                        continue
+        else:
+            if text[val_start] == '"':
+                val_m = _DOUBLE_QUOTED_VAL_RE.match(text, val_start)
+                if val_m:
+                    out.append('"[REDACTED]"')
+                    pos = val_m.end()
+                    continue
+            elif text[val_start] == "'":
+                val_m = _SINGLE_QUOTED_VAL_RE.match(text, val_start)
+                if val_m:
+                    out.append("'[REDACTED]'")
+                    pos = val_m.end()
+                    continue
+            elif text[val_start] in "{[":
+                val_end = _scan_balanced_container(text, val_start, escaped=False)
+                out.append('"[REDACTED]"')
+                pos = val_end
+                continue
+            else:
+                val_m = _UNQUOTED_JSON_SCALAR_RE.match(text, val_start)
+                if val_m:
+                    raw_val = val_m.group(0)
+                    if raw_val.lower() not in {"null", "true", "false"} and not raw_val.startswith("[REDACTED"):
+                        out.append("[REDACTED]")
+                        pos = val_m.end()
+                        continue
+        pos = val_start
+    return "".join(out)
+
+
+def _redact_sensitive_headers(text: str) -> str:
+    """Redact custom sensitive HTTP header values (quoted or unquoted) in strictly O(n)."""
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _SENSITIVE_HEADER_PREFIX_RE.search(text, pos)
+        if match is None:
+            out.append(text[pos:])
+            break
+        val_start = match.end()
+        out.append(text[pos:val_start])
+        if val_start >= n:
+            pos = val_start
+            break
+        if text[val_start] == '"':
+            val_m = _DOUBLE_QUOTED_VAL_RE.match(text, val_start)
+            if val_m:
+                out.append('"[REDACTED]"')
+                pos = val_m.end()
+                continue
+        elif text[val_start] == "'":
+            val_m = _SINGLE_QUOTED_VAL_RE.match(text, val_start)
+            if val_m:
+                out.append("'[REDACTED]'")
+                pos = val_m.end()
+                continue
+        val_m = _UNQUOTED_HEADER_VAL_RE.match(text, val_start)
+        if val_m:
+            out.append("[REDACTED]")
+            pos = val_m.end()
+        else:
+            pos = val_start
+    return "".join(out)
 
 
 def _redact_query_param(match: re.Match[str]) -> str:
     prefix, key, val = match.groups()
     if val.startswith("[REDACTED"):
         return match.group(0)
-    if key.lower() in _SENSITIVE_QUERY_KEYS or _is_sensitive_key(key):
+    if _is_sensitive_query_key(key):
         return f"{prefix}[REDACTED]"
-    return match.group(0)
-
-
-def _redact_kv_quoted(match: re.Match[str]) -> str:
-    prefix, key, quote, _val = match.groups()
-    if _is_sensitive_key(key):
-        return f"{prefix}{quote}[REDACTED]{quote}"
     return match.group(0)
 
 
@@ -270,45 +472,129 @@ _AUTH_SCHEMES = frozenset({
 })
 
 
-def _redact_kv_unquoted(match: re.Match[str]) -> str:
-    prefix, key, val = match.groups()
-    if val.startswith("[REDACTED") or val.lower() in {"null", "true", "false"}:
-        return match.group(0)
-    if _normalize_key_name(key) in {"authorization", "proxy_authorization"} and val.lower() in _AUTH_SCHEMES:
-        return match.group(0)
-    if _is_sensitive_key(key):
-        return f"{prefix}[REDACTED]"
-    return match.group(0)
+def _redact_kv_pairs(text: str) -> str:
+    """Redact sensitive unquoted/quoted key=value and key:value pairs in O(n) without swallowing log prefixes."""
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _KV_PREFIX_RE.search(text, pos)
+        if match is None:
+            out.append(text[pos:])
+            break
+        key = match.group(1)
+        val_start = match.end()
+        out.append(text[pos:val_start])
+        if not _is_sensitive_key(key) or val_start >= n:
+            pos = val_start
+            continue
+        if text[val_start] == '"':
+            val_m = _DOUBLE_QUOTED_VAL_RE.match(text, val_start)
+            if val_m:
+                out.append('"[REDACTED]"')
+                pos = val_m.end()
+                continue
+        elif text[val_start] == "'":
+            val_m = _SINGLE_QUOTED_VAL_RE.match(text, val_start)
+            if val_m:
+                out.append("'[REDACTED]'")
+                pos = val_m.end()
+                continue
+        elif text[val_start] in "{[":
+            val_end = _scan_balanced_container(text, val_start, escaped=False)
+            out.append('"[REDACTED]"')
+            pos = val_end
+            continue
+        else:
+            val_m = _UNQUOTED_KV_VAL_RE.match(text, val_start)
+            if val_m:
+                raw_val = val_m.group(0)
+                if raw_val.startswith("[REDACTED") or raw_val.lower() in {"null", "true", "false"}:
+                    out.append(raw_val)
+                    pos = val_m.end()
+                    continue
+                if _normalize_key_name(key) in {"authorization", "proxy_authorization"} and raw_val.lower() in _AUTH_SCHEMES:
+                    out.append(raw_val)
+                    pos = val_m.end()
+                    continue
+                out.append("[REDACTED]")
+                pos = val_m.end()
+                continue
+        pos = val_start
+    return "".join(out)
+
+
+def _redact_cli_flags(text: str) -> str:
+    """Redact sensitive space-separated CLI --flag values in O(n)."""
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _CLI_FLAG_PREFIX_RE.search(text, pos)
+        if match is None:
+            out.append(text[pos:])
+            break
+        key = match.group(1)
+        val_start = match.end()
+        out.append(text[pos:val_start])
+        if not _is_sensitive_key(key) or val_start >= n:
+            pos = val_start
+            continue
+        if text[val_start] == '"':
+            val_m = _DOUBLE_QUOTED_VAL_RE.match(text, val_start)
+            if val_m:
+                out.append('"[REDACTED]"')
+                pos = val_m.end()
+                continue
+        elif text[val_start] == "'":
+            val_m = _SINGLE_QUOTED_VAL_RE.match(text, val_start)
+            if val_m:
+                out.append("'[REDACTED]'")
+                pos = val_m.end()
+                continue
+        else:
+            val_m = _UNQUOTED_KV_VAL_RE.match(text, val_start)
+            if val_m:
+                raw_val = val_m.group(0)
+                if raw_val.startswith("[REDACTED") or raw_val.lower() in {"null", "true", "false"}:
+                    out.append(raw_val)
+                    pos = val_m.end()
+                    continue
+                out.append("[REDACTED]")
+                pos = val_m.end()
+                continue
+        pos = val_start
+    return "".join(out)
 
 
 def redact_text(value: str) -> str:
     """Redact tokens, auth headers, cookies, API keys, passwords, query secrets, and URL credentials."""
     text = str(value)
-    # 1. URL embedded credentials across any scheme (https://, postgres://, redis://, wss://, ...)
-    text = _URL_USERINFO_RE.sub(r"\1[REDACTED]\3", text)
-    # 2. JSON / quoted key-value pairs first so Cookie/Authorization inside JSON stay bounded
-    text = _QUOTED_KV_RE.sub(_redact_quoted_kv, text)
-    text = _QUOTED_KEY_UNQUOTED_VAL_RE.sub(_redact_quoted_key_unquoted_val, text)
+    was_truncated = len(text) > MAX_REDACT_INPUT_LENGTH
+    if was_truncated:
+        text = text[:MAX_REDACT_INPUT_LENGTH]
+    # 1. URL embedded credentials across any scheme (including bare TOKEN@host and passwords with @ or /)
+    text = _URL_CANDIDATE_RE.sub(_redact_url_userinfo_match, text)
+    # 2. JSON / quoted / escaped-JSON key-value pairs (including nested objects/arrays)
+    text = _redact_quoted_kv_pairs(text)
     # 3. Full Cookie / Set-Cookie header values (every cookie after ';')
     text = _COOKIE_HEADER_RE.sub(r"\1[REDACTED]", text)
-    # 4. Authorization / Proxy-Authorization headers (quoted, schemed, or raw)
-    text = _AUTH_QUOTED_RE.sub(r"\1\2[REDACTED]\2", text)
-    text = _AUTH_UNQUOTED_RE.sub(r"\1[REDACTED]", text)
+    # 4. Authorization / Proxy-Authorization headers through end-of-line (custom schemes, Digest, AWS4, ...)
+    text = _AUTH_HEADER_RE.sub(r"\1[REDACTED]", text)
     # 5. Sensitive custom HTTP headers
-    text = _SENSITIVE_HEADER_QUOTED_RE.sub(r"\1\2[REDACTED]\2", text)
-    text = _SENSITIVE_HEADER_UNQUOTED_RE.sub(r"\1[REDACTED]", text)
+    text = _redact_sensitive_headers(text)
     # 6. Standalone Bearer / Basic tokens
     text = _STANDALONE_SCHEME_RE.sub(r"\1 [REDACTED]", text)
     # 7. Well-known token / API key / JWT formats
     for pattern, replacement in _KNOWN_TOKEN_PATTERNS:
         text = pattern.sub(replacement, text)
-    # 8. URL query parameter secrets (?token=, &code=, &sig=, &api_key=, ...)
+    # 8. URL query (?/&), fragment (#), and matrix (;) parameter secrets
     text = _QUERY_PARAM_RE.sub(_redact_query_param, text)
-    # 9. Quoted and unquoted key=value / key:value / CLI --flag values
-    text = _KV_QUOTED_RE.sub(_redact_kv_quoted, text)
-    text = _CLI_FLAG_QUOTED_RE.sub(_redact_kv_quoted, text)
-    text = _CLI_FLAG_UNQUOTED_RE.sub(_redact_kv_unquoted, text)
-    text = _KV_UNQUOTED_RE.sub(_redact_kv_unquoted, text)
+    # 9. Unquoted/quoted key=value, key:value, and CLI --flag values
+    text = _redact_cli_flags(text)
+    text = _redact_kv_pairs(text)
+    if was_truncated:
+        text = f"{text}..."
     return text
 
 
@@ -461,6 +747,60 @@ def _read_json_file(path: Path, *, max_bytes: int = 262144) -> dict[str, Any] | 
     return payload if isinstance(payload, dict) else None
 
 
+def _read_yaml_file(path: Path, *, max_bytes: int = 262144) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        if path.stat().st_size > max_bytes:
+            return None
+        payload = yaml.safe_load(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _parse_server_yaml(payload: dict[str, Any]) -> tuple[str | None, int | None, bool | None, str | None]:
+    """Extract (host, port, tls_enabled, ca_file) from an Amplifier config/server.yaml mapping."""
+    server_sec = payload.get("server") if isinstance(payload.get("server"), dict) else {}
+    raw_host = payload.get("host") if payload.get("host") is not None else server_sec.get("host")
+    host = raw_host.strip() if isinstance(raw_host, str) and raw_host.strip() else None
+    if host in {"0.0.0.0", "::"}:
+        host = "127.0.0.1"
+
+    raw_port = payload.get("port") if payload.get("port") is not None else server_sec.get("port")
+    port = (
+        raw_port
+        if (not isinstance(raw_port, bool) and isinstance(raw_port, int) and 1 <= raw_port <= 65535)
+        else None
+    )
+
+    tls_obj = payload.get("tls") if "tls" in payload else server_sec.get("tls")
+    tls_enabled: bool | None = None
+    ca_file: str | None = None
+    if isinstance(tls_obj, bool):
+        tls_enabled = tls_obj
+    elif isinstance(tls_obj, str):
+        low = tls_obj.strip().lower()
+        if low in {"none", "off", "false", "disabled"}:
+            tls_enabled = False
+        elif low:
+            tls_enabled = True
+    elif isinstance(tls_obj, dict):
+        enabled = tls_obj.get("enabled")
+        method = tls_obj.get("method") if "method" in tls_obj else tls_obj.get("mode")
+        if enabled is False:
+            tls_enabled = False
+        elif isinstance(method, str) and method.strip().lower() in {"none", "off", "false", "disabled"}:
+            tls_enabled = False
+        elif enabled is True or (isinstance(method, str) and method.strip()):
+            tls_enabled = True
+        ca_raw = tls_obj.get("ca_file") or tls_obj.get("ca_cert") or tls_obj.get("caCertificate")
+        if isinstance(ca_raw, str) and ca_raw.strip():
+            ca_file = ca_raw.strip()
+
+    return host, port, tls_enabled, ca_file
+
+
 def _find_local_ca_file(dirs: list[Path]) -> str | None:
     for folder in dirs:
         for rel in (Path("config") / "tls" / "ca.crt", Path("tls") / "ca.crt"):
@@ -476,9 +816,28 @@ def _discover_configured_url_from_files(dirs: list[Path]) -> tuple[str | None, s
     for folder in dirs:
         if not folder.is_dir():
             continue
+        prioritized_dirs = [folder, *(d for d in dirs if d != folder)]
         for sub in (folder / "config", folder):
             if not sub.is_dir():
                 continue
+
+            # Pre-read server.yaml / server.yml in this config directory so tls.method=none overrides TLS defaults.
+            yaml_host: str | None = None
+            yaml_port: int | None = None
+            yaml_tls: bool | None = None
+            yaml_ca: str | None = None
+            yaml_found = False
+            for yaml_name in ("server.yaml", "server.yml"):
+                yaml_candidate = sub / yaml_name
+                if yaml_candidate in seen or not yaml_candidate.is_file():
+                    continue
+                seen.add(yaml_candidate)
+                yaml_payload = _read_yaml_file(yaml_candidate)
+                if yaml_payload is not None:
+                    yaml_host, yaml_port, yaml_tls, yaml_ca = _parse_server_yaml(yaml_payload)
+                    yaml_found = True
+                    break
+
             for filename in _CONFIG_FILENAMES:
                 candidate = sub / filename
                 if candidate in seen or not candidate.is_file():
@@ -496,7 +855,7 @@ def _discover_configured_url_from_files(dirs: list[Path]) -> tuple[str | None, s
                             ca_file = ca_raw.strip() if isinstance(ca_raw, str) and ca_raw.strip() else None
                             url = _normalize_health_url(origin, append_default_path=True)
                             if url.startswith("https://") and ca_file is None:
-                                ca_file = _find_local_ca_file(dirs)
+                                ca_file = _find_local_ca_file(prioritized_dirs)
                             return url, ca_file
                         except ValueError:
                             pass
@@ -508,7 +867,7 @@ def _discover_configured_url_from_files(dirs: list[Path]) -> tuple[str | None, s
                         ca_file = ca_raw.strip() if isinstance(ca_raw, str) and ca_raw.strip() else None
                         url = _normalize_health_url(top_origin, append_default_path=True)
                         if url.startswith("https://") and ca_file is None:
-                            ca_file = _find_local_ca_file(dirs)
+                            ca_file = _find_local_ca_file(prioritized_dirs)
                         return url, ca_file
                     except ValueError:
                         pass
@@ -517,19 +876,54 @@ def _discover_configured_url_from_files(dirs: list[Path]) -> tuple[str | None, s
                     if isinstance(raw, str) and raw.strip().startswith(("http://", "https://")):
                         try:
                             url = _normalize_health_url(raw, append_default_path=True)
-                            ca_file = _find_local_ca_file(dirs) if url.startswith("https://") else None
+                            ca_file = _find_local_ca_file(prioritized_dirs) if url.startswith("https://") else None
                             return url, ca_file
                         except ValueError:
                             continue
                 port = payload.get("port")
-                if isinstance(port, int) and 1 <= port <= 65535:
+                if not isinstance(port, bool) and isinstance(port, int) and 1 <= port <= 65535:
                     host = payload.get("host")
                     if not isinstance(host, str) or not host.strip() or host.strip() in {"0.0.0.0", "::"}:
-                        host = "127.0.0.1"
-                    scheme = "https" if payload.get("tls") or payload.get("https") else "http"
+                        host = yaml_host or "127.0.0.1"
+                    local_ca = _find_local_ca_file([folder])
+                    if payload.get("tls") is False or payload.get("https") is False:
+                        scheme = "http"
+                    elif payload.get("tls") or payload.get("https"):
+                        scheme = "https"
+                    elif yaml_tls is False:
+                        scheme = "http"
+                    elif filename == "consumer-network.json" or local_ca is not None:
+                        # Real consumer-network.json ({schemaVersion, installationId, stableName, port})
+                        # serves HTTPS on 127.0.0.1:{port} backed by <home>/config/tls/ca.crt.
+                        scheme = "https"
+                    else:
+                        scheme = "http"
                     url = f"{scheme}://{host.strip()}:{port}/api/health"
-                    ca_file = _find_local_ca_file(dirs) if scheme == "https" else None
+                    ca_file = (
+                        (yaml_ca or local_ca or _find_local_ca_file(prioritized_dirs))
+                        if scheme == "https"
+                        else None
+                    )
                     return url, ca_file
+
+            # Dev/source config/server.yaml without a JSON network file (e.g. tls.method: none)
+            if yaml_found and (yaml_port is not None or yaml_tls is not None or yaml_host is not None):
+                host = yaml_host or "127.0.0.1"
+                port = yaml_port or 8941
+                local_ca = _find_local_ca_file([folder])
+                if yaml_tls is False:
+                    scheme = "http"
+                elif yaml_tls is True or local_ca is not None:
+                    scheme = "https"
+                else:
+                    scheme = "http"
+                url = f"{scheme}://{host}:{port}/api/health"
+                ca_file = (
+                    (yaml_ca or local_ca or _find_local_ca_file(prioritized_dirs))
+                    if scheme == "https"
+                    else None
+                )
+                return url, ca_file
     return None, None
 
 
@@ -804,6 +1198,8 @@ def _discover_amplifier_host(
                     baseline_version_source = "cli"
 
     raw_configured_url, configured_ca_file = _discover_configured_url_from_files(existing_path_objs)
+    if configured_ca_file is None:
+        configured_ca_file = _find_local_ca_file(existing_path_objs)
     installed = bool(install_evidence)
     has_state_only = (not installed) and bool(existing_dirs)
 
@@ -1397,8 +1793,8 @@ def _probe_health(
         )
 
     probe_kwargs: dict[str, Any] = {"timeout": health_timeout, "verify_tls": verify_tls}
-    # Pass the discovered local CA ONLY when probing the config-discovered URL, never explicit/public URLs.
-    if source == "config" and configured_ca_file is not None:
+    # Pass the discovered local CA ONLY for loopback config/default probes, never explicit/env/public URLs.
+    if source in {"config", "default"} and configured_ca_file is not None and _is_loopback_host(url):
         try:
             params = inspect.signature(http_probe).parameters
             if "ca_file" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
@@ -1407,6 +1803,19 @@ def _probe_health(
             pass
 
     raw = http_probe(url, **probe_kwargs)
+    if (
+        source == "default"
+        and not raw.get("reachable")
+        and url.startswith("https://")
+        and _is_loopback_host(url)
+    ):
+        err_lower = str(raw.get("error") or "").lower()
+        if "wrong_version_number" in err_lower or "wrong version number" in err_lower:
+            fallback_url = "http://" + url[len("https://") :]
+            fallback_raw = http_probe(fallback_url, timeout=health_timeout, verify_tls=verify_tls)
+            if fallback_raw.get("reachable"):
+                url = fallback_url
+                raw = fallback_raw
     reachable = bool(raw.get("reachable"))
     http_status = raw.get("http_status")
     body = raw.get("body") or ""
@@ -1664,6 +2073,8 @@ def _collect_journalctl_errors(
             line = raw_line.strip()
             if not line or line.startswith("-- "):
                 continue
+            if len(line) > MAX_REDACT_INPUT_LENGTH:
+                line = line[:MAX_REDACT_INPUT_LENGTH]
             redacted = redact_text(line)
             if len(redacted) > MAX_LINE_LENGTH:
                 redacted = redacted[: MAX_LINE_LENGTH - 3] + "..."
@@ -1768,9 +2179,14 @@ def _collect_recent_errors(
             errors.append(f"{log_file.name}: {error}")
             continue
         for line_no, text in lines:
-            if not _ERROR_LINE_RE.search(text):
+            snippet = text.strip()
+            if not snippet:
                 continue
-            redacted = redact_text(text.strip())
+            if len(snippet) > MAX_REDACT_INPUT_LENGTH:
+                snippet = snippet[:MAX_REDACT_INPUT_LENGTH]
+            if not _ERROR_LINE_RE.search(snippet):
+                continue
+            redacted = redact_text(snippet)
             if len(redacted) > MAX_LINE_LENGTH:
                 redacted = redacted[: MAX_LINE_LENGTH - 3] + "..."
             all_entries.append({

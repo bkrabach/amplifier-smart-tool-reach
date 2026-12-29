@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import plistlib
 import re
+import socket
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -30,6 +33,12 @@ from amplifier_reach.mcp_server import dispatch
 from amplifier_reach.server import make_server
 
 FIXED_NOW = datetime(2026, 12, 29, 20, 0, 0, tzinfo=timezone.utc)
+
+
+def _unused_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 class FakeNative:
@@ -516,8 +525,8 @@ def test_host_vs_helper_services_never_mask_host_failure(tmp_path):
 
 
 def test_windows_gui_and_non_allowlisted_binaries_never_executed_for_version(tmp_path):
-    for exe_name in ("amplifier.exe", "Amplifier.exe", "AMPLIFIER.EXE", "amplifier-host.exe"):
-        case_dir = tmp_path / exe_name.replace(".", "_")
+    for idx, exe_name in enumerate(("amplifier.exe", "Amplifier.exe", "AMPLIFIER.EXE", "amplifier-host.exe")):
+        case_dir = tmp_path / f"case_{idx}"
         local_app = case_dir / "AppData" / "Local"
         install_dir = local_app / "Amplifier"
         install_dir.mkdir(parents=True)
@@ -752,9 +761,32 @@ def test_secret_redaction_covers_headers_tokens_keys_jwts_json_cookies_and_urls(
         ("postgres://dbadmin:" + "pgSynthPass9" + "@db.internal:5432/prod", ["pgSynthPass9"]),
         ("redis://:" + "redisSynthPass8" + "@cache.internal:6379/0", ["redisSynthPass8"]),
         ("wss://relay:" + "wsSynthPass7" + "@gateway.internal/acp", ["wsSynthPass7"]),
-        # URL query parameters
+        # URL query, fragment, and matrix parameters
         ("https://example.com/cb?token=" + "qTok1" + "&code=" + "qCode2" + "&sig=" + "qSig3" + "&api_key=" + "qKey4" + "&ok=1",
          ["qTok1", "qCode2", "qSig3", "qKey4"]),
+        ("https://example.com/cb#access_token=" + "fragTok99" + "&state=ok", ["fragTok99"]),
+        ("https://s3.example/obj?X-Amz-Signature=" + "amzSigVal88" + "&pass=" + "qPassVal77" + "&ok=1",
+         ["amzSigVal88", "qPassVal77"]),
+        ("https://app.example/view;jsessionid=" + "jSessVal66" + "?ok=1", ["jSessVal66"]),
+        # Authorization through end-of-line (custom schemes, Digest, AWS4)
+        ("Authorization: " + "CustomScheme " + "customVal11 extra=" + "customVal22", ["customVal11", "customVal22"]),
+        ("Authorization: " + 'Digest username="u", realm="r", response="' + "digestResp33" + '"', ["digestResp33"]),
+        ("Authorization: " + "AWS4-HMAC-SHA256 Credential=demo/us-east-1/s3/aws4_request, Signature=" + "aws4Sig44",
+         ["aws4Sig44"]),
+        # Log prefixes & PowerShell env assignments
+        ("ERROR:root:password=" + "logPrefixPass55", ["logPrefixPass55"]),
+        ("$env:OPENAI_API_" + "KEY=" + "psEnvKey66", ["psEnvKey66"]),
+        # Escaped JSON and nested JSON objects/arrays
+        (r'{\"api_' + r'key\": \"' + "escJsonVal77" + r'\"}', ["escJsonVal77"]),
+        ('{"secret": {"value": "' + "nestedObjSec88" + '"}, "ok": true}', ["nestedObjSec88"]),
+        (r'{\"secret\": {\"value\": \"' + "escNestedSec99" + r'\"}}', ["escNestedSec99"]),
+        # Lowercase set-cookie header & JSON array form
+        ("set-cookie: sid=" + "lowerSetCook11" + "; Path=/; HttpOnly", ["lowerSetCook11"]),
+        ('{"set-cookie": ["sid=' + "arrSetCook22" + '", "csrf=' + "arrSetCook33" + '"], "ok": true}',
+         ["arrSetCook22", "arrSetCook33"]),
+        # Userinfo without colon and passwords containing '@' or '/' before last @host
+        ("https://" + "bareUrlTok44" + "@internal.example/api", ["bareUrlTok44"]),
+        ("https://svc:" + "p@ss/w@rd55" + "@internal.example:8443/api", ["p@ss/w@rd55"]),
     ]
     for raw, leaked_values in samples:
         cleaned = redact_text(raw)
@@ -762,9 +794,15 @@ def test_secret_redaction_covers_headers_tokens_keys_jwts_json_cookies_and_urls(
             assert leaked not in cleaned, f"Secret {leaked!r} leaked in: {cleaned!r}"
         assert "[REDACTED" in cleaned
 
-    # Benign fields & tracebacks are NOT over-redacted
+    # Benign fields, URL emails, & tracebacks are NOT over-redacted
     benign_query = redact_text("https://example.com/cb?token=" + "qTok1" + "&ok=1")
     assert "&ok=1" in benign_query
+    assert redact_text("https://example.com:8080/users/alice@domain.com") == (
+        "https://example.com:8080/users/alice@domain.com"
+    )
+    assert redact_text('{"secret": {"value": "' + "nestedObjSec88" + '"}, "ok": true}') == (
+        '{"secret": "[REDACTED]", "ok": true}'
+    )
     assert redact_text("KeyError: 'missing_field'") == "KeyError: 'missing_field'"
     assert redact_text('{"max_tokens": 4096, "tokens_used": 120}') == '{"max_tokens": 4096, "tokens_used": 120}'
 
@@ -1094,27 +1132,29 @@ def test_cli_diagnostics_json_human_summary_and_remote_vs_local_fallback(tmp_pat
     assert fallback_payload["reach"]["helper_running"] is False
     assert fallback_payload["collected_via"] == "local_fallback"
 
-    # Saved default unix:/// connection MUST NOT silently fall back to local
-    unix_state = tmp_path / "unix-default-state"
-    unix_state.mkdir()
-    (unix_state / "connections.json").write_text(json.dumps({
-        "default": {
-            "url": f"unix://{unix_state / 'missing.sock'}",
-            "token": "synth-tok",
-            "device_id": "remote-unix-1",
-        }
-    }))
-    rc_unix_fail = main(["--state-dir", str(unix_state), "diagnostics", "--json"])
-    assert rc_unix_fail == 1
-    unix_err = json.loads(capsys.readouterr().err)
-    assert unix_err["error"]["code"] == "connection_failed"
+    # Saved default unix:/// connection MUST NOT silently fall back to local (POSIX only)
+    if os.name != "nt":
+        unix_state = tmp_path / "unix-default-state"
+        unix_state.mkdir()
+        (unix_state / "connections.json").write_text(json.dumps({
+            "default": {
+                "url": f"unix://{unix_state / 'missing.sock'}",
+                "token": "synth-tok",
+                "device_id": "remote-unix-1",
+            }
+        }))
+        rc_unix_fail = main(["--state-dir", str(unix_state), "diagnostics", "--json"])
+        assert rc_unix_fail == 1
+        unix_err = json.loads(capsys.readouterr().err)
+        assert unix_err["error"]["code"] == "connection_failed"
 
-    # Saved default tunneled loopback connection MUST NOT silently fall back to local
+    # Saved default unreachable TCP connection MUST NOT silently fall back to local (all OSes)
+    unused_port = _unused_loopback_port()
     tunnel_state = tmp_path / "tunnel-default-state"
     tunnel_state.mkdir()
     (tunnel_state / "connections.json").write_text(json.dumps({
         "default": {
-            "url": "http://127.0.0.1:1",
+            "url": f"http://127.0.0.1:{unused_port}",
             "token": "synth-tok",
             "device_id": "remote-tunnel-1",
         }
@@ -1260,3 +1300,156 @@ def test_format_diagnostics_summary_distinguishes_baseline_vs_live_version():
     assert "amplifier_host:123, reach_helper:456" in summary
     assert "(truncated)" in summary
     assert "[host.log:99] ERROR sample" in summary
+
+
+def test_redaction_linear_time_no_redos_on_truncated_paths_and_large_lines(tmp_path):
+    # (a) Truncated Windows-path JSON with 30 escaped separators and no closing quote
+    truncated_json = '{"level":"error","path":"C:' + "".join(f"\\\\d{i}" for i in range(30))
+    # (b) Truncated key="C:\dir0\dir1..." without closing quote (benign and sensitive keys)
+    truncated_kv_benign = 'path="C:' + "".join(f"\\dir{i}" for i in range(30))
+    truncated_kv_secret = 'password="C:' + "".join(f"\\sec{i}" for i in range(30))
+    # (c) 64 KB whitespace-free line and repeated key:prefix line
+    huge_line_a = "ERROR:" + ("x" * 65536)
+    huge_line_b = "a:" * 32768
+
+    t0 = time.monotonic()
+    out_json = redact_text(truncated_json)
+    out_benign = redact_text(truncated_kv_benign)
+    out_secret = redact_text(truncated_kv_secret)
+    out_huge_a = redact_text(huge_line_a)
+    out_huge_b = redact_text(huge_line_b)
+    elapsed_direct = time.monotonic() - t0
+    assert elapsed_direct < 0.1, f"Direct redaction took too long: {elapsed_direct:.4f}s"
+    assert out_json == truncated_json
+    assert out_benign == truncated_kv_benign
+    assert "sec15" not in out_secret
+    assert "[REDACTED]" in out_secret
+    assert out_huge_a.endswith("...")
+    assert out_huge_b.endswith("...")
+
+    # Also verify _collect_recent_errors caps line length before running regexes/redaction
+    home = tmp_path / "redos_home"
+    logs = home / ".amplifier-unified" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "host.log").write_text(
+        truncated_json + "\n" + "ERROR " + truncated_kv_benign + "\n" + huge_line_a + "\n",
+        encoding="utf-8",
+    )
+
+    t1 = time.monotonic()
+    report = collect_diagnostics(
+        platform_name="Linux",
+        environ={"USER": "u", "HOME": str(home)},
+        home=home,
+        system_root=tmp_path / "sysroot",
+        state_dir=tmp_path / "s",
+        reach_info=_fake_reach_info(tmp_path / "s"),
+        run_command=lambda argv, **kw: (0, "", ""),
+        http_probe=_ok_probe,
+        which=lambda _n: None,
+        log_tail_bytes=131072,
+    )
+    elapsed_collect = time.monotonic() - t1
+    assert elapsed_collect < 0.1, f"Log collection took too long: {elapsed_collect:.4f}s"
+    assert len(report["recent_errors"]["entries"]) == 3
+
+
+def test_real_consumer_network_json_server_yaml_and_loopback_http_fallback(tmp_path, monkeypatch):
+    import amplifier_reach.diagnostics as diag_mod
+
+    # 1. Real consumer-network.json schema: {schemaVersion, installationId, stableName, port}
+    home_real = tmp_path / "real_consumer"
+    cfg_real = home_real / ".amplifier-unified" / "config"
+    tls_real = cfg_real / "tls"
+    tls_real.mkdir(parents=True)
+    ca_crt = tls_real / "ca.crt"
+    ca_crt.write_text("SYNTH-LOCAL-CA")
+    (cfg_real / "consumer-network.json").write_text(
+        json.dumps({
+            "schemaVersion": 1,
+            "installationId": "inst-synth-001",
+            "stableName": "workstation-synth",
+            "port": 8942,
+        })
+    )
+    seen_real: list[tuple[str, str | None]] = []
+
+    def spy_real(url: str, *, timeout: float, verify_tls: bool, ca_file: str | None = None):
+        seen_real.append((url, ca_file))
+        return _ok_probe(url, timeout=timeout, verify_tls=verify_tls)
+
+    rep_real = collect_diagnostics(
+        platform_name="Linux",
+        environ={"USER": "u", "HOME": str(home_real)},
+        home=home_real,
+        system_root=tmp_path / "sysroot",
+        state_dir=tmp_path / "s1",
+        reach_info=_fake_reach_info(tmp_path / "s1"),
+        run_command=lambda argv, **kw: (0, "", ""),
+        http_probe=spy_real,
+        which=lambda _n: None,
+    )
+    assert rep_real["amplifier_host"]["configured_url"] == "https://127.0.0.1:8942/api/health"
+    assert rep_real["health"]["url"] == "https://127.0.0.1:8942/api/health"
+    assert rep_real["health"]["source"] == "config"
+    assert seen_real == [("https://127.0.0.1:8942/api/health", str(ca_crt))]
+
+    # 2. Dev/source config/server.yaml with tls.method: none -> http://
+    home_dev = tmp_path / "dev_source"
+    cfg_dev = home_dev / ".amplifier-unified" / "config"
+    cfg_dev.mkdir(parents=True)
+    (cfg_dev / "server.yaml").write_text("host: 0.0.0.0\nport: 8943\ntls:\n  method: none\n")
+    rep_dev = collect_diagnostics(
+        platform_name="Linux",
+        environ={"USER": "u", "HOME": str(home_dev)},
+        home=home_dev,
+        system_root=tmp_path / "sysroot",
+        state_dir=tmp_path / "s2",
+        reach_info=_fake_reach_info(tmp_path / "s2"),
+        run_command=lambda argv, **kw: (0, "", ""),
+        http_probe=_ok_probe,
+        which=lambda _n: None,
+    )
+    assert rep_dev["amplifier_host"]["configured_url"] == "http://127.0.0.1:8943/api/health"
+    assert rep_dev["health"]["url"] == "http://127.0.0.1:8943/api/health"
+    assert rep_dev["health"]["source"] == "config"
+
+    # 3. Default loopback HTTPS probe hitting plain-HTTP server gets SSL WRONG_VERSION_NUMBER -> falls back to http://
+    home_empty = tmp_path / "default_fallback"
+    home_empty.mkdir()
+    with health_server({"ok": True, "version": "0.146.1"}) as plain_http_url:
+        https_same_port = "https://" + plain_http_url[len("http://") :]
+        monkeypatch.setattr(diag_mod, "DEFAULT_HEALTH_URL", https_same_port)
+
+        rep_fallback = collect_diagnostics(
+            platform_name="Linux",
+            environ={"USER": "u", "HOME": str(home_empty)},
+            home=home_empty,
+            system_root=tmp_path / "sysroot",
+            state_dir=tmp_path / "s3",
+            reach_info=_fake_reach_info(tmp_path / "s3"),
+            run_command=lambda argv, **kw: (0, "", ""),
+            which=lambda _n: None,
+        )
+        assert rep_fallback["health"]["source"] == "default"
+        assert rep_fallback["health"]["reachable"] is True
+        assert rep_fallback["health"]["status"] == "ok"
+        assert rep_fallback["health"]["url"] == plain_http_url
+        assert rep_fallback["health"]["version"] == "0.146.1"
+
+        # Explicit https:// health_url MUST NOT silently downgrade to http://
+        rep_explicit = collect_diagnostics(
+            health_url=https_same_port,
+            platform_name="Linux",
+            environ={"USER": "u", "HOME": str(home_empty)},
+            home=home_empty,
+            system_root=tmp_path / "sysroot",
+            state_dir=tmp_path / "s3",
+            reach_info=_fake_reach_info(tmp_path / "s3"),
+            run_command=lambda argv, **kw: (0, "", ""),
+            which=lambda _n: None,
+        )
+        assert rep_explicit["health"]["source"] == "explicit"
+        assert rep_explicit["health"]["reachable"] is False
+        assert rep_explicit["health"]["status"] == "unreachable"
+        assert rep_explicit["health"]["url"] == https_same_port
