@@ -275,16 +275,12 @@ def _redact_url_userinfo_candidate(raw: str) -> str:
     slash_idx = before_qf.find("/")
     if slash_idx == -1:
         _userinfo, host_tail = before_qf.rsplit("@", 1)
-        if host_tail:
-            return f"{prefix}[REDACTED]@{host_tail}{qf}"
-        return raw
+        return f"{prefix}[REDACTED]@{host_tail}{qf}"
     first_seg = before_qf[:slash_idx]
     last_at = before_qf.rfind("@")
     if last_at < slash_idx:
         _userinfo, host_part = first_seg.rsplit("@", 1)
-        if host_part:
-            return f"{prefix}[REDACTED]@{host_part}{before_qf[slash_idx:]}{qf}"
-        return raw
+        return f"{prefix}[REDACTED]@{host_part}{before_qf[slash_idx:]}{qf}"
     # last_at > slash_idx: detect user:pass containing '/' before the last @host (e.g. user:p@ss/w@rd@host/path)
     if ":" in first_seg:
         user_part, after_colon = first_seg.split(":", 1)

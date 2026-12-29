@@ -1546,6 +1546,18 @@ def test_glued_urls_non_ascii_kv_and_process_name_redaction():
     assert sec_a not in cleaned_adjacent
     assert cleaned_adjacent == "https://https://[REDACTED]@h/"
 
+    # Pathless credentialed URLs glued directly onto a subsequent scheme:// (empty-host guard regression)
+    for glued_case in (
+        "http://" + "u:" + sec_a + "@hosthttps://x/",
+        "https://" + "u:" + sec_a + "@h1https://" + "u:" + sec_b + "@h2",
+        "https://" + "u:" + sec_a + "@a.example...https://b/",
+        "https://" + "u:" + sec_a + "@h://",
+    ):
+        cleaned_case = redact_text(glued_case)
+        assert sec_a not in cleaned_case
+        assert sec_b not in cleaned_case
+        assert "[REDACTED]@" in cleaned_case
+
     assert redact_text("://" * 20) == "://" * 20
     assert redact_text("1://" * 20) == "1://" * 20
 
