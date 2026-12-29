@@ -85,6 +85,7 @@ _BENIGN_KEY_NAMES = frozenset({
 
 _EXACT_SENSITIVE_KEYS = frozenset({
     "key",
+    "pass",
     "pwd",
     "passwd",
     "dsn",
@@ -97,6 +98,7 @@ _EXACT_SENSITIVE_KEYS = frozenset({
     "authorization",
     "proxy_authorization",
     "cookie",
+    "cookies",
     "set_cookie",
     "x_api_key",
     "x_auth_token",
@@ -138,8 +140,9 @@ _SENSITIVE_QUERY_KEYS = frozenset({
     "x_amz_credential",
 })
 
-# Strictly linear-time URL candidate scanner (disjoint char classes, zero backtracking).
-_URL_CANDIDATE_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+")
+# Strictly single-pass linear URL character tables (scanned via str.find("://"), zero regex backtracking).
+_URL_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+_URL_DELIM_CHARS = frozenset(" \t\r\n\v\f\"'<>")
 _HOST_CHARS_RE = re.compile(r"^[A-Za-z0-9._:\[\]-]+$")
 
 # Strictly linear-time quoted value scanners: every alternation branch has disjoint leading chars
@@ -159,7 +162,7 @@ _QUOTED_KEY_PREFIX_RE = re.compile(
     r'(?:(?<!\\)"([A-Za-z0-9_.-]+)"|(?<!\\)\'([A-Za-z0-9_.-]+)\'|\\"([A-Za-z0-9_.-]+)\\"|\\\'([A-Za-z0-9_.-]+)\\\')[ \t]*:[ \t]*'
 )
 _COOKIE_HEADER_RE = re.compile(
-    r"(?<![\w\"'\\])((?:Set[-_])?Cookie[ \t]*[:=][ \t]*)([^\r\n]+)",
+    r"(?<![\w\"'\\])((?:Set[-_])?Cookies?[ \t]*[:=][ \t]*)([^\r\n]+)",
     re.IGNORECASE,
 )
 _AUTH_HEADER_RE = re.compile(
@@ -190,8 +193,9 @@ _KNOWN_TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 # Matches URL query (?k=v, &k=v), fragment (#k=v), and matrix (;k=v) parameters linearly.
 _QUERY_PARAM_RE = re.compile(r"([?&#;]([A-Za-z0-9_.-]+)=)([^?&#;\s\"'<>]+)")
-_KV_PREFIX_RE = re.compile(r"(?<![\w])(?:--)?([A-Za-z0-9_.-]+)[ \t]*([=:])[ \t]*")
-_CLI_FLAG_PREFIX_RE = re.compile(r"(?<![\w])--([A-Za-z0-9_-]+)[ \t]+")
+# Left-anchored on [\w.-] so non-matching runs of '.', '-', and word chars never re-scan quadratically.
+_KV_PREFIX_RE = re.compile(r"(?<![\w.-])(?:--)?([A-Za-z0-9_.-]+)[ \t]*([=:])[ \t]*")
+_CLI_FLAG_PREFIX_RE = re.compile(r"(?<![\w.-])--([A-Za-z0-9_-]+)[ \t]+")
 
 _ERROR_LINE_RE = re.compile(
     r"(?:\b(?:ERROR|CRITICAL|FATAL|EXCEPTION|TRACEBACK|PANIC|UNHANDLED)\b|"
@@ -233,7 +237,7 @@ def _is_sensitive_key(raw_key: str) -> bool:
         "_exception",
     )):
         return False
-    if norm in _EXACT_SENSITIVE_KEYS:
+    if norm in _EXACT_SENSITIVE_KEYS or norm.endswith("_pass"):
         return True
     if any(word in norm for word in ("hotkey", "keyboard", "monkey", "turkey", "donkey")):
         return False
@@ -249,8 +253,7 @@ def _is_sensitive_query_key(raw_key: str) -> bool:
     return _is_sensitive_key(raw_key)
 
 
-def _redact_url_userinfo_match(match: re.Match[str]) -> str:
-    raw = match.group(0)
+def _redact_url_userinfo_candidate(raw: str) -> str:
     scheme_end = raw.index("://") + 3
     prefix = raw[:scheme_end]
     rest = raw[scheme_end:]
@@ -294,6 +297,36 @@ def _redact_url_userinfo_match(match: re.Match[str]) -> str:
         if host_part:
             return f"{prefix}[REDACTED]@{host_part}{before_qf[slash_idx:]}{qf}"
     return raw
+
+
+def _redact_url_userinfo(text: str) -> str:
+    """Redact userinfo credentials in any scheme:// URL via strictly single-pass str.find('://') scanning."""
+    if "://" not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        sep = text.find("://", pos)
+        if sep == -1:
+            out.append(text[pos:])
+            break
+        scheme_start = sep
+        while scheme_start > pos and text[scheme_start - 1] in _URL_SCHEME_CHARS:
+            scheme_start -= 1
+        while scheme_start < sep and not (text[scheme_start].isascii() and text[scheme_start].isalpha()):
+            scheme_start += 1
+        url_end = sep + 3
+        while url_end < n and text[url_end] not in _URL_DELIM_CHARS:
+            url_end += 1
+        if scheme_start < sep and url_end > sep + 3:
+            out.append(text[pos:scheme_start])
+            out.append(_redact_url_userinfo_candidate(text[scheme_start:url_end]))
+            pos = url_end
+        else:
+            out.append(text[pos : sep + 3])
+            pos = sep + 3
+    return "".join(out)
 
 
 def _scan_balanced_container(text: str, start: int, *, escaped: bool = False) -> int:
@@ -410,6 +443,27 @@ def _redact_quoted_kv_pairs(text: str) -> str:
     return "".join(out)
 
 
+def _match_quoted_value(text: str, val_start: int) -> tuple[str, int] | None:
+    """Match an escaped or unescaped quoted value at `val_start` in O(n) and return (replacement, end_pos)."""
+    if text.startswith('\\"', val_start):
+        val_m = _ESCAPED_DOUBLE_QUOTED_VAL_RE.match(text, val_start)
+        if val_m:
+            return '\\"[REDACTED]\\"', val_m.end()
+    elif text.startswith("\\'", val_start):
+        val_m = _ESCAPED_SINGLE_QUOTED_VAL_RE.match(text, val_start)
+        if val_m:
+            return "\\'[REDACTED]\\'", val_m.end()
+    elif text[val_start] == '"':
+        val_m = _DOUBLE_QUOTED_VAL_RE.match(text, val_start)
+        if val_m:
+            return '"[REDACTED]"', val_m.end()
+    elif text[val_start] == "'":
+        val_m = _SINGLE_QUOTED_VAL_RE.match(text, val_start)
+        if val_m:
+            return "'[REDACTED]'", val_m.end()
+    return None
+
+
 def _redact_sensitive_headers(text: str) -> str:
     """Redact custom sensitive HTTP header values (quoted or unquoted) in strictly O(n)."""
     out: list[str] = []
@@ -425,18 +479,11 @@ def _redact_sensitive_headers(text: str) -> str:
         if val_start >= n:
             pos = val_start
             break
-        if text[val_start] == '"':
-            val_m = _DOUBLE_QUOTED_VAL_RE.match(text, val_start)
-            if val_m:
-                out.append('"[REDACTED]"')
-                pos = val_m.end()
-                continue
-        elif text[val_start] == "'":
-            val_m = _SINGLE_QUOTED_VAL_RE.match(text, val_start)
-            if val_m:
-                out.append("'[REDACTED]'")
-                pos = val_m.end()
-                continue
+        quoted = _match_quoted_value(text, val_start)
+        if quoted is not None:
+            out.append(quoted[0])
+            pos = quoted[1]
+            continue
         val_m = _UNQUOTED_HEADER_VAL_RE.match(text, val_start)
         if val_m:
             out.append("[REDACTED]")
@@ -473,7 +520,7 @@ _AUTH_SCHEMES = frozenset({
 
 
 def _redact_kv_pairs(text: str) -> str:
-    """Redact sensitive unquoted/quoted key=value and key:value pairs in O(n) without swallowing log prefixes."""
+    """Redact sensitive unquoted/quoted/escaped-quoted key=value and key:value pairs in O(n)."""
     out: list[str] = []
     pos = 0
     n = len(text)
@@ -488,44 +535,36 @@ def _redact_kv_pairs(text: str) -> str:
         if not _is_sensitive_key(key) or val_start >= n:
             pos = val_start
             continue
-        if text[val_start] == '"':
-            val_m = _DOUBLE_QUOTED_VAL_RE.match(text, val_start)
-            if val_m:
-                out.append('"[REDACTED]"')
-                pos = val_m.end()
-                continue
-        elif text[val_start] == "'":
-            val_m = _SINGLE_QUOTED_VAL_RE.match(text, val_start)
-            if val_m:
-                out.append("'[REDACTED]'")
-                pos = val_m.end()
-                continue
-        elif text[val_start] in "{[":
+        quoted = _match_quoted_value(text, val_start)
+        if quoted is not None:
+            out.append(quoted[0])
+            pos = quoted[1]
+            continue
+        if text[val_start] in "{[":
             val_end = _scan_balanced_container(text, val_start, escaped=False)
             out.append('"[REDACTED]"')
             pos = val_end
             continue
-        else:
-            val_m = _UNQUOTED_KV_VAL_RE.match(text, val_start)
-            if val_m:
-                raw_val = val_m.group(0)
-                if raw_val.startswith("[REDACTED") or raw_val.lower() in {"null", "true", "false"}:
-                    out.append(raw_val)
-                    pos = val_m.end()
-                    continue
-                if _normalize_key_name(key) in {"authorization", "proxy_authorization"} and raw_val.lower() in _AUTH_SCHEMES:
-                    out.append(raw_val)
-                    pos = val_m.end()
-                    continue
-                out.append("[REDACTED]")
+        val_m = _UNQUOTED_KV_VAL_RE.match(text, val_start)
+        if val_m:
+            raw_val = val_m.group(0)
+            if raw_val.startswith("[REDACTED") or raw_val.lower() in {"null", "true", "false"}:
+                out.append(raw_val)
                 pos = val_m.end()
                 continue
+            if _normalize_key_name(key) in {"authorization", "proxy_authorization"} and raw_val.lower() in _AUTH_SCHEMES:
+                out.append(raw_val)
+                pos = val_m.end()
+                continue
+            out.append("[REDACTED]")
+            pos = val_m.end()
+            continue
         pos = val_start
     return "".join(out)
 
 
 def _redact_cli_flags(text: str) -> str:
-    """Redact sensitive space-separated CLI --flag values in O(n)."""
+    """Redact sensitive space-separated CLI --flag values (including escaped quotes) in O(n)."""
     out: list[str] = []
     pos = 0
     n = len(text)
@@ -540,29 +579,21 @@ def _redact_cli_flags(text: str) -> str:
         if not _is_sensitive_key(key) or val_start >= n:
             pos = val_start
             continue
-        if text[val_start] == '"':
-            val_m = _DOUBLE_QUOTED_VAL_RE.match(text, val_start)
-            if val_m:
-                out.append('"[REDACTED]"')
+        quoted = _match_quoted_value(text, val_start)
+        if quoted is not None:
+            out.append(quoted[0])
+            pos = quoted[1]
+            continue
+        val_m = _UNQUOTED_KV_VAL_RE.match(text, val_start)
+        if val_m:
+            raw_val = val_m.group(0)
+            if raw_val.startswith("[REDACTED") or raw_val.lower() in {"null", "true", "false"}:
+                out.append(raw_val)
                 pos = val_m.end()
                 continue
-        elif text[val_start] == "'":
-            val_m = _SINGLE_QUOTED_VAL_RE.match(text, val_start)
-            if val_m:
-                out.append("'[REDACTED]'")
-                pos = val_m.end()
-                continue
-        else:
-            val_m = _UNQUOTED_KV_VAL_RE.match(text, val_start)
-            if val_m:
-                raw_val = val_m.group(0)
-                if raw_val.startswith("[REDACTED") or raw_val.lower() in {"null", "true", "false"}:
-                    out.append(raw_val)
-                    pos = val_m.end()
-                    continue
-                out.append("[REDACTED]")
-                pos = val_m.end()
-                continue
+            out.append("[REDACTED]")
+            pos = val_m.end()
+            continue
         pos = val_start
     return "".join(out)
 
@@ -572,9 +603,22 @@ def redact_text(value: str) -> str:
     text = str(value)
     was_truncated = len(text) > MAX_REDACT_INPUT_LENGTH
     if was_truncated:
+        cut_next = text[MAX_REDACT_INPUT_LENGTH]
         text = text[:MAX_REDACT_INPUT_LENGTH]
+        if text and not text[-1].isspace() and not cut_next.isspace():
+            # Drop the final whitespace-delimited partial token straddling the cut so a
+            # truncated URL credential, JWT, or key prefix can never leak in clear.
+            last_ws = -1
+            for idx in range(len(text) - 1, -1, -1):
+                if text[idx].isspace():
+                    last_ws = idx
+                    break
+            if last_ws >= 0:
+                text = text[:last_ws].rstrip()
+            else:
+                text = "[TRUNCATED]"
     # 1. URL embedded credentials across any scheme (including bare TOKEN@host and passwords with @ or /)
-    text = _URL_CANDIDATE_RE.sub(_redact_url_userinfo_match, text)
+    text = _redact_url_userinfo(text)
     # 2. JSON / quoted / escaped-JSON key-value pairs (including nested objects/arrays)
     text = _redact_quoted_kv_pairs(text)
     # 3. Full Cookie / Set-Cookie header values (every cookie after ';')
@@ -1366,7 +1410,7 @@ def _collect_windows_services_and_processes(
         timeout=10.0,
     )
     if rc != 0:
-        msg = redact_text(f"PowerShell probe failed (rc={rc}): {(stderr or stdout).strip()[:200]}")
+        msg = redact_text(f"PowerShell probe failed (rc={rc}): {(stderr or stdout).strip()}")[:240]
         service_info = {
             "manager": "windows",
             "status": "error",
@@ -1888,21 +1932,34 @@ def _classify_process_role(name: str, command: str) -> str:
 
 def _is_relevant_process(name: str, command: str) -> bool:
     combined = f"{name} {command}".lower()
-    if "get-ciminstance" in combined or "ps -axo" in combined:
+    if "get-ciminstance" in combined or "ps -axo" in combined or "ps -axww" in combined:
         return False
     return "amplifier" in combined
 
 
 def _derive_process_name(command: str) -> str:
-    """Derive executable display name from a POSIX `ps args=` string, preserving spaces in macOS .app paths."""
-    text = (command or "").strip()
+    """Derive executable display name from a POSIX `ps args=` string in O(n), preserving spaces in macOS .app paths."""
+    text = (command or "")[:MAX_REDACT_INPUT_LENGTH].strip()
     if not text:
         return ""
     marker = "/Contents/MacOS/"
     if marker in text:
         after = text.split(marker, 1)[1]
-        # Executable name ends before the first CLI flag (" -...") if present
-        exe_part = re.split(r"\s+-", after, maxsplit=1)[0].strip()
+        # Executable name ends before the first CLI flag (whitespace followed by "-") if present.
+        cut = len(after)
+        i = 0
+        n = len(after)
+        while i < n:
+            if after[i].isspace():
+                ws_start = i
+                while i < n and after[i].isspace():
+                    i += 1
+                if i < n and after[i] == "-":
+                    cut = ws_start
+                    break
+            else:
+                i += 1
+        exe_part = after[:cut].strip()
         if exe_part:
             return exe_part.rsplit("/", 1)[-1]
     first = text.split(None, 1)[0]
@@ -1960,13 +2017,13 @@ def _collect_processes_posix(
 ) -> dict[str, Any]:
     """Collect Amplifier processes on macOS/Linux without `comm=` so paths with spaces never mis-split."""
     items: list[dict[str, Any]] = []
-    rc, stdout, stderr = run_command(["ps", "-axo", "pid=,etime=,args="], timeout=5.0)
+    rc, stdout, stderr = run_command(["ps", "-axww", "-o", "pid=,etime=,args="], timeout=5.0)
     if rc != 0:
         return {
             "status": "error",
             "items": [],
             "truncated": False,
-            "error": redact_text(f"ps probe failed (rc={rc}): {(stderr or stdout).strip()[:200]}"),
+            "error": redact_text(f"ps probe failed (rc={rc}): {(stderr or stdout).strip()}")[:240],
         }
     for raw_line in stdout.splitlines():
         line = raw_line.strip()
@@ -2065,7 +2122,7 @@ def _collect_journalctl_errors(
             timeout=5.0,
         )
         if rc != 0:
-            errors.append(f"journalctl({unit}) failed (rc={rc}): {(stderr or stdout).strip()[:200]}")
+            errors.append(redact_text(f"journalctl({unit}) failed (rc={rc}): {(stderr or stdout).strip()}")[:240])
             continue
         source_label = f"journald:{unit}"
         scanned.append(source_label)
@@ -2073,15 +2130,13 @@ def _collect_journalctl_errors(
             line = raw_line.strip()
             if not line or line.startswith("-- "):
                 continue
-            if len(line) > MAX_REDACT_INPUT_LENGTH:
-                line = line[:MAX_REDACT_INPUT_LENGTH]
             redacted = redact_text(line)
             if len(redacted) > MAX_LINE_LENGTH:
                 redacted = redacted[: MAX_LINE_LENGTH - 3] + "..."
             all_entries.append({
                 "file": source_label,
                 "line_number": None,
-                "level": _classify_error_level(redacted),
+                "level": _classify_error_level(line[:MAX_REDACT_INPUT_LENGTH]),
                 "message": redacted,
             })
 
@@ -2182,9 +2237,7 @@ def _collect_recent_errors(
             snippet = text.strip()
             if not snippet:
                 continue
-            if len(snippet) > MAX_REDACT_INPUT_LENGTH:
-                snippet = snippet[:MAX_REDACT_INPUT_LENGTH]
-            if not _ERROR_LINE_RE.search(snippet):
+            if not _ERROR_LINE_RE.search(snippet[:MAX_REDACT_INPUT_LENGTH]):
                 continue
             redacted = redact_text(snippet)
             if len(redacted) > MAX_LINE_LENGTH:
@@ -2192,7 +2245,7 @@ def _collect_recent_errors(
             all_entries.append({
                 "file": str(log_file),
                 "line_number": line_no,
-                "level": _classify_error_level(redacted),
+                "level": _classify_error_level(snippet[:MAX_REDACT_INPUT_LENGTH]),
                 "message": redacted,
             })
 

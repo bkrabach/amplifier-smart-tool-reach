@@ -23,6 +23,8 @@ from amplifier_reach.diagnostics import (
     DEFAULT_HEALTH_URL,
     MAX_HEALTH_DETAIL_KEYS,
     MAX_PROCESS_ITEMS,
+    MAX_REDACT_INPUT_LENGTH,
+    _derive_process_name,
     _redact_mapping,
     format_diagnostics_summary,
     redact_text,
@@ -289,7 +291,7 @@ def test_macos_collector_reads_app_plist_launchctl_and_bsd_ps_silently(tmp_path)
                 "-\t78\tcom.microsoft.amplifier.helper\n"
                 "999\t0\tcom.apple.Finder\n"
             ), ""
-        if argv == ["ps", "-axo", "pid=,etime=,args="]:
+        if argv == ["ps", "-axww", "-o", "pid=,etime=,args="]:
             return 0, (
                 "  4321  2-01:02:03 /Applications/Amplifier.app/Contents/MacOS/Amplifier --serve\n"
                 "  4322       05:10 /Applications/Amplifier Reach.app/Contents/MacOS/Amplifier Reach --remote\n"
@@ -314,7 +316,7 @@ def test_macos_collector_reads_app_plist_launchctl_and_bsd_ps_silently(tmp_path)
     assert report["platform"]["user"] == "mac_synth_user"
     assert report["amplifier_host"]["baseline_version"] == "0.146.0"
     assert not any("Amplifier.app" in " ".join(cmd) for cmd in invoked_commands)
-    assert ["ps", "-axo", "pid=,etime=,args="] in invoked_commands
+    assert ["ps", "-axww", "-o", "pid=,etime=,args="] in invoked_commands
 
     assert report["service"]["manager"] == "launchd"
     assert report["service"]["status"] == "running"
@@ -377,7 +379,7 @@ def test_linux_collector_discovers_consumer_installation_systemd_and_journalctl_
                 "amplifier-unified.service enabled\n"
                 "amplifier-extra.service disabled\n"
             ), ""
-        if argv == ["ps", "-axo", "pid=,etime=,args="]:
+        if argv == ["ps", "-axww", "-o", "pid=,etime=,args="]:
             return 0, (
                 " 5001 01:00:05 /opt/venv/bin/python3 -m amplifier_web.server\n"
                 " 5002 00:45 amplifier-reach serve --remote\n"
@@ -452,7 +454,7 @@ def test_host_vs_helper_services_never_mask_host_failure(tmp_path):
             ), ""
         if argv[:3] == ["systemctl", "--user", "list-unit-files"]:
             return 0, "", ""
-        if argv[:2] == ["ps", "-axo"]:
+        if argv[:2] == ["ps", "-axww"]:
             return 0, "", ""
         if argv[0] == "journalctl":
             return 0, "-- No entries --\n", ""
@@ -1011,7 +1013,7 @@ def test_processes_and_health_details_are_bounded_with_truncated_flags(tmp_path)
         system_root=tmp_path / "sysroot",
         state_dir=tmp_path / "state",
         reach_info=_fake_reach_info(tmp_path / "state"),
-        run_command=lambda argv, **kw: (0, ps_lines, "") if argv[:2] == ["ps", "-axo"] else (0, "", ""),
+        run_command=lambda argv, **kw: (0, ps_lines, "") if argv[:2] == ["ps", "-axww"] else (0, "", ""),
         http_probe=lambda url, **kw: {
             "reachable": True,
             "http_status": 200,
@@ -1453,3 +1455,135 @@ def test_real_consumer_network_json_server_yaml_and_loopback_http_fallback(tmp_p
         assert rep_explicit["health"]["reachable"] is False
         assert rep_explicit["health"]["status"] == "unreachable"
         assert rep_explicit["health"]["url"] == https_same_port
+
+
+def test_linear_time_process_name_and_crafted_url_kv_redaction():
+    # 1. _derive_process_name with 120,000 spaces in macOS .app args must complete linearly (< 0.1s)
+    spaced_cmd = "/Applications/Amplifier Reach.app/Contents/MacOS/Amplifier Reach" + (" " * 120_000) + "tail"
+    t0 = time.monotonic()
+    name_spaced = _derive_process_name(spaced_cmd)
+    name_flagged = _derive_process_name(
+        "/Applications/Amplifier Reach.app/Contents/MacOS/Amplifier Reach   --remote " + (" " * 120_000)
+    )
+    elapsed_proc = time.monotonic() - t0
+    assert elapsed_proc < 0.1, f"_derive_process_name took too long: {elapsed_proc:.4f}s"
+    assert name_spaced == "Amplifier Reach"
+    assert name_flagged == "Amplifier Reach"
+
+    # 2. 100 crafted 4096-char URL/KV/CLI-flag lines must complete in < 0.2s (no quadratic backtracking)
+    crafted_templates = [
+        "a" * MAX_REDACT_INPUT_LENGTH,
+        ("a." * (MAX_REDACT_INPUT_LENGTH // 2)),
+        ("-a" * (MAX_REDACT_INPUT_LENGTH // 2)),
+        ("--" * (MAX_REDACT_INPUT_LENGTH // 2)),
+        ("a://b " * 682) + "a://",
+    ]
+    crafted_lines = [crafted_templates[idx % len(crafted_templates)] for idx in range(100)]
+    t1 = time.monotonic()
+    results = [redact_text(line) for line in crafted_lines]
+    elapsed_redact = time.monotonic() - t1
+    assert elapsed_redact < 0.2, f"100 crafted 4096-char lines took too long: {elapsed_redact:.4f}s"
+    assert len(results) == 100
+
+
+def test_redaction_escaped_quotes_sensitive_pass_cookies_and_truncation_boundary(tmp_path):
+    # 1. Escaped quotes after unquoted keys, CLI flags, and headers (e.g. JSON-embedded commands)
+    sec_api = "escApi" + "Val With Spaces 11"
+    sec_pw = "escPass" + "Val 22"
+    sec_tok = "escCliTok" + "Val 33"
+    sec_sgl = "escSingle" + "Val 44"
+    sec_hdr = "escHeader" + "Val 55"
+    escaped_cases = [
+        ('{"command": "export API_' + 'KEY=\\"' + sec_api + '\\""}', sec_api),
+        ('password=\\"' + sec_pw + '\\" user=alice', sec_pw),
+        ('{"cmd": "cli --tok' + 'en \\"' + sec_tok + '\\" --ok"}', sec_tok),
+        ("sec" + "ret=\\'" + sec_sgl + "\\' ok=1", sec_sgl),
+        ("cli --sec" + "ret \\'" + sec_sgl + "\\' --ok", sec_sgl),
+        ('{"log": "X-API-' + 'Key: \\"' + sec_hdr + '\\""}', sec_hdr),
+    ]
+    for raw, leaked in escaped_cases:
+        cleaned = redact_text(raw)
+        assert leaked not in cleaned, f"Escaped-quote secret {leaked!r} leaked in: {cleaned!r}"
+        assert "[REDACTED]" in cleaned
+    # Structure around escaped-quote redaction stays clean
+    assert redact_text('{"command": "export API_' + 'KEY=\\"' + sec_api + '\\""}') == (
+        '{"command": "export API_KEY=\\"[REDACTED]\\""}'
+    )
+
+    # 2. pass, *_pass, and cookies are redacted without over-redacting benign words
+    p_val = "synthPass" + "Val66"
+    c_val = "synthCookie" + "Val77"
+    for raw, leaked in (
+        ("pa" + "ss=" + p_val, p_val),
+        ("db_pa" + "ss=" + p_val, p_val),
+        ('{"redisPa' + 'ss": "' + p_val + '", "cookies": "' + c_val + '"}', p_val),
+        ("Cookies: sid=" + c_val + "; csrf=" + p_val, c_val),
+    ):
+        cleaned = redact_text(raw)
+        assert leaked not in cleaned, f"Key secret {leaked!r} leaked in: {cleaned!r}"
+        assert "[REDACTED]" in cleaned
+    assert redact_text("bypass=true compass=north tests_passed=12") == "bypass=true compass=north tests_passed=12"
+    mapped = _redact_mapping({"pass": p_val, "db_pass": p_val, "cookies": c_val, "bypass": True, "passed": 5})
+    assert mapped["pass"] == "[REDACTED]"
+    assert mapped["db_pass"] == "[REDACTED]"
+    assert mapped["cookies"] == "[REDACTED]"
+    assert mapped["bypass"] is True
+    assert mapped["passed"] == 5
+
+    # 3. Truncation-boundary safety: URL credential and JWT straddling char 4096 after earlier prefix redaction
+    early_secret = "earlyPrefix" + "Secret888"
+    url_user = "aliceBoundary"
+    url_pass = "boundaryUrl" + "Pass999"
+    straddling_url = "https://" + url_user + ":" + url_pass + "@internal.example/api"
+    prefix_head = f"ERROR auth failed api_key={early_secret} "
+    pad_len = MAX_REDACT_INPUT_LENGTH - len(prefix_head) - 18  # Places url_user:url_pass right across char 4096
+    url_line = prefix_head + ("x " * (pad_len // 2)) + straddling_url
+    assert len(url_line) > MAX_REDACT_INPUT_LENGTH
+
+    redacted_url_line = redact_text(url_line)
+    assert early_secret not in redacted_url_line
+    assert url_user not in redacted_url_line
+    assert "boundaryUrl" not in redacted_url_line
+    assert url_pass not in redacted_url_line
+    assert "api_key=[REDACTED]" in redacted_url_line
+    assert redacted_url_line.endswith("...")
+
+    jwt_hdr = "eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+    jwt_body = "eyJ" + "zdWIiOiJib3VuZGFyeVRlc3RVc2VyIn0"
+    jwt_sig = "boundarySig" + "PayloadXYZ123"
+    straddling_jwt = f"{jwt_hdr}.{jwt_body}.{jwt_sig}"
+    jwt_pad_len = MAX_REDACT_INPUT_LENGTH - len(prefix_head) - (len(jwt_hdr) + 10)
+    jwt_line = prefix_head + ("y " * (jwt_pad_len // 2)) + straddling_jwt
+    assert len(jwt_line) > MAX_REDACT_INPUT_LENGTH
+
+    redacted_jwt_line = redact_text(jwt_line)
+    assert early_secret not in redacted_jwt_line
+    assert jwt_hdr not in redacted_jwt_line
+    assert jwt_body[:10] not in redacted_jwt_line
+    assert jwt_sig not in redacted_jwt_line
+    assert "api_key=[REDACTED]" in redacted_jwt_line
+    assert redacted_jwt_line.endswith("...")
+
+    # Also verify _collect_recent_errors preserves boundary safety (does not pre-slice before redact_text)
+    home = tmp_path / "trunc_home"
+    logs = home / ".amplifier-unified" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "host.log").write_text(url_line + "\n", encoding="utf-8")
+    report = collect_diagnostics(
+        platform_name="Linux",
+        environ={"USER": "u", "HOME": str(home)},
+        home=home,
+        system_root=tmp_path / "sysroot",
+        state_dir=tmp_path / "s",
+        reach_info=_fake_reach_info(tmp_path / "s"),
+        run_command=lambda argv, **kw: (0, "", ""),
+        http_probe=_ok_probe,
+        which=lambda _n: None,
+        log_tail_bytes=16384,
+    )
+    assert len(report["recent_errors"]["entries"]) == 1
+    logged_msg = report["recent_errors"]["entries"][0]["message"]
+    assert early_secret not in logged_msg
+    assert url_user not in logged_msg
+    assert "boundaryUrl" not in logged_msg
+    assert "api_key=[REDACTED]" in logged_msg
