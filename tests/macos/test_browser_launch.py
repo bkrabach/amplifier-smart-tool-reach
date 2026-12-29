@@ -36,9 +36,9 @@ def without_profile(arguments):
 @pytest.mark.asyncio
 async def test_owned_browser_args_preserve_actual_driver_defaults(tmp_path, monkeypatch):
     # This compatibility snapshot must be reviewed with a dependency upgrade.
-    assert version("playwright") == "1.65.2"
+    assert version("playwright") == "1.66.1"
     _, driver = compute_driver_executable()
-    assert json.loads((Path(driver).parent / "package.json").read_text())["version"] == "1.65.1"
+    assert json.loads((Path(driver).parent / "package.json").read_text())["version"] == "1.66.1"
     captured = tmp_path / "argv.json"
     executable = tmp_path / "capture-browser"
     executable.write_text(

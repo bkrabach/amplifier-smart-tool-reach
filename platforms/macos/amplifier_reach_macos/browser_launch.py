@@ -1,8 +1,8 @@
 """Startup compatibility for browser profiles created by Amplifier Reach on macOS."""
 
-# Playwright Python 1.65.2 bundles playwright-core 1.65.1. Chromium keeps the
+# Playwright Python 1.66.1 bundles playwright-core 1.66.1. Chromium keeps the
 # last --disable-features value, so adding our exclusion must retain this list.
-# https://github.com/microsoft/playwright/blob/v1.65.1/packages/playwright-core/src/server/chromium/chromiumSwitches.ts
+# https://github.com/microsoft/playwright/blob/v1.66.1/packages/playwright-core/src/server/chromium/chromiumSwitches.ts
 # The actual-driver regression checks this snapshot when Playwright is upgraded.
 _PLAYWRIGHT_DISABLED_FEATURES = (
     "AvoidUnnecessaryBeforeUnloadCheckSync",
@@ -12,6 +12,7 @@ _PLAYWRIGHT_DISABLED_FEATURES = (
     "LensOverlay",
     "MediaRouter",
     "PaintHolding",
+    "SuppressFullscreenFromUnfocusedView",
     "ThirdPartyStoragePartitioning",
     "AvoidCorsURLLoaderRestartOnRedirect",
     "TcpPortRandomizationWin",
