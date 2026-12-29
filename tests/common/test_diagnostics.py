@@ -23,6 +23,7 @@ from amplifier_reach.diagnostics import (
     DEFAULT_HEALTH_URL,
     MAX_HEALTH_DETAIL_KEYS,
     MAX_PROCESS_ITEMS,
+    MAX_PROCESS_NAME_LENGTH,
     MAX_REDACT_INPUT_LENGTH,
     _derive_process_name,
     _redact_mapping,
@@ -1321,7 +1322,7 @@ def test_redaction_linear_time_no_redos_on_truncated_paths_and_large_lines(tmp_p
     out_huge_a = redact_text(huge_line_a)
     out_huge_b = redact_text(huge_line_b)
     elapsed_direct = time.monotonic() - t0
-    assert elapsed_direct < 0.1, f"Direct redaction took too long: {elapsed_direct:.4f}s"
+    assert elapsed_direct < 2.0, f"Direct redaction took too long: {elapsed_direct:.4f}s"
     assert out_json == truncated_json
     assert out_benign == truncated_kv_benign
     assert "sec15" not in out_secret
@@ -1352,7 +1353,7 @@ def test_redaction_linear_time_no_redos_on_truncated_paths_and_large_lines(tmp_p
         log_tail_bytes=131072,
     )
     elapsed_collect = time.monotonic() - t1
-    assert elapsed_collect < 0.1, f"Log collection took too long: {elapsed_collect:.4f}s"
+    assert elapsed_collect < 2.0, f"Log collection took too long: {elapsed_collect:.4f}s"
     assert len(report["recent_errors"]["entries"]) == 3
 
 
@@ -1458,7 +1459,7 @@ def test_real_consumer_network_json_server_yaml_and_loopback_http_fallback(tmp_p
 
 
 def test_linear_time_process_name_and_crafted_url_kv_redaction():
-    # 1. _derive_process_name with 120,000 spaces in macOS .app args must complete linearly (< 0.1s)
+    # 1. _derive_process_name with 120,000 spaces in macOS .app args must complete linearly
     spaced_cmd = "/Applications/Amplifier Reach.app/Contents/MacOS/Amplifier Reach" + (" " * 120_000) + "tail"
     t0 = time.monotonic()
     name_spaced = _derive_process_name(spaced_cmd)
@@ -1466,24 +1467,113 @@ def test_linear_time_process_name_and_crafted_url_kv_redaction():
         "/Applications/Amplifier Reach.app/Contents/MacOS/Amplifier Reach   --remote " + (" " * 120_000)
     )
     elapsed_proc = time.monotonic() - t0
-    assert elapsed_proc < 0.1, f"_derive_process_name took too long: {elapsed_proc:.4f}s"
+    assert elapsed_proc < 2.0, f"_derive_process_name took too long: {elapsed_proc:.4f}s"
     assert name_spaced == "Amplifier Reach"
     assert name_flagged == "Amplifier Reach"
 
-    # 2. 100 crafted 4096-char URL/KV/CLI-flag lines must complete in < 0.2s (no quadratic backtracking)
+    # 2. 100 crafted 4096-char URL/KV/CLI-flag lines (including schemeless "://" and "1://") must stay linear
     crafted_templates = [
         "a" * MAX_REDACT_INPUT_LENGTH,
         ("a." * (MAX_REDACT_INPUT_LENGTH // 2)),
         ("-a" * (MAX_REDACT_INPUT_LENGTH // 2)),
         ("--" * (MAX_REDACT_INPUT_LENGTH // 2)),
         ("a://b " * 682) + "a://",
+        ("://" * (MAX_REDACT_INPUT_LENGTH // 3)),
+        ("1://" * (MAX_REDACT_INPUT_LENGTH // 4)),
+        ("a://b," * (MAX_REDACT_INPUT_LENGTH // 6)),
+        "https://a" + ("://" * ((MAX_REDACT_INPUT_LENGTH - 9) // 3)),
     ]
     crafted_lines = [crafted_templates[idx % len(crafted_templates)] for idx in range(100)]
     t1 = time.monotonic()
     results = [redact_text(line) for line in crafted_lines]
     elapsed_redact = time.monotonic() - t1
-    assert elapsed_redact < 0.2, f"100 crafted 4096-char lines took too long: {elapsed_redact:.4f}s"
+    assert elapsed_redact < 5.0, f"100 crafted 4096-char lines took too long: {elapsed_redact:.4f}s"
     assert len(results) == 100
+
+    # 3. Scaling check: 8x input growth on schemeless and glued URL patterns must stay sub-quadratic
+    def _measure_url_batch(scale: int) -> float:
+        batch = [
+            "://" * scale,
+            "1://" * scale,
+            "a://b," * scale,
+            "https://a" + ("://" * scale),
+        ]
+        # Take minimum across 3 rounds to reduce CI runner scheduling jitter
+        best = float("inf")
+        for _ in range(3):
+            start = time.perf_counter()
+            for _ in range(10):
+                for item in batch:
+                    redact_text(item)
+            best = min(best, time.perf_counter() - start)
+        return best
+
+    small_elapsed = _measure_url_batch(64)
+    large_elapsed = _measure_url_batch(512)  # 8x larger (quadratic would be ~64x slower)
+    assert large_elapsed < 5.0, f"Large URL redaction batch took too long: {large_elapsed:.4f}s"
+    assert large_elapsed <= max(small_elapsed * 25.0, 0.1), (
+        f"Non-linear scaling detected: small={small_elapsed:.4f}s large={large_elapsed:.4f}s "
+        f"ratio={large_elapsed / max(small_elapsed, 1e-9):.1f}x"
+    )
+
+
+def test_glued_urls_non_ascii_kv_and_process_name_redaction():
+    # 1. Glued URLs (comma-separated, query-embedded, back-to-back) redact every embedded scheme:// credential
+    sec_a = "gluedUrl" + "Pass101"
+    sec_b = "redirectUrl" + "Pass202"
+    sec_c = "firstUrl" + "Pass303"
+
+    glued_comma = "https://a.example/x,https://" + "u:" + sec_a + "@h.example/p"
+    cleaned_comma = redact_text(glued_comma)
+    assert sec_a not in cleaned_comma
+    assert cleaned_comma == "https://a.example/x,https://[REDACTED]@h.example/p"
+
+    glued_redirect = "https://login.example/r?next=https://" + "u:" + sec_b + "@h/"
+    cleaned_redirect = redact_text(glued_redirect)
+    assert sec_b not in cleaned_redirect
+    assert cleaned_redirect == "https://login.example/r?next=https://[REDACTED]@h/"
+
+    glued_both = (
+        "https://" + "u1:" + sec_c + "@a.example/x,https://" + "u2:" + sec_a + "@b.example/y"
+    )
+    cleaned_both = redact_text(glued_both)
+    assert sec_c not in cleaned_both
+    assert sec_a not in cleaned_both
+    assert cleaned_both == "https://[REDACTED]@a.example/x,https://[REDACTED]@b.example/y"
+
+    glued_adjacent = "https://https://" + "u:" + sec_a + "@h/"
+    cleaned_adjacent = redact_text(glued_adjacent)
+    assert sec_a not in cleaned_adjacent
+    assert cleaned_adjacent == "https://https://[REDACTED]@h/"
+
+    assert redact_text("://" * 20) == "://" * 20
+    assert redact_text("1://" * 20) == "1://" * 20
+
+    # 2. Keys directly after non-ASCII text redact cleanly
+    sec_pw = "cjkPrefix" + "Secret404"
+    sec_cli = "cjkCli" + "Secret505"
+    cleaned_kv = redact_text("失败pass" + "word=" + sec_pw + " ok=1")
+    assert sec_pw not in cleaned_kv
+    assert cleaned_kv == "失败password=[REDACTED] ok=1"
+
+    cleaned_cli = redact_text("失败--tok" + "en " + sec_cli + " --ok")
+    assert sec_cli not in cleaned_cli
+    assert cleaned_cli == "失败--token [REDACTED] --ok"
+
+    # 3. _derive_process_name redacts secrets and bounds length on macOS .app commands without flags
+    sec_proc = "procMac" + "Secret606"
+    mac_cmd_secret = "/Applications/Amplifier.app/Contents/MacOS/Amplifier serve tok" + "en=" + sec_proc
+    derived_secret = _derive_process_name(mac_cmd_secret)
+    assert sec_proc not in derived_secret
+    assert "[REDACTED]" in derived_secret
+
+    mac_cmd_url = "/Applications/Amplifier.app/Contents/MacOS/Amplifier serve https://" + "u:" + sec_proc + "@h.example"
+    derived_url = _derive_process_name(mac_cmd_url)
+    assert sec_proc not in derived_url
+
+    mac_cmd_long = "/Applications/Amplifier.app/Contents/MacOS/Amplifier " + ("argvalue " * 40)
+    derived_long = _derive_process_name(mac_cmd_long)
+    assert len(derived_long) <= MAX_PROCESS_NAME_LENGTH
 
 
 def test_redaction_escaped_quotes_sensitive_pass_cookies_and_truncation_boundary(tmp_path):

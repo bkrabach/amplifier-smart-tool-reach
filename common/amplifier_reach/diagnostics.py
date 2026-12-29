@@ -41,6 +41,7 @@ MAX_SCANNED_LOG_FILES = 8
 MAX_LINE_LENGTH = 500
 MAX_REDACT_INPUT_LENGTH = 4096
 MAX_COMMAND_LENGTH = 240
+MAX_PROCESS_NAME_LENGTH = 128
 MAX_PROCESS_ITEMS = 50
 MAX_HEALTH_DETAIL_KEYS = 50
 MAX_HEALTH_DETAIL_LIST_ITEMS = 50
@@ -193,9 +194,10 @@ _KNOWN_TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 # Matches URL query (?k=v, &k=v), fragment (#k=v), and matrix (;k=v) parameters linearly.
 _QUERY_PARAM_RE = re.compile(r"([?&#;]([A-Za-z0-9_.-]+)=)([^?&#;\s\"'<>]+)")
-# Left-anchored on [\w.-] so non-matching runs of '.', '-', and word chars never re-scan quadratically.
-_KV_PREFIX_RE = re.compile(r"(?<![\w.-])(?:--)?([A-Za-z0-9_.-]+)[ \t]*([=:])[ \t]*")
-_CLI_FLAG_PREFIX_RE = re.compile(r"(?<![\w.-])--([A-Za-z0-9_-]+)[ \t]+")
+# Left-anchored on ASCII [A-Za-z0-9_.-] so non-matching runs never re-scan quadratically,
+# while keys directly after non-ASCII text (e.g. "失败password=...") still redact cleanly.
+_KV_PREFIX_RE = re.compile(r"(?<![A-Za-z0-9_.-])(?:--)?([A-Za-z0-9_.-]+)[ \t]*([=:])[ \t]*")
+_CLI_FLAG_PREFIX_RE = re.compile(r"(?<![A-Za-z0-9_.-])--([A-Za-z0-9_-]+)[ \t]+")
 
 _ERROR_LINE_RE = re.compile(
     r"(?:\b(?:ERROR|CRITICAL|FATAL|EXCEPTION|TRACEBACK|PANIC|UNHANDLED)\b|"
@@ -299,6 +301,16 @@ def _redact_url_userinfo_candidate(raw: str) -> str:
     return raw
 
 
+def _find_scheme_start(text: str, sep: int, lower_bound: int) -> int:
+    """Return start index of a valid RFC 3986 scheme immediately preceding `sep`, or `sep` if none."""
+    scheme_start = sep
+    while scheme_start > lower_bound and text[scheme_start - 1] in _URL_SCHEME_CHARS:
+        scheme_start -= 1
+    while scheme_start < sep and not (text[scheme_start].isascii() and text[scheme_start].isalpha()):
+        scheme_start += 1
+    return scheme_start
+
+
 def _redact_url_userinfo(text: str) -> str:
     """Redact userinfo credentials in any scheme:// URL via strictly single-pass str.find('://') scanning."""
     if "://" not in text:
@@ -311,15 +323,31 @@ def _redact_url_userinfo(text: str) -> str:
         if sep == -1:
             out.append(text[pos:])
             break
-        scheme_start = sep
-        while scheme_start > pos and text[scheme_start - 1] in _URL_SCHEME_CHARS:
-            scheme_start -= 1
-        while scheme_start < sep and not (text[scheme_start].isascii() and text[scheme_start].isalpha()):
-            scheme_start += 1
-        url_end = sep + 3
-        while url_end < n and text[url_end] not in _URL_DELIM_CHARS:
-            url_end += 1
-        if scheme_start < sep and url_end > sep + 3:
+        scheme_start = _find_scheme_start(text, sep, pos)
+        if scheme_start >= sep:
+            out.append(text[pos : sep + 3])
+            pos = sep + 3
+            continue
+        scan = sep + 3
+        url_end = n
+        while scan < n:
+            next_sep = text.find("://", scan)
+            limit = n if next_sep == -1 else next_sep
+            idx = scan
+            while idx < limit and text[idx] not in _URL_DELIM_CHARS:
+                idx += 1
+            if idx < limit:
+                url_end = idx
+                break
+            if next_sep == -1:
+                url_end = n
+                break
+            next_scheme_start = _find_scheme_start(text, next_sep, scan)
+            if next_scheme_start < next_sep:
+                url_end = next_scheme_start
+                break
+            scan = next_sep + 3
+        if url_end > sep + 3:
             out.append(text[pos:scheme_start])
             out.append(_redact_url_userinfo_candidate(text[scheme_start:url_end]))
             pos = url_end
@@ -1939,7 +1967,20 @@ def _is_relevant_process(name: str, command: str) -> bool:
 
 def _derive_process_name(command: str) -> str:
     """Derive executable display name from a POSIX `ps args=` string in O(n), preserving spaces in macOS .app paths."""
-    text = (command or "")[:MAX_REDACT_INPUT_LENGTH].strip()
+    raw = command or ""
+    if len(raw) > MAX_REDACT_INPUT_LENGTH:
+        cut_next = raw[MAX_REDACT_INPUT_LENGTH]
+        text = raw[:MAX_REDACT_INPUT_LENGTH]
+        if text and not text[-1].isspace() and not cut_next.isspace():
+            last_ws = -1
+            for idx in range(len(text) - 1, -1, -1):
+                if text[idx].isspace():
+                    last_ws = idx
+                    break
+            text = text[:last_ws] if last_ws >= 0 else ""
+        text = text.strip()
+    else:
+        text = raw.strip()
     if not text:
         return ""
     marker = "/Contents/MacOS/"
@@ -1961,9 +2002,9 @@ def _derive_process_name(command: str) -> str:
                 i += 1
         exe_part = after[:cut].strip()
         if exe_part:
-            return exe_part.rsplit("/", 1)[-1]
+            return redact_text(exe_part).rsplit("/", 1)[-1][:MAX_PROCESS_NAME_LENGTH]
     first = text.split(None, 1)[0]
-    return first.rsplit("/", 1)[-1]
+    return redact_text(first).rsplit("/", 1)[-1][:MAX_PROCESS_NAME_LENGTH]
 
 
 def _parse_windows_creation_date(raw: Any, now: datetime) -> tuple[str | None, float | None]:
