@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .node_runtime import NodeRuntimeError, ensure_playwright_nodejs
+
 
 def _image_dimensions(data: bytes) -> tuple[int, int] | None:
     """Return (width, height) for PNG or JPEG bytes using stdlib only."""
@@ -608,6 +610,10 @@ class BrowserManager:
                     raise BrowserError(
                         "browser_dependency_missing", "Install Amplifier Reach with its browser dependencies."
                     ) from exc
+                try:
+                    await asyncio.to_thread(ensure_playwright_nodejs, allow_path=False)
+                except NodeRuntimeError as exc:
+                    raise BrowserError(exc.code, exc.message, details=exc.details or None) from exc
                 self._playwright = await async_playwright().start()
                 await asyncio.to_thread(_remove_abandoned_folders, self.state_dir / "browsers", set(self._browsers))
         return self._playwright

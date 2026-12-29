@@ -1,4 +1,4 @@
-"""Check an actual installed folder without importing Amplifier Reach from the checkout."""
+"""Check an actual installed folder, reusing only stdlib node_runtime policy checks."""
 
 import argparse
 import errno
@@ -13,6 +13,160 @@ import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_COMMON_DIR = str(_REPO_ROOT / "common")
+if _COMMON_DIR not in sys.path:
+    sys.path.insert(0, _COMMON_DIR)
+
+from amplifier_reach.node_runtime import discover_host_node, parse_node_version  # noqa: E402
+
+MIN_BUNDLED_NODE_VERSION = (26, 15, 1)
+
+
+def _clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Return process environment with PLAYWRIGHT_NODEJS_PATH explicitly unset."""
+    env = dict(os.environ)
+    env.pop("PLAYWRIGHT_NODEJS_PATH", None)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _find_bundled_node(binary: Path) -> Path:
+    node_name = "node.exe" if os.name == "nt" else "node"
+    candidates = [
+        binary.parent / "_internal" / "playwright" / "driver" / node_name,
+        binary.parent / "playwright" / "driver" / node_name,
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise AssertionError(
+        f"Bundled Playwright Node.js binary not found in frozen artifact; checked {[str(p) for p in candidates]}"
+    )
+
+
+def _verify_bundled_node(binary: Path) -> tuple[Path, str]:
+    """Verify the frozen artifact bundles a compliant Playwright Node.js binary."""
+    bundled = _find_bundled_node(binary)
+    completed = subprocess.run(
+        [str(bundled), "--version"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=15,
+        env=_clean_env(),
+    )
+    raw_version = completed.stdout.strip()
+    parsed = parse_node_version(raw_version)
+    assert parsed is not None and parsed >= MIN_BUNDLED_NODE_VERSION, (
+        f"Bundled Playwright Node.js at {bundled} reported {raw_version!r}, "
+        f"expected >= v{'.'.join(map(str, MIN_BUNDLED_NODE_VERSION))}"
+    )
+    return bundled, raw_version
+
+
+def _stop_process(proc: subprocess.Popen | None) -> None:
+    if proc is None:
+        return
+    if os.name == "nt":
+        if proc.poll() is None:
+            # Windows terminate() kills only the helper. Its owned browser
+            # and driver may otherwise retain this test's profile handles.
+            subprocess.run(
+                ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+            )
+        proc.wait(timeout=15)
+    else:
+        # start() gives this fixture its own process group, including any
+        # browser children. Never match or terminate another host process.
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass  # macOS refuses a group that holds only processes that have already ended.
+        proc.wait(timeout=15)
+
+
+def _http_call(connection: dict, method: str, params: dict | None = None) -> dict:
+    data = json.dumps({"method": method, "params": params or {}}).encode()
+    request = Request(
+        connection["url"] + "/call",
+        data,
+        {"Content-Type": "application/json", "Authorization": "Bearer " + connection["token"]},
+    )
+    try:
+        with urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except HTTPError as error:
+        return json.load(error)
+
+
+def _run_sweep_simulation(binary: Path, bundled_node: Path, workspace: Path) -> tuple[dict, str]:
+    """Delete bundled driver/node from a disposable copy and verify fallback or clean error."""
+    copy_root = workspace / "sweep-dist"
+    sweep_state = workspace / "sweep-state"
+    sweep_state.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(binary.parent, copy_root, symlinks=True)
+    copied_node = copy_root / bundled_node.relative_to(binary.parent)
+    copy_root_resolved = copy_root.resolve()
+    copied_node_parent_resolved = copied_node.parent.resolve(strict=True)
+    if not copied_node_parent_resolved.is_relative_to(copy_root_resolved):
+        raise RuntimeError(
+            f"Refusing to unlink {copied_node}: resolved parent {copied_node_parent_resolved} "
+            f"escapes sweep copy root {copy_root_resolved}"
+        )
+    assert copied_node.is_file(), f"Expected copied bundled node at {copied_node}"
+    copied_node.unlink()
+    assert not os.path.lexists(copied_node)
+
+    expected_host = discover_host_node(allow_path=False, env=_clean_env())
+    copied_binary = copy_root / binary.name
+    sweep_proc = subprocess.Popen(
+        [str(copied_binary), "--state-dir", str(sweep_state), "serve", "--port", "0"],
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=os.name != "nt",
+        env=_clean_env(),
+    )
+    try:
+        startup = json.loads(sweep_proc.stdout.readline())
+        assert startup["running"] is True, startup
+        sweep_conn = json.loads((sweep_state / "local-connection.json").read_text())
+        opened = _http_call(sweep_conn, "browser.open")
+        if expected_host is not None:
+            assert isinstance(opened.get("result"), dict) and opened["result"].get("target"), (
+                f"Expected host Node fallback using {expected_host.path} ({expected_host.version_text}), "
+                f"got {opened!r}"
+            )
+            _http_call(sweep_conn, "browser.close", {"target": opened["result"]["target"]})
+            return (
+                {
+                    "status": "host_fallback_passed",
+                    "host_node": str(expected_host.path),
+                    "host_node_version": expected_host.version_text,
+                },
+                "missing_bundled_node_host_fallback",
+            )
+        error = opened.get("error", {})
+        assert error.get("code") == "node_missing", f"Expected node_missing error, got {opened!r}"
+        assert "PLAYWRIGHT_NODEJS_PATH" in error.get("message", ""), error
+        return (
+            {"status": "clean_error_no_trusted_host_node"},
+            "missing_bundled_node_clean_error",
+        )
+    finally:
+        _stop_process(sweep_proc)
 
 
 def remove_fixture(state: Path):
@@ -42,37 +196,13 @@ def main():
     parser.add_argument("--revision")
     args = parser.parse_args()
     binary = args.binary.resolve()
+    bundled_node, bundled_node_version = _verify_bundled_node(binary)
     process = None
 
     def stop():
-        if process is None:
-            return
-        if os.name == "nt":
-            if process.poll() is None:
-                # Windows terminate() kills only the helper. Its owned browser
-                # and driver may otherwise retain this test's profile handles.
-                subprocess.run(
-                    ["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
-                    capture_output=True,
-                    check=False,
-                )
-            process.wait(timeout=15)
-        else:
-            # start() gives this fixture its own process group, including any
-            # browser children. Never match or terminate another host process.
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                pass
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass  # macOS refuses a group that holds only processes that have already ended.
-            process.wait(timeout=15)
+        nonlocal process
+        _stop_process(process)
+        process = None
 
     with tempfile.TemporaryDirectory(prefix="reach-installed-smoke-") as directory:
         state = Path(directory)
@@ -84,7 +214,7 @@ def main():
                 stdout=subprocess.PIPE,
                 text=True,
                 start_new_session=os.name != "nt",
-                env={**os.environ, **environment} if environment else None,
+                env=_clean_env(environment),
             )
             startup = json.loads(process.stdout.readline())
             assert startup["listening"].startswith("http://127.0.0.1:")
@@ -92,17 +222,7 @@ def main():
             return json.loads((state / "local-connection.json").read_text())
 
         def call(method, params=None):
-            data = json.dumps({"method": method, "params": params or {}}).encode()
-            request = Request(
-                connection["url"] + "/call",
-                data,
-                {"Content-Type": "application/json", "Authorization": "Bearer " + connection["token"]},
-            )
-            try:
-                with urlopen(request, timeout=30) as response:
-                    return json.load(response)
-            except HTTPError as error:
-                return json.load(error)
+            return _http_call(connection, method, params)
 
         def mcp(method, params=None):
             notification = method.startswith("notifications/")
@@ -175,7 +295,7 @@ def main():
                 [str(binary), "--state-dir", str(state), "--local", "mcp"],
                 input="".join(json.dumps(message) + "\n" for message in messages),
                 # The packaged program starts slowly on the slowest CI machines; thirty seconds were not always enough.
-                text=True, capture_output=True, check=True, timeout=90,
+                text=True, capture_output=True, check=True, timeout=90, env=_clean_env(),
             )
             replies = {reply["id"]: reply for reply in map(json.loads, caller.stdout.splitlines())}
             assert replies["init"]["result"]["protocolVersion"] == "2025-11-25"
@@ -254,10 +374,15 @@ def main():
                 listed = {row["profile_directory"]: row["name"] for row in call("browser.profiles")
                           if row.get("status") == "discovered"}
                 assert listed == names, listed
+            stop()
+            sweep_report, sweep_check = _run_sweep_simulation(binary, bundled_node, state)
             report = {
                 "passed": True,
                 "info": info,
+                "bundled_node_version": bundled_node_version,
+                "sweep_simulation": sweep_report,
                 "checks": [
+                    "bundled_playwright_node_compliant",
                     "http_mcp_initialize_and_discover",
                     "http_mcp_device_identity",
                     "caller_stdio_method_discovery",
@@ -273,6 +398,7 @@ def main():
                     "fresh_work_without_resume",
                     "edge_profile_names_outside_ascii" if sys.platform != "darwin"
                     else "edge_profile_names_outside_ascii_not_run",
+                    sweep_check,
                 ],
             }
         finally:

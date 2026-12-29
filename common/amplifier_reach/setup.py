@@ -32,7 +32,13 @@ def setup_browser():
         return {"status": "ready", "browser_selection": selection, "downloaded": False}
     from playwright._impl._driver import compute_driver_executable, get_driver_env
 
+    from amplifier_reach.node_runtime import NodeRuntimeError, ensure_playwright_nodejs
+
     configure_browser_cache()
+    try:
+        ensure_playwright_nodejs(allow_path=False)
+    except NodeRuntimeError as exc:
+        raise AmplifierReachError(exc.code, exc.message, details=exc.details or None) from exc
     executable, driver = compute_driver_executable()
     env = get_driver_env()
     env.setdefault("PLAYWRIGHT_SKIP_BROWSER_GC", "1")
