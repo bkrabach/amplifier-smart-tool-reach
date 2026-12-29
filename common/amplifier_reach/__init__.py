@@ -62,4 +62,8 @@ def __getattr__(name):
         from amplifier_reach.engine import Engine
 
         return Engine
+    if name == "collect_diagnostics":
+        from amplifier_reach.diagnostics import collect_diagnostics
+
+        return collect_diagnostics
     raise AttributeError(name)

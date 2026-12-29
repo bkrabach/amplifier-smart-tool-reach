@@ -150,6 +150,14 @@ the device for seven days. A job cut short by a device restart reports
 programs of its name on PATH with their versions, the state folder, the connection
 and native readiness, with a repair for each finding that keeps pairings.
 
+`amplifier-reach diagnostics` (and the ordinary `system.diagnostics` method,
+requiring full-computer access) collects a single read-only, redacted structured
+diagnostics payload for the Amplifier installation on this computer or a paired
+remote device: platform identity, Amplifier host directories and binary version,
+OS service/daemon status, `/api/health` probe, running Amplifier/Reach processes,
+Reach helper status, and a bounded redacted tail of recent host log errors. Pass
+`--json` for machine-readable output or omit it for a concise summary.
+
 A restart request is not a restart. Keep `boot_id` from `system.info`, request the
 restart, then run `amplifier-reach wait --since BOOT_ID`: it waits within a time
 limit and reports separately whether the helper answers, whether the device

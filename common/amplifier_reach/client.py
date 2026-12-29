@@ -323,6 +323,29 @@ class AmplifierReach:
 
         return diagnose(self, state_dir=self.state_dir)
 
+    def diagnostics(
+        self,
+        *,
+        health_url=None,
+        health_timeout=None,
+        verify_tls=None,
+        max_error_lines=None,
+        log_tail_bytes=None,
+    ):
+        """Collect structured, redacted Amplifier host diagnostics on the selected device."""
+        params = {}
+        if health_url is not None:
+            params["health_url"] = health_url
+        if health_timeout is not None:
+            params["health_timeout"] = health_timeout
+        if verify_tls is not None:
+            params["verify_tls"] = verify_tls
+        if max_error_lines is not None:
+            params["max_error_lines"] = max_error_lines
+        if log_tail_bytes is not None:
+            params["log_tail_bytes"] = log_tail_bytes
+        return self.call("system.diagnostics", params)
+
     def handoff(self, section="workspace"):
         # Authenticate identity before handing a navigation URL to another surface.
         self.call("system.info")

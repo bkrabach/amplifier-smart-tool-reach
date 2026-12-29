@@ -30,6 +30,52 @@ def _help(parser, capability=None):
     return parser
 
 
+def _run_diagnostics_command(args):
+    from urllib.parse import urlsplit
+
+    from amplifier_reach.diagnostics import (
+        DEFAULT_HEALTH_TIMEOUT,
+        DEFAULT_MAX_ERROR_LINES,
+        collect_diagnostics,
+    )
+    from amplifier_reach.installation import local_client
+
+    diag_kwargs = {}
+    if args.health_url is not None:
+        diag_kwargs["health_url"] = args.health_url
+    if args.health_timeout is not None:
+        diag_kwargs["health_timeout"] = args.health_timeout
+    if args.max_errors is not None:
+        diag_kwargs["max_error_lines"] = args.max_errors
+    if args.insecure:
+        diag_kwargs["verify_tls"] = False
+
+    explicit_remote = bool(args.connection_file) or (not args.local and args.device != "default")
+    try:
+        client = (
+            local_client(args.state_dir)
+            if args.local
+            else AmplifierReach.from_connection_file(args.connection_file, state_dir=args.state_dir)
+            if args.connection_file
+            else AmplifierReach(state_dir=args.state_dir, device=args.device)
+        )
+        if not args.local and not args.connection_file and args.device == "default":
+            host = (urlsplit(client.url).hostname or "").lower()
+            if host and host not in {"127.0.0.1", "localhost", "::1"}:
+                explicit_remote = True
+        return client.diagnostics(**diag_kwargs)
+    except AmplifierReachError as error:
+        if explicit_remote or error.code not in {"not_running", "not_linked", "connection_failed"}:
+            raise
+        return collect_diagnostics(
+            health_url=args.health_url,
+            health_timeout=args.health_timeout if args.health_timeout is not None else DEFAULT_HEALTH_TIMEOUT,
+            verify_tls=not args.insecure,
+            max_error_lines=args.max_errors if args.max_errors is not None else DEFAULT_MAX_ERROR_LINES,
+            state_dir=args.state_dir,
+        )
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv:
@@ -81,6 +127,16 @@ def main(argv=None):
     for name in ["manifest", "methods", "open", "connections", "readiness"]:
         command_parser(name, help=CAPABILITIES[name].split(".")[0])
     command_parser("diagnose", help=CAPABILITIES["diagnose"].split(".")[0])
+    diagnostics = command_parser("diagnostics", help=CAPABILITIES["diagnostics"].split(".")[0])
+    diagnostics.add_argument("--json", action="store_true", help="Print the full structured JSON diagnostics payload")
+    diagnostics.add_argument("--health-url", help="Override the Amplifier /api/health probe URL")
+    diagnostics.add_argument("--health-timeout", type=float, help="Timeout in seconds for the /api/health probe")
+    diagnostics.add_argument("--max-errors", type=int, help="Maximum recent redacted error lines to include")
+    diagnostics.add_argument(
+        "--insecure",
+        action="store_true",
+        help="Skip TLS certificate verification for loopback self-signed HTTPS health probes",
+    )
     wait = command_parser("wait")
     wait.add_argument("--timeout", type=float, default=60)
     wait.add_argument("--since")
@@ -226,6 +282,13 @@ def main(argv=None):
             except AmplifierReachError as error:
                 selection_error = None if error.code == "not_running" else error
             result = diagnose(client, state_dir=args.state_dir, selection_error=selection_error)
+        elif args.command == "diagnostics":
+            result = _run_diagnostics_command(args)
+            if not args.json:
+                from amplifier_reach.diagnostics import format_diagnostics_summary
+
+                print(format_diagnostics_summary(result))
+                return 0
         elif args.command == "setup":
             from amplifier_reach.setup import setup
 
