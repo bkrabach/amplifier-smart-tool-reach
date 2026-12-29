@@ -631,6 +631,7 @@ class TestHostDiscovery:
         assert accepted.path == trusted_real.resolve()
         assert accepted.requested_path == shim_node
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX path test")
     def test_allow_path_profile_and_root_disabling(self, tmp_path: Path):
         empty_root = tmp_path / "fixed"
         empty_root.mkdir()
@@ -749,6 +750,137 @@ class TestHostDiscovery:
         assert selected.path == n_good.resolve()
         assert selected.version == (24, 6, 0)
 
+    def test_allow_path_windows_profile(self, tmp_path: Path):
+        empty_root = tmp_path / "fixed"
+        empty_root.mkdir()
+        path_root = tmp_path / "from-path"
+        path_node = _make_executable(path_root / "node.exe")
+        env = {"PATH": str(path_root)}
+
+        assert (
+            discover_host_node(
+                allow_path=False,
+                trusted_roots=(empty_root,),
+                env=env,
+                platform="win32",
+                trust_check=lambda p: p.is_file(),
+                probe=lambda p: ("v22.14.0", str(p)),
+            )
+            is None
+        )
+        found = discover_host_node(
+            allow_path=True,
+            trusted_roots=(empty_root,),
+            env=env,
+            platform="win32",
+            trust_check=lambda p: p.is_file(),
+            probe=lambda p: ("v22.14.0", str(p)),
+        )
+        assert found is not None and found.path == path_node.resolve()
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink loop test")
+    def test_symlink_loop_is_untrusted_and_discovery_falls_through(
+        self, monkeypatch, posix_safe_root: Path
+    ):
+        cwd = posix_safe_root / "cwd"
+        cwd.mkdir()
+        self_loop_dir = posix_safe_root / "loop-self"
+        self_loop_dir.mkdir()
+        self_loop = self_loop_dir / "node"
+        self_loop.symlink_to(self_loop)
+
+        mutual_loop_dir = posix_safe_root / "loop-mutual"
+        mutual_loop_dir.mkdir()
+        loop_a = mutual_loop_dir / "node"
+        loop_b = mutual_loop_dir / "node-b"
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+
+        good_dir = posix_safe_root / "good"
+        good_node = _make_executable(good_dir / "node")
+
+        assert is_trusted_node_path(self_loop, platform="linux", cwd=cwd, temp_dirs=()) is False
+        assert is_trusted_node_path(loop_a, platform="linux", cwd=cwd, temp_dirs=()) is False
+
+        # With default trust predicate (_validate_and_resolve_node_path).
+        safe_gids = frozenset({0, good_node.stat().st_gid, posix_safe_root.stat().st_gid})
+        monkeypatch.setattr(node_runtime, "_default_temp_dirs", lambda *_args, **_kwargs: ())
+        monkeypatch.setattr(node_runtime, "_default_trusted_group_ids", lambda: safe_gids)
+        selected_default = discover_host_node(
+            trusted_roots=(self_loop_dir, mutual_loop_dir, good_dir),
+            platform="linux",
+            env={},
+            probe=lambda p: ("v24.8.0", str(p)),
+        )
+        assert selected_default is not None
+        assert selected_default.path == good_node.resolve()
+
+        # With custom trust_check (_resolve_trusted_candidate resolve(strict=True) path).
+        selected_custom = discover_host_node(
+            trusted_roots=(self_loop_dir, mutual_loop_dir, good_dir),
+            platform="linux",
+            env={},
+            trust_check=lambda _p: True,
+            probe=lambda p: ("v24.8.0", str(p)),
+        )
+        assert selected_custom is not None
+        assert selected_custom.path == good_node.resolve()
+
+    def test_discovery_contains_unicode_surrogates_and_candidate_exceptions(self, tmp_path: Path):
+        r_surrogate_probe = tmp_path / "surrogate-probe"
+        r_surrogate_exec = tmp_path / "surrogate-exec"
+        r_runtime_err = tmp_path / "runtime-err"
+        r_recursion_err = tmp_path / "recursion-err"
+        r_subprocess_err = tmp_path / "subprocess-err"
+        r_type_err = tmp_path / "type-err"
+        r_good = tmp_path / "good"
+
+        n_surrogate_probe = _make_executable(r_surrogate_probe / "node")
+        n_surrogate_exec = _make_executable(r_surrogate_exec / "node")
+        n_runtime_err = _make_executable(r_runtime_err / "node")
+        n_recursion_err = _make_executable(r_recursion_err / "node")
+        n_subprocess_err = _make_executable(r_subprocess_err / "node")
+        n_type_err = _make_executable(r_type_err / "node")
+        n_good = _make_executable(r_good / "node")
+
+        def flaky_trust(path: Path) -> bool:
+            if path == n_runtime_err or path == n_runtime_err.resolve():
+                raise RuntimeError("Symlink loop encountered in trust check")
+            return path.is_file()
+
+        def flaky_probe(path: Path) -> tuple[str, str] | None:
+            if path == n_surrogate_probe.resolve():
+                raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+            if path == n_surrogate_exec.resolve():
+                return ("v24.5.0", f"{tmp_path}/\ud800/node")
+            if path == n_recursion_err.resolve():
+                raise RecursionError("maximum recursion depth exceeded")
+            if path == n_subprocess_err.resolve():
+                raise subprocess.SubprocessError("driver crashed")
+            if path == n_type_err.resolve():
+                return ("v24.5.0", None)  # type: ignore[return-value]
+            if path == n_good.resolve():
+                return ("v24.9.0", str(n_good.resolve()))
+            raise AssertionError(f"unexpected candidate {path}")
+
+        selected = discover_host_node(
+            trusted_roots=(
+                r_surrogate_probe,
+                r_surrogate_exec,
+                r_runtime_err,
+                r_recursion_err,
+                r_subprocess_err,
+                r_type_err,
+                r_good,
+            ),
+            platform="linux",
+            trust_check=flaky_trust,
+            probe=flaky_probe,
+        )
+        assert selected is not None
+        assert selected.path == n_good.resolve()
+        assert selected.version == (24, 9, 0)
+
 
 class TestProbeExecution:
     def test_probe_uses_safe_subprocess_options_without_reresolving(self, monkeypatch, tmp_path: Path):
@@ -800,7 +932,9 @@ class TestProbeExecution:
         [
             SimpleNamespace(returncode=0, stdout=b"\xff\xfe\x00\x80", stderr=b""),
             SimpleNamespace(returncode=0, stdout=b"{not-json", stderr=b""),
+            SimpleNamespace(returncode=0, stdout=b"[" * 2000 + b"]" * 2000, stderr=b""),
             UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+            UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed"),
             ValueError("bad value"),
             PermissionError("permission denied"),
             OSError("exec format error"),
@@ -1189,3 +1323,60 @@ class TestSmokeBinaryNodeChecks:
         )
         with pytest.raises(AssertionError, match="expected >= v26.15.1"):
             mod._verify_bundled_node(binary)
+
+        # Non-ASCII digits must also be rejected via shared strict ASCII parse_node_version.
+        monkeypatch.setattr(
+            mod.subprocess,
+            "run",
+            lambda argv, **kwargs: SimpleNamespace(returncode=0, stdout="v\uff12\uff16.\uff11\uff15.\uff11\n", stderr=""),
+        )
+        with pytest.raises(AssertionError, match="expected >= v26.15.1"):
+            mod._verify_bundled_node(binary)
+
+    def test_smoke_binary_uses_production_node_runtime_policy(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "smoke_binary_mod", Path(__file__).resolve().parent.parent / "scripts" / "smoke_binary.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        assert mod.discover_host_node is discover_host_node
+        assert mod.parse_node_version is parse_node_version
+        assert not hasattr(mod, "_is_trusted_runner_node")
+        assert not hasattr(mod, "_find_trusted_host_node")
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX directory symlink test")
+    def test_sweep_simulation_refuses_to_unlink_through_escaping_parent_symlink(self, tmp_path: Path):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "smoke_binary_mod", Path(__file__).resolve().parent.parent / "scripts" / "smoke_binary.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        orig_dist = tmp_path / "orig-dist"
+        binary = _make_executable(orig_dist / "amplifier-reach")
+        real_driver = orig_dist / "real-driver"
+        orig_node = _make_executable(real_driver / "node", content="#!/bin/sh\necho original-node\n")
+
+        playwright_dir = orig_dist / "_internal" / "playwright"
+        playwright_dir.mkdir(parents=True)
+        # Directory symlink pointing back into the original distribution.
+        (playwright_dir / "driver").symlink_to(real_driver.resolve())
+
+        bundled_node = orig_dist / "_internal" / "playwright" / "driver" / "node"
+        assert mod._find_bundled_node(binary) == bundled_node
+
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        with pytest.raises(RuntimeError, match="escapes sweep copy root"):
+            mod._run_sweep_simulation(binary, bundled_node, workspace)
+
+        # Original distribution's Node binary must remain completely intact.
+        assert orig_node.is_file()
+        assert orig_node.read_text(encoding="utf-8") == "#!/bin/sh\necho original-node\n"

@@ -174,7 +174,7 @@ def _normalize_dir(raw: str | os.PathLike[str], *, plat: str) -> list[str]:
             resolved_norm = ntpath.normpath(resolved) if plat == "win32" else posixpath.normpath(resolved)
             if resolved_norm != normalized:
                 results.append(resolved_norm)
-        except OSError:
+        except (OSError, RuntimeError, ValueError):
             pass
     return results
 
@@ -237,13 +237,13 @@ def _is_executable_file(path: Path, plat: str) -> bool:
         return False
     try:
         st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        if plat == "win32":
+            return raw.lower().endswith(".exe")
+        return bool(st.st_mode & 0o111) and os.access(path, os.X_OK)
     except (OSError, ValueError):
         return False
-    if not stat.S_ISREG(st.st_mode):
-        return False
-    if plat == "win32":
-        return raw.lower().endswith(".exe")
-    return bool(st.st_mode & 0o111) and os.access(path, os.X_OK)
 
 
 def _is_in_forbidden_dirs(
@@ -283,7 +283,7 @@ def _is_trusted_posix_stat(st: os.stat_result, allowed_uids: set[int], trusted_g
 def _is_trusted_posix_entry(entry: str, allowed_uids: set[int], trusted_gids: Collection[int]) -> bool:
     try:
         st = os.stat(entry)
-    except OSError:
+    except (OSError, ValueError):
         return False
     return _is_trusted_posix_stat(st, allowed_uids, trusted_gids)
 
@@ -317,7 +317,7 @@ def _posix_walk_entries(path_text: str) -> list[str]:
 def _resolve_posix_symlink_target(entry: str) -> str | None:
     try:
         link_target = os.readlink(entry)
-    except OSError:
+    except (OSError, ValueError):
         return None
     if posixpath.isabs(link_target):
         return link_target
@@ -325,7 +325,7 @@ def _resolve_posix_symlink_target(entry: str) -> str | None:
     if Path(base_dir).is_absolute():
         try:
             base_dir = os.fspath(Path(base_dir).resolve(strict=True))
-        except OSError:
+        except (OSError, RuntimeError, ValueError):
             pass
     return posixpath.join(base_dir, link_target)
 
@@ -349,7 +349,7 @@ def _check_posix_ancestry(
         visited.add(entry)
         try:
             lst = os.lstat(entry)
-        except OSError:
+        except (OSError, ValueError):
             return False
         if not stat.S_ISLNK(lst.st_mode):
             if not _is_trusted_posix_stat(lst, allowed_uids, trusted_gids):
@@ -384,7 +384,7 @@ def _validate_and_resolve_node_path(
     candidate = Path(raw_text)
     try:
         resolved = candidate.resolve(strict=True)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return None
 
     if not _is_executable_file(resolved, platform):
@@ -554,7 +554,7 @@ def probe_node_executable(
         return None
     try:
         payload = json.loads(output)
-    except (UnicodeDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError, TypeError, RecursionError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -608,7 +608,7 @@ def _resolve_trusted_candidate(
         return None
     try:
         resolved = candidate.resolve(strict=True)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return None
     if resolved != candidate and not trust_check(resolved):
         return None
@@ -651,40 +651,43 @@ def discover_host_node(
     seen_targets: set[str] = set()
     valid_candidates: list[NodeCandidate] = []
     for directory in search_dirs:
-        candidate = directory / binary_name
-        resolved_candidate = _resolve_trusted_candidate(
-            candidate,
-            trust_check=trust_check,
-            plat=plat,
-            env=source_env,
-            euid=current_euid,
-        )
-        if resolved_candidate is None:
-            continue
-        target_key = str(resolved_candidate).lower() if plat == "win32" else str(resolved_candidate)
-        if target_key in seen_targets:
-            continue
-        seen_targets.add(target_key)
+        try:
+            candidate = directory / binary_name
+            resolved_candidate = _resolve_trusted_candidate(
+                candidate,
+                trust_check=trust_check,
+                plat=plat,
+                env=source_env,
+                euid=current_euid,
+            )
+            if resolved_candidate is None:
+                continue
+            target_key = str(resolved_candidate).lower() if plat == "win32" else str(resolved_candidate)
+            if target_key in seen_targets:
+                continue
+            seen_targets.add(target_key)
 
-        probed = run_probe(resolved_candidate)
-        if probed is None:
+            probed = run_probe(resolved_candidate)
+            if probed is None:
+                continue
+            version_text, exec_path_raw = probed
+            version = parse_node_version(version_text)
+            if version is None or version[0] < min_major:
+                continue
+            resolved_exec = _resolve_trusted_candidate(
+                Path(exec_path_raw),
+                trust_check=trust_check,
+                plat=plat,
+                env=source_env,
+                euid=current_euid,
+            )
+            if resolved_exec is None:
+                continue
+            valid_candidates.append(
+                NodeCandidate(path=resolved_exec, version=version, version_text=version_text, requested_path=candidate)
+            )
+        except (OSError, ValueError, RuntimeError, RecursionError, TypeError, subprocess.SubprocessError):
             continue
-        version_text, exec_path_raw = probed
-        version = parse_node_version(version_text)
-        if version is None or version[0] < min_major:
-            continue
-        resolved_exec = _resolve_trusted_candidate(
-            Path(exec_path_raw),
-            trust_check=trust_check,
-            plat=plat,
-            env=source_env,
-            euid=current_euid,
-        )
-        if resolved_exec is None:
-            continue
-        valid_candidates.append(
-            NodeCandidate(path=resolved_exec, version=version, version_text=version_text, requested_path=candidate)
-        )
 
     return max(valid_candidates, key=lambda item: item.version) if valid_candidates else None
 
@@ -769,7 +772,7 @@ def _validate_user_override(
     _require_cli_script(cli_path)
     try:
         resolved_override = override_path.resolve(strict=True)
-    except OSError:
+    except (OSError, ValueError, RuntimeError):
         resolved_override = override_path
     return NodeSelection(
         source="user_override",

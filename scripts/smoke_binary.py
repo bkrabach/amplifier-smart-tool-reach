@@ -1,13 +1,11 @@
-"""Check an actual installed folder without importing Amplifier Reach from the checkout."""
+"""Check an actual installed folder, reusing only stdlib node_runtime policy checks."""
 
 import argparse
 import errno
 import json
 import os
-import re
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -16,9 +14,14 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_COMMON_DIR = str(_REPO_ROOT / "common")
+if _COMMON_DIR not in sys.path:
+    sys.path.insert(0, _COMMON_DIR)
+
+from amplifier_reach.node_runtime import discover_host_node, parse_node_version  # noqa: E402
+
 MIN_BUNDLED_NODE_VERSION = (26, 15, 1)
-MIN_HOST_FALLBACK_MAJOR = 22
-_STRICT_NODE_VERSION_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
 
 def _clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -28,13 +31,6 @@ def _clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     if extra:
         env.update(extra)
     return env
-
-
-def _parse_node_version(raw: str) -> tuple[int, int, int] | None:
-    match = _STRICT_NODE_VERSION_RE.fullmatch(raw.strip())
-    if match is None:
-        return None
-    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
 def _find_bundled_node(binary: Path) -> Path:
@@ -63,93 +59,12 @@ def _verify_bundled_node(binary: Path) -> tuple[Path, str]:
         env=_clean_env(),
     )
     raw_version = completed.stdout.strip()
-    parsed = _parse_node_version(raw_version)
+    parsed = parse_node_version(raw_version)
     assert parsed is not None and parsed >= MIN_BUNDLED_NODE_VERSION, (
         f"Bundled Playwright Node.js at {bundled} reported {raw_version!r}, "
         f"expected >= v{'.'.join(map(str, MIN_BUNDLED_NODE_VERSION))}"
     )
     return bundled, raw_version
-
-
-def _trusted_posix_gids() -> set[int]:
-    gids = {0}
-    try:
-        import grp
-
-        gids.add(grp.getgrnam("admin").gr_gid)
-    except (ImportError, KeyError):
-        pass
-    return gids
-
-
-def _is_trusted_runner_node(candidate: Path) -> bool:
-    if not candidate.is_absolute():
-        return False
-    try:
-        resolved = candidate.resolve(strict=True)
-    except OSError:
-        return False
-    if not resolved.is_file():
-        return False
-    if os.name == "nt":
-        return resolved.suffix.lower() == ".exe"
-    st = resolved.stat()
-    if not (st.st_mode & 0o111) or not os.access(resolved, os.X_OK):
-        return False
-    allowed_uids = {0, os.geteuid()}
-    trusted_gids = _trusted_posix_gids()
-    for entry in dict.fromkeys([resolved, *resolved.parents, candidate.parent, *candidate.parent.parents]):
-        try:
-            est = entry.stat()
-        except OSError:
-            return False
-        if est.st_uid not in allowed_uids or (est.st_mode & stat.S_IWOTH):
-            return False
-        if (est.st_mode & stat.S_IWGRP) and est.st_gid not in trusted_gids:
-            return False
-    return True
-
-
-def _runner_node_roots() -> tuple[list[Path], str]:
-    if sys.platform == "win32":
-        roots = [Path(base) / "nodejs" for var in ("ProgramFiles", "ProgramFiles(x86)") if (base := os.environ.get(var, "").strip())]
-        if local_app := os.environ.get("LOCALAPPDATA", "").strip():
-            roots.append(Path(local_app) / "Programs" / "nodejs")
-        return roots, "node.exe"
-    if sys.platform == "darwin":
-        roots = [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin")]
-        for opt_root in (Path("/opt/homebrew/opt"), Path("/usr/local/opt")):
-            roots.append(opt_root / "node" / "bin")
-            if opt_root.is_dir():
-                roots.extend(keg / "bin" for keg in sorted(opt_root.glob("node@*"), reverse=True))
-        return roots, "node"
-    return [Path("/usr/local/bin"), Path("/usr/bin"), Path("/snap/bin")], "node"
-
-
-def _find_trusted_host_node() -> tuple[Path, str] | None:
-    """Return a trusted compliant host Node >= 22 on this runner, if present."""
-    roots, node_name = _runner_node_roots()
-    for root in roots:
-        candidate = root / node_name
-        if not _is_trusted_runner_node(candidate):
-            continue
-        try:
-            completed = subprocess.run(
-                [str(candidate), "--version"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                env=_clean_env(),
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if completed.returncode != 0:
-            continue
-        raw = completed.stdout.strip()
-        parsed = _parse_node_version(raw)
-        if parsed is not None and parsed[0] >= MIN_HOST_FALLBACK_MAJOR:
-            return candidate.resolve(), raw
-    return None
 
 
 def _stop_process(proc: subprocess.Popen | None) -> None:
@@ -199,17 +114,24 @@ def _http_call(connection: dict, method: str, params: dict | None = None) -> dic
 
 def _run_sweep_simulation(binary: Path, bundled_node: Path, workspace: Path) -> tuple[dict, str]:
     """Delete bundled driver/node from a disposable copy and verify fallback or clean error."""
-    sweep_dist = workspace / "sweep-dist"
+    copy_root = workspace / "sweep-dist"
     sweep_state = workspace / "sweep-state"
     sweep_state.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(binary.parent, sweep_dist, symlinks=True)
-    copied_node = sweep_dist / bundled_node.relative_to(binary.parent)
+    shutil.copytree(binary.parent, copy_root, symlinks=True)
+    copied_node = copy_root / bundled_node.relative_to(binary.parent)
+    copy_root_resolved = copy_root.resolve()
+    copied_node_parent_resolved = copied_node.parent.resolve(strict=True)
+    if not copied_node_parent_resolved.is_relative_to(copy_root_resolved):
+        raise RuntimeError(
+            f"Refusing to unlink {copied_node}: resolved parent {copied_node_parent_resolved} "
+            f"escapes sweep copy root {copy_root_resolved}"
+        )
     assert copied_node.is_file(), f"Expected copied bundled node at {copied_node}"
     copied_node.unlink()
-    assert not copied_node.exists()
+    assert not os.path.lexists(copied_node)
 
-    expected_host = _find_trusted_host_node()
-    copied_binary = sweep_dist / binary.name
+    expected_host = discover_host_node(allow_path=False, env=_clean_env())
+    copied_binary = copy_root / binary.name
     sweep_proc = subprocess.Popen(
         [str(copied_binary), "--state-dir", str(sweep_state), "serve", "--port", "0"],
         stdout=subprocess.PIPE,
@@ -224,14 +146,15 @@ def _run_sweep_simulation(binary: Path, bundled_node: Path, workspace: Path) -> 
         opened = _http_call(sweep_conn, "browser.open")
         if expected_host is not None:
             assert isinstance(opened.get("result"), dict) and opened["result"].get("target"), (
-                f"Expected host Node fallback using {expected_host}, got {opened!r}"
+                f"Expected host Node fallback using {expected_host.path} ({expected_host.version_text}), "
+                f"got {opened!r}"
             )
             _http_call(sweep_conn, "browser.close", {"target": opened["result"]["target"]})
             return (
                 {
                     "status": "host_fallback_passed",
-                    "host_node": str(expected_host[0]),
-                    "host_node_version": expected_host[1],
+                    "host_node": str(expected_host.path),
+                    "host_node_version": expected_host.version_text,
                 },
                 "missing_bundled_node_host_fallback",
             )
