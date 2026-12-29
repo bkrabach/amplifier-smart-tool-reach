@@ -30,9 +30,21 @@ def _help(parser, capability=None):
     return parser
 
 
-def _run_diagnostics_command(args):
-    from urllib.parse import urlsplit
+def _has_saved_connection(state_dir, device: str) -> bool:
+    from amplifier_reach.state import state_directory
 
+    root = Path(state_dir or state_directory())
+    config_path = root / "connections.json"
+    if not config_path.exists():
+        return False
+    try:
+        data = json.loads(config_path.read_text())
+        return isinstance(data, dict) and bool(data.get(device))
+    except (OSError, ValueError):
+        return True
+
+
+def _run_diagnostics_command(args):
     from amplifier_reach.diagnostics import (
         DEFAULT_HEALTH_TIMEOUT,
         DEFAULT_MAX_ERROR_LINES,
@@ -50,7 +62,11 @@ def _run_diagnostics_command(args):
     if args.insecure:
         diag_kwargs["verify_tls"] = False
 
-    explicit_remote = bool(args.connection_file) or (not args.local and args.device != "default")
+    has_saved_remote = (not args.local) and (
+        bool(args.connection_file)
+        or args.device != "default"
+        or _has_saved_connection(args.state_dir, args.device)
+    )
     try:
         client = (
             local_client(args.state_dir)
@@ -59,21 +75,24 @@ def _run_diagnostics_command(args):
             if args.connection_file
             else AmplifierReach(state_dir=args.state_dir, device=args.device)
         )
-        if not args.local and not args.connection_file and args.device == "default":
-            host = (urlsplit(client.url).hostname or "").lower()
-            if host and host not in {"127.0.0.1", "localhost", "::1"}:
-                explicit_remote = True
         return client.diagnostics(**diag_kwargs)
     except AmplifierReachError as error:
-        if explicit_remote or error.code not in {"not_running", "not_linked", "connection_failed"}:
+        allow_fallback = (
+            args.local and error.code in {"not_running", "not_linked", "connection_failed"}
+        ) or (
+            not has_saved_remote and error.code in {"not_running", "not_linked"}
+        )
+        if not allow_fallback:
             raise
-        return collect_diagnostics(
+        report = collect_diagnostics(
             health_url=args.health_url,
             health_timeout=args.health_timeout if args.health_timeout is not None else DEFAULT_HEALTH_TIMEOUT,
             verify_tls=not args.insecure,
             max_error_lines=args.max_errors if args.max_errors is not None else DEFAULT_MAX_ERROR_LINES,
             state_dir=args.state_dir,
         )
+        report["collected_via"] = "local_fallback"
+        return report
 
 
 def main(argv=None):

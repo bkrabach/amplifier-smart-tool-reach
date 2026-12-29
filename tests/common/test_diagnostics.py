@@ -17,10 +17,14 @@ from amplifier_reach import __version__, collect_diagnostics
 from amplifier_reach.cli import main
 from amplifier_reach.client import AmplifierReach
 from amplifier_reach.diagnostics import (
+    DEFAULT_HEALTH_URL,
+    MAX_HEALTH_DETAIL_KEYS,
+    MAX_PROCESS_ITEMS,
+    _redact_mapping,
     format_diagnostics_summary,
     redact_text,
 )
-from amplifier_reach.engine import OBSERVE_ONLY_METHODS, Engine
+from amplifier_reach.engine import NOT_WORK, OBSERVE_ONLY_METHODS, Engine
 from amplifier_reach.errors import AmplifierReachError
 from amplifier_reach.mcp_server import dispatch
 from amplifier_reach.server import make_server
@@ -56,8 +60,14 @@ def paired_helper(root: Path, *, access_mode: str = "full-computer"):
 
 
 @contextmanager
-def health_server(payload: dict, *, status_code: int = 200):
-    body = json.dumps(payload).encode("utf-8")
+def health_server(payload: dict | str, *, status_code: int = 200, headers: dict[str, str] | None = None):
+    if isinstance(payload, dict):
+        body = json.dumps(payload).encode("utf-8")
+        content_type = "application/json"
+    else:
+        body = payload.encode("utf-8")
+        content_type = "text/html"
+    extra_headers = headers or {}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -65,8 +75,10 @@ def health_server(payload: dict, *, status_code: int = 200):
 
         def do_GET(self):
             self.send_response(status_code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
@@ -86,7 +98,7 @@ def _ok_probe(url: str, *, timeout: float, verify_tls: bool):
     return {
         "reachable": True,
         "http_status": 200,
-        "body": json.dumps({"status": "ok", "version": "0.145.29", "api_key": synth_key}),
+        "body": json.dumps({"ok": True, "status": "ok", "version": "0.145.29", "api_key": synth_key}),
         "latency_ms": 8.5,
         "tls_verified": verify_tls if url.startswith("https://") else None,
         "error": None,
@@ -115,48 +127,52 @@ def test_windows_collector_discovers_dynamic_paths_services_processes_and_logs(t
     prog_files = tmp_path / "ProgramFiles"
 
     install_dir = local_app / "Amplifier"
-    logs_dir = install_dir / "logs"
-    logs_dir.mkdir(parents=True)
-    (install_dir / "version.txt").write_text("0.145.29\n")
+    app_home = install_dir / "app"
+    svc_logs = app_home / "config" / "services"
+    svc_logs.mkdir(parents=True)
+    (install_dir / "consumer-install.json").write_text(
+        json.dumps({"version": "0.145.20", "network": {"origin": "https://127.0.0.1:8941"}})
+    )
     (install_dir / "amplifier-unified.exe").write_text("stub")
-    (install_dir / "server.json").write_text(json.dumps({"host": "127.0.0.1", "port": 8941}))
     (home / ".amplifier-unified").mkdir(parents=True)
     (roaming_app / "Amplifier").mkdir(parents=True)
-    (logs_dir / "host.log").write_text(
+    (svc_logs / "task-output.log").write_text(
         "2026-12-29 INFO startup complete\n"
         "2026-12-29 ERROR request failed Authorization: " + "Bearer " + "win_synth_val_123456\n"
     )
 
     created_ms = int((FIXED_NOW.timestamp() - 3661) * 1000)
+    ps_invocations: list[list[str]] = []
 
     def run_cmd(argv, *, timeout=5.0):
+        ps_invocations.append(argv)
         cmd_text = " ".join(argv)
-        if "Get-ScheduledTask" in cmd_text:
-            # Single object JSON (PowerShell returns object, not array, when count==1)
-            return 0, json.dumps({"TaskName": "AmplifierHost", "TaskPath": "\\Amplifier\\", "State": "Running"}), ""
-        if "Get-Service" in cmd_text:
-            return 0, json.dumps([{"Name": "AmplifierSvc", "DisplayName": "Amplifier Service", "Status": "Stopped"}]), ""
-        if "Win32_Process" in cmd_text:
-            return 0, json.dumps([
-                {
-                    "ProcessId": 1024,
-                    "Name": "amplifier-unified.exe",
-                    "CreationDate": f"/Date({created_ms})/",
-                    "CommandLine": "amplifier-unified.exe --tok" + "en=" + "synthval999 --port 8941",
-                },
-                {
-                    "ProcessId": 2048,
-                    "Name": "amplifier-tray.exe",
-                    "CreationDate": "2026-12-29T19:30:00Z",
-                    "CommandLine": "amplifier-tray.exe",
-                },
-                {
-                    "ProcessId": 3072,
-                    "Name": "amplifier-reach.exe",
-                    "CreationDate": "2026-12-29T19:00:00Z",
-                    "CommandLine": "amplifier-reach.exe serve --remote",
-                },
-            ]), ""
+        if "Get-ScheduledTask" in cmd_text and "Win32_Process" in cmd_text:
+            return 0, json.dumps({
+                "tasks": {"TaskName": "AmplifierUnified-S-1-5-21", "TaskPath": "\\Amplifier\\", "State": "Running"},
+                "services": [{"Name": "AmplifierSvc", "DisplayName": "Amplifier Service", "Status": "Stopped"}],
+                "processes": [
+                    {
+                        "ProcessId": 1024,
+                        "Name": "amplifier-unified.exe",
+                        "CreationDate": f"/Date({created_ms})/",
+                        "CommandLine": "amplifier-unified.exe --tok" + "en=" + "synthval999 --port 8941",
+                    },
+                    {
+                        "ProcessId": 2048,
+                        "Name": "amplifier-tray.exe",
+                        "CreationDate": "2026-12-29T19:30:00Z",
+                        "CommandLine": "amplifier-tray.exe",
+                    },
+                    {
+                        "ProcessId": 3072,
+                        "Name": "amplifier-reach.exe",
+                        "CreationDate": "2026-12-29T19:00:00Z",
+                        "CommandLine": "amplifier-reach.exe serve --remote",
+                    },
+                ],
+                "errors": {},
+            }), ""
         return 1, "", "unexpected command"
 
     env = {
@@ -165,6 +181,7 @@ def test_windows_collector_discovers_dynamic_paths_services_processes_and_logs(t
         "LOCALAPPDATA": str(local_app),
         "APPDATA": str(roaming_app),
         "PROGRAMFILES": str(prog_files),
+        "SYSTEMROOT": r"C:\Windows",
     }
 
     report = collect_diagnostics(
@@ -179,31 +196,41 @@ def test_windows_collector_discovers_dynamic_paths_services_processes_and_logs(t
         now=FIXED_NOW,
     )
 
+    assert DEFAULT_HEALTH_URL == "https://127.0.0.1:8941/api/health"
+    assert len(ps_invocations) == 1
+    assert ps_invocations[0][0] == r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+    assert "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8" in ps_invocations[0][-1]
+
     assert report["schema_version"] == 1
     assert report["platform"]["os"] == "windows"
     assert report["platform"]["user"] == "win_synth_user"
 
     host = report["amplifier_host"]
     assert host["installed"] is True
-    assert host["state_dir"] == str(home / ".amplifier-unified")
-    assert host["binary"]["version"] == "0.145.29"
+    assert host["has_state_only"] is False
+    assert "consumer-install.json" in host["install_evidence"]
+    assert host["baseline_version"] == "0.145.20"
+    assert host["baseline_version_source"] == "consumer-install.json"
     assert host["binary"]["path"] == str(install_dir / "amplifier-unified.exe")
-    assert host["configured_url"] == "http://127.0.0.1:8941/api/health"
+    assert host["configured_url"] == "https://127.0.0.1:8941/api/health"
+    assert str(svc_logs) in host["log_dirs"]
 
     assert report["service"]["manager"] == "windows"
     assert report["service"]["status"] == "running"
-    assert {(item["name"], item["kind"], item["status"]) for item in report["service"]["items"]} == {
-        ("AmplifierHost", "scheduled_task", "running"),
-        ("AmplifierSvc", "windows_service", "stopped"),
+    assert {(item["name"], item["kind"], item["role"], item["status"]) for item in report["service"]["items"]} == {
+        ("AmplifierUnified-S-1-5-21", "scheduled_task", "host", "running"),
+        ("AmplifierSvc", "windows_service", "host", "stopped"),
     }
 
-    assert report["health"]["url"] == "http://127.0.0.1:8941/api/health"
+    assert report["health"]["url"] == "https://127.0.0.1:8941/api/health"
     assert report["health"]["source"] == "config"
     assert report["health"]["status"] == "ok"
+    assert report["health"]["version"] == "0.145.29"
     assert report["health"]["details"]["api_key"] == "[REDACTED]"
 
     procs = {item["pid"]: item for item in report["processes"]["items"]}
     assert set(procs) == {1024, 2048, 3072}
+    assert report["processes"]["truncated"] is False
     assert procs[1024]["role"] == "amplifier_host"
     assert procs[1024]["uptime_seconds"] == 3661.0
     assert "synthval999" not in procs[1024]["command"]
@@ -227,17 +254,18 @@ def test_macos_collector_reads_app_plist_launchctl_and_bsd_ps_silently(tmp_path)
     with (app_bundle / "Contents" / "Info.plist").open("wb") as handle:
         plistlib.dump({"CFBundleShortVersionString": "0.146.0"}, handle)
 
-    (home / "Library" / "Application Support" / "Amplifier").mkdir(parents=True)
-    mac_logs = home / "Library" / "Logs" / "Amplifier"
-    mac_logs.mkdir(parents=True)
-    (mac_logs / "launcher.log").write_text(
+    # Fresh macOS install layout: <root>/app/logs/launchd.err.log
+    mac_host_root = home / "Library" / "Application Support" / "amplifier-host"
+    mac_app_logs = mac_host_root / "app" / "logs"
+    mac_app_logs.mkdir(parents=True)
+    (mac_app_logs / "launchd.err.log").write_text(
         "2026-12-29 CRITICAL crash token=" + "ghp_" + "abcdefghijklmnopqrstuvwxyz1234\n"
     )
 
     launch_agents = home / "Library" / "LaunchAgents"
     launch_agents.mkdir(parents=True)
-    with (launch_agents / "com.microsoft.amplifier.host.plist").open("wb") as handle:
-        plistlib.dump({"Label": "com.microsoft.amplifier.host"}, handle)
+    with (launch_agents / "com.microsoft.amplifier-unified.plist").open("wb") as handle:
+        plistlib.dump({"Label": "com.microsoft.amplifier-unified"}, handle)
     with (launch_agents / "com.microsoft.amplifier.helper.plist").open("wb") as handle:
         plistlib.dump({"Label": "com.microsoft.amplifier.helper"}, handle)
 
@@ -248,16 +276,15 @@ def test_macos_collector_reads_app_plist_launchctl_and_bsd_ps_silently(tmp_path)
         if argv == ["launchctl", "list"]:
             return 0, (
                 "PID\tStatus\tLabel\n"
-                "4321\t0\tcom.microsoft.amplifier.host\n"
+                "4321\t0\tcom.microsoft.amplifier-unified\n"
                 "-\t78\tcom.microsoft.amplifier.helper\n"
                 "999\t0\tcom.apple.Finder\n"
             ), ""
-        if argv[:2] == ["ps", "-axo"]:
+        if argv == ["ps", "-axo", "pid=,etime=,args="]:
             return 0, (
-                "  4321  2-01:02:03 /Applications/Amplifier.app/Contents/MacOS/Amplifier "
-                "/Applications/Amplifier.app/Contents/MacOS/Amplifier --serve\n"
-                "  4322       05:10 amplifier-reach amplifier-reach serve --remote\n"
-                "   100    10:00:00 Finder /System/Library/CoreServices/Finder\n"
+                "  4321  2-01:02:03 /Applications/Amplifier.app/Contents/MacOS/Amplifier --serve\n"
+                "  4322       05:10 /Applications/Amplifier Reach.app/Contents/MacOS/Amplifier Reach --remote\n"
+                "   100    10:00:00 /System/Library/CoreServices/Finder\n"
             ), ""
         return 1, "", "unexpected"
 
@@ -276,22 +303,28 @@ def test_macos_collector_reads_app_plist_launchctl_and_bsd_ps_silently(tmp_path)
 
     assert report["platform"]["os"] == "macos"
     assert report["platform"]["user"] == "mac_synth_user"
-    assert report["amplifier_host"]["binary"]["version"] == "0.146.0"
-    # Verify GUI .app executable was never launched with --version
+    assert report["amplifier_host"]["baseline_version"] == "0.146.0"
     assert not any("Amplifier.app" in " ".join(cmd) for cmd in invoked_commands)
+    assert ["ps", "-axo", "pid=,etime=,args="] in invoked_commands
 
     assert report["service"]["manager"] == "launchd"
     assert report["service"]["status"] == "running"
     svcs = {item["name"]: item for item in report["service"]["items"]}
-    assert svcs["com.microsoft.amplifier.host"]["status"] == "running"
-    assert svcs["com.microsoft.amplifier.host"]["pid"] == 4321
+    assert svcs["com.microsoft.amplifier-unified"]["status"] == "running"
+    assert svcs["com.microsoft.amplifier-unified"]["role"] == "host"
+    assert svcs["com.microsoft.amplifier-unified"]["pid"] == 4321
     assert svcs["com.microsoft.amplifier.helper"]["status"] == "failed"
+    assert svcs["com.microsoft.amplifier.helper"]["role"] == "helper"
 
     procs = {item["pid"]: item for item in report["processes"]["items"]}
     assert set(procs) == {4321, 4322}
+    assert procs[4321]["name"] == "Amplifier"
     assert procs[4321]["role"] == "amplifier_desktop"
     assert procs[4321]["uptime_seconds"] == float(2 * 86400 + 3600 + 120 + 3)
+    # Path with spaces in macOS .app parses without mis-splitting
+    assert procs[4322]["name"] == "Amplifier Reach"
     assert procs[4322]["role"] == "reach_helper"
+    assert procs[4322]["command"] == "/Applications/Amplifier Reach.app/Contents/MacOS/Amplifier Reach --remote"
     assert procs[4322]["uptime_seconds"] == 310.0
 
     assert len(report["recent_errors"]["entries"]) == 1
@@ -299,38 +332,52 @@ def test_macos_collector_reads_app_plist_launchctl_and_bsd_ps_silently(tmp_path)
     assert "ghp_" not in report["recent_errors"]["entries"][0]["message"]
 
 
-def test_linux_collector_discovers_consumer_installation_systemd_and_handles_errors(tmp_path):
+def test_linux_collector_discovers_consumer_installation_systemd_and_journalctl_fallback(tmp_path):
     home = tmp_path / "home" / "linux_synth_user"
     xdg_data = home / ".local" / "share"
     host_dir = xdg_data / "amplifier-host"
+    web_home = home / "custom-web-home"
+    (web_home / "config" / "tls").mkdir(parents=True)
     host_dir.mkdir(parents=True)
-    (home / ".amplifier-unified" / "logs").mkdir(parents=True)
+
+    ca_crt = web_home / "config" / "tls" / "ca.crt"
+    ca_crt.write_text("SYNTH-CA-PEM")
+    (web_home / "config" / "consumer-installation.json").write_text(json.dumps({"root": str(host_dir)}))
+    (web_home / "config" / "consumer-network.json").write_text(
+        json.dumps({"origin": "https://127.0.0.1:8941", "caCertificate": str(ca_crt)})
+    )
     (host_dir / "consumer-installation.json").write_text(json.dumps({
         "version": "0.142.20",
         "probe": {"version": "0.145.30"},
-        "network": {"origin": "https://127.0.0.1:8941"},
     }))
-    (home / ".amplifier-unified" / "logs" / "server.log").write_text(
-        "INFO ok\n"
-        "Traceback (most recent call last):\n"
-        "RuntimeError: failed with " + "xoxb" + "-1234567890-abcdef123456\n"
-    )
+
+    captured_ca: list[str | None] = []
+
+    def probe_with_ca(url: str, *, timeout: float, verify_tls: bool, ca_file: str | None = None):
+        captured_ca.append(ca_file)
+        return _ok_probe(url, timeout=timeout, verify_tls=verify_tls)
 
     def run_cmd(argv, *, timeout=5.0):
         if argv[:3] == ["systemctl", "--user", "list-units"]:
             return 0, (
-                "amplifier-host.service loaded active running Amplifier Host\n"
+                "amplifier-unified.service loaded active running Amplifier Host\n"
                 "amplifier-watch.service loaded failed failed Amplifier Watch\n"
             ), ""
         if argv[:3] == ["systemctl", "--user", "list-unit-files"]:
             return 0, (
-                "amplifier-host.service enabled\n"
+                "amplifier-unified.service enabled\n"
                 "amplifier-extra.service disabled\n"
             ), ""
-        if argv[:2] == ["ps", "-axo"]:
+        if argv == ["ps", "-axo", "pid=,etime=,args="]:
             return 0, (
-                " 5001 01:00:05 python3 /opt/venv/bin/python3 -m amplifier_web.server\n"
-                " 5002 00:45 amplifier-reach amplifier-reach serve --remote\n"
+                " 5001 01:00:05 /opt/venv/bin/python3 -m amplifier_web.server\n"
+                " 5002 00:45 amplifier-reach serve --remote\n"
+            ), ""
+        if argv[:4] == ["journalctl", "--user", "-u", "amplifier-unified.service"]:
+            return 0, (
+                "Dec 29 12:00:01 host amplifier-unified[5001]: bind failed with "
+                + "xoxb"
+                + "-1234567890-abcdef123456\n"
             ), ""
         return 1, "", "unexpected"
 
@@ -340,38 +387,242 @@ def test_linux_collector_discovers_consumer_installation_systemd_and_handles_err
             "USER": "linux_synth_user",
             "HOME": str(home),
             "XDG_DATA_HOME": str(xdg_data),
+            "AMPLIFIER_WEB_HOME": str(web_home),
         },
         home=home,
         system_root=tmp_path / "sysroot",
         state_dir=tmp_path / "reach-state",
         reach_info=_fake_reach_info(tmp_path / "reach-state"),
         run_command=run_cmd,
-        http_probe=_ok_probe,
+        http_probe=probe_with_ca,
         which=lambda name: str(host_dir / "bin" / name) if name == "amplifier-unified" else None,
         now=FIXED_NOW,
     )
 
     assert report["platform"]["os"] == "linux"
-    assert report["amplifier_host"]["binary"]["version"] == "0.145.30"
+    assert report["amplifier_host"]["state_dir"] == str(web_home)
+    assert report["amplifier_host"]["baseline_version"] == "0.145.30"
     assert report["amplifier_host"]["configured_url"] == "https://127.0.0.1:8941/api/health"
     assert report["health"]["url"] == "https://127.0.0.1:8941/api/health"
     assert report["health"]["source"] == "config"
+    assert captured_ca == [str(ca_crt)]
 
     assert report["service"]["manager"] == "systemd"
     assert report["service"]["status"] == "running"
-    units = {item["name"]: item["status"] for item in report["service"]["items"]}
+    units = {item["name"]: (item["role"], item["status"]) for item in report["service"]["items"]}
     assert units == {
-        "amplifier-host.service": "running",
-        "amplifier-watch.service": "failed",
-        "amplifier-extra.service": "disabled",
+        "amplifier-unified.service": ("host", "running"),
+        "amplifier-watch.service": ("helper", "failed"),
+        "amplifier-extra.service": ("helper", "disabled"),
     }
 
     procs = {item["pid"]: item["role"] for item in report["processes"]["items"]}
     assert procs == {5001: "amplifier_host", 5002: "reach_helper"}
 
-    entries = report["recent_errors"]["entries"]
-    assert len(entries) == 2
-    assert all("xoxb-" not in entry["message"] for entry in entries)
+    # No log files present -> journalctl fallback kicked in and redacted secret
+    errs = report["recent_errors"]
+    assert errs["status"] == "ok"
+    assert errs["source"] == "journald"
+    assert errs["scanned_files"] == ["journald:amplifier-unified.service"]
+    assert len(errs["entries"]) == 1
+    assert "xoxb-" not in errs["entries"][0]["message"]
+    assert "[REDACTED]" in errs["entries"][0]["message"]
+
+
+def test_host_vs_helper_services_never_mask_host_failure(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+
+    # Linux: failed host + running Reach helper MUST report overall "failed"
+    def linux_cmd(argv, *, timeout=5.0):
+        if argv[:3] == ["systemctl", "--user", "list-units"]:
+            return 0, (
+                "amplifier-unified.service loaded failed failed Amplifier Host\n"
+                "amplifier-reach.service loaded active running Amplifier Reach\n"
+                "vigil-amplifier-assistant.service loaded active running Vigil\n"
+            ), ""
+        if argv[:3] == ["systemctl", "--user", "list-unit-files"]:
+            return 0, "", ""
+        if argv[:2] == ["ps", "-axo"]:
+            return 0, "", ""
+        if argv[0] == "journalctl":
+            return 0, "-- No entries --\n", ""
+        return 1, "", "unexpected"
+
+    linux_rep = collect_diagnostics(
+        platform_name="Linux",
+        environ={"USER": "u", "HOME": str(home)},
+        home=home,
+        system_root=tmp_path / "sysroot",
+        state_dir=tmp_path / "s",
+        reach_info=_fake_reach_info(tmp_path / "s"),
+        run_command=linux_cmd,
+        http_probe=_ok_probe,
+        which=lambda _n: None,
+    )
+    assert linux_rep["service"]["status"] == "failed"
+    assert [i["name"] for i in linux_rep["service"]["host_items"]] == ["amplifier-unified.service"]
+    assert {i["name"] for i in linux_rep["service"]["helper_items"]} == {
+        "amplifier-reach.service",
+        "vigil-amplifier-assistant.service",
+    }
+
+    # macOS: failed host launch agent + running Reach helper MUST report "failed"
+    def mac_cmd(argv, *, timeout=5.0):
+        if argv == ["launchctl", "list"]:
+            return 0, (
+                "PID\tStatus\tLabel\n"
+                "-\t78\tcom.microsoft.amplifier-unified\n"
+                "1234\t0\tio.github.bkrabach.amplifier-reach\n"
+            ), ""
+        return 0, "", ""
+
+    mac_rep = collect_diagnostics(
+        platform_name="Darwin",
+        environ={"USER": "u", "HOME": str(home)},
+        home=home,
+        system_root=tmp_path / "sysroot",
+        state_dir=tmp_path / "s",
+        reach_info=_fake_reach_info(tmp_path / "s"),
+        run_command=mac_cmd,
+        http_probe=_ok_probe,
+        which=lambda _n: None,
+    )
+    assert mac_rep["service"]["status"] == "failed"
+
+    # Windows: stopped host task + running Reach helper task MUST report "stopped"
+    def win_cmd(argv, *, timeout=5.0):
+        return 0, json.dumps({
+            "tasks": [
+                {"TaskName": "AmplifierUnified-S-1-5-21", "TaskPath": "\\", "State": "Stopped"},
+                {"TaskName": "AmplifierReachHelper", "TaskPath": "\\", "State": "Running"},
+            ],
+            "services": [],
+            "processes": [],
+            "errors": {},
+        }), ""
+
+    win_rep = collect_diagnostics(
+        platform_name="Windows",
+        environ={"USERNAME": "u", "USERPROFILE": str(home)},
+        home=home,
+        state_dir=tmp_path / "s",
+        reach_info=_fake_reach_info(tmp_path / "s"),
+        run_command=win_cmd,
+        http_probe=_ok_probe,
+        which=lambda _n: None,
+    )
+    assert win_rep["service"]["status"] == "stopped"
+
+
+def test_windows_gui_and_non_allowlisted_binaries_never_executed_for_version(tmp_path):
+    for exe_name in ("amplifier.exe", "Amplifier.exe", "AMPLIFIER.EXE", "amplifier-host.exe"):
+        case_dir = tmp_path / exe_name.replace(".", "_")
+        local_app = case_dir / "AppData" / "Local"
+        install_dir = local_app / "Amplifier"
+        install_dir.mkdir(parents=True)
+        # Missing metadata files so version probe branch is reached
+        (install_dir / exe_name).write_text("gui-stub")
+
+        version_calls: list[list[str]] = []
+
+        def run_cmd(argv, *, timeout=5.0):
+            if "--version" in argv:
+                version_calls.append(argv)
+                return 0, "0.999.0", ""
+            return 0, json.dumps({"tasks": [], "services": [], "processes": [], "errors": {}}), ""
+
+        report = collect_diagnostics(
+            platform_name="Windows",
+            environ={"USERNAME": "u", "USERPROFILE": str(case_dir), "LOCALAPPDATA": str(local_app)},
+            home=case_dir,
+            state_dir=case_dir / "reach-state",
+            reach_info=_fake_reach_info(case_dir / "reach-state"),
+            run_command=run_cmd,
+            http_probe=_ok_probe,
+            which=lambda _n: None,
+        )
+        assert version_calls == [], f"Unexpected --version launch for {exe_name}: {version_calls}"
+        assert report["amplifier_host"]["baseline_version"] is None
+
+    # Bare "amplifier" on POSIX must also never be launched with --version
+    posix_home = tmp_path / "posix_bare"
+    posix_home.mkdir()
+    posix_calls: list[list[str]] = []
+
+    def posix_cmd(argv, *, timeout=5.0):
+        if "--version" in argv:
+            posix_calls.append(argv)
+        return 0, "", ""
+
+    collect_diagnostics(
+        platform_name="Linux",
+        environ={"USER": "u", "HOME": str(posix_home)},
+        home=posix_home,
+        system_root=tmp_path / "sysroot",
+        state_dir=posix_home / "reach-state",
+        reach_info=_fake_reach_info(posix_home / "reach-state"),
+        run_command=posix_cmd,
+        http_probe=_ok_probe,
+        which=lambda name: "/usr/local/bin/amplifier" if name == "amplifier" else None,
+    )
+    assert posix_calls == []
+
+    # Explicit allowlisted amplifier-unified.exe IS permitted to run --version
+    ok_dir = tmp_path / "allowlisted"
+    ok_install = ok_dir / "AppData" / "Local" / "Amplifier"
+    ok_install.mkdir(parents=True)
+    (ok_install / "amplifier-unified.exe").write_text("cli-stub")
+    ok_calls: list[list[str]] = []
+
+    def ok_cmd(argv, *, timeout=5.0):
+        if "--version" in argv:
+            ok_calls.append(argv)
+            return 0, "amplifier-unified 0.145.31\n", ""
+        return 0, json.dumps({"tasks": [], "services": [], "processes": [], "errors": {}}), ""
+
+    ok_report = collect_diagnostics(
+        platform_name="Windows",
+        environ={"USERNAME": "u", "USERPROFILE": str(ok_dir), "LOCALAPPDATA": str(ok_dir / "AppData" / "Local")},
+        home=ok_dir,
+        state_dir=ok_dir / "reach-state",
+        reach_info=_fake_reach_info(ok_dir / "reach-state"),
+        run_command=ok_cmd,
+        http_probe=_ok_probe,
+        which=lambda _n: None,
+    )
+    assert len(ok_calls) == 1
+    assert ok_report["amplifier_host"]["baseline_version"] == "0.145.31"
+    assert ok_report["amplifier_host"]["baseline_version_source"] == "cli"
+
+
+def test_residual_state_dir_distinguished_from_real_install(tmp_path):
+    home = tmp_path / "residual_home"
+    (home / ".amplifier-unified").mkdir(parents=True)
+
+    report = collect_diagnostics(
+        platform_name="Linux",
+        environ={"USER": "residual_user", "HOME": str(home)},
+        home=home,
+        system_root=tmp_path / "sysroot",
+        state_dir=tmp_path / "s",
+        reach_info=_fake_reach_info(tmp_path / "s"),
+        run_command=lambda argv, **kw: (0, "", ""),
+        http_probe=lambda url, **kw: {
+            "reachable": False,
+            "http_status": None,
+            "body": "",
+            "latency_ms": 1.0,
+            "tls_verified": None,
+            "error": "Connection refused",
+        },
+        which=lambda _n: None,
+    )
+    assert report["amplifier_host"]["installed"] is False
+    assert report["amplifier_host"]["has_state_only"] is True
+    assert report["amplifier_host"]["install_evidence"] == []
+    summary = format_diagnostics_summary(report)
+    assert "state only (no installation)" in summary
 
 
 def test_service_and_process_collectors_never_crash_when_os_tools_fail(tmp_path):
@@ -379,7 +630,7 @@ def test_service_and_process_collectors_never_crash_when_os_tools_fail(tmp_path)
     home.mkdir()
 
     def failing_cmd(argv, *, timeout=5.0):
-        return 127, "", "command not found"
+        return 127, "", "command not found Authorization: " + "Bearer " + "leak_in_stderr_999"
 
     for os_name, expected_mgr in (("Windows", "windows"), ("Darwin", "launchd"), ("Linux", "systemd")):
         report = collect_diagnostics(
@@ -404,8 +655,10 @@ def test_service_and_process_collectors_never_crash_when_os_tools_fail(tmp_path)
         assert report["service"]["manager"] == expected_mgr
         assert report["service"]["status"] == "error"
         assert report["service"]["error"]
+        assert "leak_in_stderr_999" not in report["service"]["error"]
         assert report["processes"]["status"] == "error"
         assert report["processes"]["error"]
+        assert "leak_in_stderr_999" not in report["processes"]["error"]
         assert report["health"]["reachable"] is False
         assert report["health"]["status"] == "unreachable"
         assert report["recent_errors"]["status"] == "no_logs"
@@ -455,28 +708,108 @@ def test_dynamic_path_discovery_has_no_hardcoded_users_or_git_shas(tmp_path):
     assert not re.search(r"\b[0-9a-f]{40}\b", source)
 
 
-def test_secret_redaction_covers_headers_tokens_keys_jwts_and_urls():
-    # Construct synthetic token shapes dynamically so secret scanners never flag test fixtures.
+def test_secret_redaction_covers_headers_tokens_keys_jwts_json_cookies_and_urls():
+    # Construct all synthetic token shapes dynamically so secret scanners never flag test fixtures.
     jwt = ".".join(["eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0", "sigPayloadXYZ123"])
+    s_pass = "mySuper" + "PassWithSpaces!"
+    s_aws = "wJalrXUtn" + "FEMI_K7MDENG_synthAwsVal"
+    s_az = "azOpenAi" + "SynthKeyVal987654"
+    s_acct = "storageAcct" + "SynthKeyVal=="
     samples = [
-        ("Authorization: " + "Bearer " + "synth_token_val_999", "synth_token_val_999"),
-        ("Proxy-Authorization: " + "Basic " + "dXNlcjpwYXNzMTIz", "dXNlcjpwYXNzMTIz"),
-        ("X-API-Key: my-header-synth-key", "my-header-synth-key"),
-        ("Cookie: sessionid=abc123def456", "abc123def456"),
-        ("key=" + "sk-" + "ant-api03-" + "synthvalue1234567890", "synthvalue1234567890"),
-        ("ghp_" + "1234567890abcdef1234567890abcdef", "1234567890abcdef"),
-        ("github_" + "pat_" + "11ABCDEF0123456789_synthpayload", "synthpayload"),
-        ("xoxb" + "-123456789012-123456789012-synthToken", "synthToken"),
-        ("AIza" + "SyD-ExampleGoogleKey1234567890123", "ExampleGoogleKey"),
-        ("AKIA" + "IOSFODNN7EXAMPLE", "IOSFODNN7EXAMPLE"),
-        (f"jwt={jwt}", "sigPayloadXYZ123"),
-        ("password=mySuperPassword!", "mySuperPassword!"),
-        ("https://alice:" + "hunter2" + "@internal.example/api", "hunter2"),
+        # HTTP Auth headers (schemed and raw)
+        ("Authorization: " + "Bearer " + "synth_token_val_999", ["synth_token_val_999"]),
+        ("Proxy-Authorization: " + "Basic " + "dXNlcjpwYXNzMTIz", ["dXNlcjpwYXNzMTIz"]),
+        ("Authorization: " + "rawAuthValWithoutPrefix99", ["rawAuthValWithoutPrefix99"]),
+        ("authorization=" + "rawEqAuthVal88", ["rawEqAuthVal88"]),
+        ("X-API-Key: " + "my-header-synth-key", ["my-header-synth-key"]),
+        # Full Cookie header (including every cookie after ';')
+        ("Cookie: sid=" + "cookieValOne" + "; csrf=" + "cookieValTwo" + "; auth=" + "cookieValThree",
+         ["cookieValOne", "cookieValTwo", "cookieValThree"]),
+        ("Set-Cookie: session=" + "setCookieSecret1" + "; Path=/; HttpOnly", ["setCookieSecret1"]),
+        # JSON-quoted key/value pairs (double and single quotes, with and without spaces)
+        ('{"password": "' + s_pass + '", "ok": true}', [s_pass]),
+        ('"api_' + 'key":"' + "jsonCompactVal42" + '"', ["jsonCompactVal42"]),
+        ("'client_" + "secret': '" + "singleQuotedSec 99" + "'", ["singleQuotedSec 99"]),
+        # Quoted values with spaces
+        ('password="' + s_pass + '" user=alice', [s_pass]),
+        ("passphrase='" + "alpha beta gamma secret" + "'", ["alpha beta gamma secret"]),
+        # Env / key patterns
+        ("AWS_SECRET_" + "ACCESS_KEY=" + s_aws, [s_aws]),
+        ("AZURE_OPENAI_" + "KEY=" + s_az, [s_az]),
+        ("DefaultEndpointsProtocol=https;AccountName=demo;Account" + "Key=" + s_acct + ";EndpointSuffix=core.windows.net",
+         [s_acct]),
+        ("CUSTOM_CREDENTIAL_DATA=" + "credBlobVal123", ["credBlobVal123"]),
+        # Well-known tokens and JWT
+        ("key=" + "sk-" + "ant-api03-" + "synthvalue1234567890", ["synthvalue1234567890"]),
+        ("ghp_" + "1234567890abcdef1234567890abcdef", ["1234567890abcdef"]),
+        ("github_" + "pat_" + "11ABCDEF0123456789_synthpayload", ["synthpayload"]),
+        ("xoxb" + "-123456789012-123456789012-synthToken", ["synthToken"]),
+        ("AIza" + "SyD-ExampleGoogleKey1234567890123", ["ExampleGoogleKey"]),
+        ("AKIA" + "IOSFODNN7EXAMPLE", ["IOSFODNN7EXAMPLE"]),
+        (f"jwt={jwt}", ["sigPayloadXYZ123"]),
+        # Userinfo in ANY scheme URL
+        ("https://alice:" + "hunter2" + "@internal.example/api", ["hunter2"]),
+        ("postgres://dbadmin:" + "pgSynthPass9" + "@db.internal:5432/prod", ["pgSynthPass9"]),
+        ("redis://:" + "redisSynthPass8" + "@cache.internal:6379/0", ["redisSynthPass8"]),
+        ("wss://relay:" + "wsSynthPass7" + "@gateway.internal/acp", ["wsSynthPass7"]),
+        # URL query parameters
+        ("https://example.com/cb?token=" + "qTok1" + "&code=" + "qCode2" + "&sig=" + "qSig3" + "&api_key=" + "qKey4" + "&ok=1",
+         ["qTok1", "qCode2", "qSig3", "qKey4"]),
     ]
-    for raw, leaked in samples:
+    for raw, leaked_values in samples:
         cleaned = redact_text(raw)
-        assert leaked not in cleaned, f"Secret leaked in: {cleaned}"
+        for leaked in leaked_values:
+            assert leaked not in cleaned, f"Secret {leaked!r} leaked in: {cleaned!r}"
         assert "[REDACTED" in cleaned
+
+    # Benign fields & tracebacks are NOT over-redacted
+    benign_query = redact_text("https://example.com/cb?token=" + "qTok1" + "&ok=1")
+    assert "&ok=1" in benign_query
+    assert redact_text("KeyError: 'missing_field'") == "KeyError: 'missing_field'"
+    assert redact_text('{"max_tokens": 4096, "tokens_used": 120}') == '{"max_tokens": 4096, "tokens_used": 120}'
+
+    # _redact_mapping redacts key, session_id, access_key_id, dsn, auth while preserving token counters
+    mapped = _redact_mapping({
+        "key": "val1",
+        "session_id": "sess-999",
+        "access_key_id": "ak-123",
+        "dsn": "postgres://u:" + "pw9" + "@host/db",
+        "auth": "raw-auth",
+        "max_tokens": 4096,
+        "tokens_used": 128,
+        "prompt_tokens": 64,
+        "status": "ok",
+    })
+    for sensitive in ("key", "session_id", "access_key_id", "dsn", "auth"):
+        assert mapped[sensitive] == "[REDACTED]"
+    assert mapped["max_tokens"] == 4096
+    assert mapped["tokens_used"] == 128
+    assert mapped["prompt_tokens"] == 64
+    assert mapped["status"] == "ok"
+
+
+def test_health_and_configured_urls_redact_userinfo_and_query_secrets(tmp_path):
+    home = tmp_path / "home"
+    install_dir = home / ".local" / "share" / "amplifier-host"
+    install_dir.mkdir(parents=True)
+    secret_url = "https://admin:" + "urlSynthPw1" + "@127.0.0.1:8941/api/health?token=" + "urlSynthTok2"
+    (install_dir / "consumer-installation.json").write_text(json.dumps({"network": {"origin": secret_url}}))
+
+    report = collect_diagnostics(
+        platform_name="Linux",
+        environ={"USER": "u", "HOME": str(home), "XDG_DATA_HOME": str(home / ".local" / "share")},
+        home=home,
+        system_root=tmp_path / "sysroot",
+        state_dir=tmp_path / "s",
+        reach_info=_fake_reach_info(tmp_path / "s"),
+        run_command=lambda argv, **kw: (0, "", ""),
+        http_probe=_ok_probe,
+        which=lambda _n: None,
+    )
+    for field in (report["amplifier_host"]["configured_url"], report["health"]["url"]):
+        assert "urlSynthPw1" not in field
+        assert "urlSynthTok2" not in field
+        assert "[REDACTED]" in field
 
 
 def test_log_tail_bounding_and_max_error_lines_truncation(tmp_path):
@@ -513,13 +846,13 @@ def test_log_tail_bounding_and_max_error_lines_truncation(tmp_path):
     assert all("secret_" not in msg for msg in messages)
 
 
-def test_health_probe_real_http_and_url_precedence(tmp_path):
+def test_health_probe_real_http_status_semantics_redirects_ca_scoping_and_insecure_guard(tmp_path):
     home = tmp_path / "home"
     (home / ".amplifier-unified").mkdir(parents=True)
 
-    with health_server({"status": "ok", "version": "0.145.99", "token": "never-expose"}) as ok_url:
-        report = collect_diagnostics(
-            health_url=ok_url,
+    def _run(url, **extra):
+        return collect_diagnostics(
+            health_url=url,
             platform_name="Linux",
             environ={"USER": "probe_user", "HOME": str(home)},
             home=home,
@@ -528,7 +861,12 @@ def test_health_probe_real_http_and_url_precedence(tmp_path):
             reach_info=_fake_reach_info(tmp_path / "state"),
             run_command=lambda argv, **kw: (0, "", ""),
             which=lambda _n: None,
+            **extra,
         )
+
+    # 1. Amplifier's real {"ok": True, "app": "amplifier-unified", "version": "..."} payload
+    with health_server({"ok": True, "app": "amplifier-unified", "version": "0.145.99", "token": "never-expose"}) as ok_url:
+        report = _run(ok_url)
         assert report["health"]["reachable"] is True
         assert report["health"]["status"] == "ok"
         assert report["health"]["http_status"] == 200
@@ -537,23 +875,65 @@ def test_health_probe_real_http_and_url_precedence(tmp_path):
         assert report["health"]["latency_ms"] >= 0
         assert report["health"]["details"]["token"] == "[REDACTED]"
 
+    # 2. HTTP 200 with ok=False or status=failed MUST be "unhealthy"
+    with health_server({"ok": False, "status": "ok"}) as false_url:
+        assert _run(false_url)["health"]["status"] == "unhealthy"
+
+    with health_server({"status": "failed"}) as failed_url:
+        assert _run(failed_url)["health"]["status"] == "unhealthy"
+
+    with health_server({"status": "degraded"}) as deg_url:
+        assert _run(deg_url)["health"]["status"] == "degraded"
+
+    # 3. HTTP 200 with HTML / malformed JSON / empty dict MUST be "unknown" (never "ok")
+    with health_server("<html><body>Login required</body></html>") as html_url:
+        rep_html = _run(html_url)
+        assert rep_html["health"]["reachable"] is True
+        assert rep_html["health"]["http_status"] == 200
+        assert rep_html["health"]["status"] == "unknown"
+
+    with health_server({}) as empty_json_url:
+        assert _run(empty_json_url)["health"]["status"] == "unknown"
+
+    # 4. HTTP 302 redirect MUST NOT be followed
+    with health_server("", status_code=302, headers={"Location": "http://127.0.0.1:1/other"}) as redir_url:
+        rep_redir = _run(redir_url)
+        assert rep_redir["health"]["reachable"] is True
+        assert rep_redir["health"]["http_status"] == 302
+        assert rep_redir["health"]["status"] == "unhealthy"
+
+    # 5. HTTP 503 -> unhealthy
     with health_server({"status": "unhealthy"}, status_code=503) as bad_url:
-        report_bad = collect_diagnostics(
-            health_url=bad_url,
-            platform_name="Linux",
-            environ={"USER": "probe_user", "HOME": str(home)},
-            home=home,
-            system_root=tmp_path / "sysroot",
-            state_dir=tmp_path / "state",
-            reach_info=_fake_reach_info(tmp_path / "state"),
-            run_command=lambda argv, **kw: (0, "", ""),
-            which=lambda _n: None,
-        )
+        report_bad = _run(bad_url)
         assert report_bad["health"]["reachable"] is True
         assert report_bad["health"]["status"] == "unhealthy"
         assert report_bad["health"]["http_status"] == 503
 
-    # Env precedence over config
+    # 6. Config ca_file must NOT be passed when explicit health_url is supplied
+    ca_file = home / ".amplifier-unified" / "config" / "tls" / "ca.crt"
+    ca_file.parent.mkdir(parents=True)
+    ca_file.write_text("SYNTH-CA")
+    (home / ".amplifier-unified" / "config" / "consumer-network.json").write_text(
+        json.dumps({"origin": "https://127.0.0.1:8941", "caCertificate": str(ca_file)})
+    )
+    seen_ca: list[str | None] = []
+
+    def spy_probe(url: str, *, timeout: float, verify_tls: bool, ca_file: str | None = None):
+        seen_ca.append(ca_file)
+        return _ok_probe(url, timeout=timeout, verify_tls=verify_tls)
+
+    _run("https://public.example.com/api/health", http_probe=spy_probe)
+    assert seen_ca == [None]
+
+    # 7. verify_tls=False (--insecure) is refused for non-loopback hosts, permitted for loopback
+    with pytest.raises(AmplifierReachError) as non_loopback:
+        _run("https://example.com/api/health", verify_tls=False, http_probe=_ok_probe)
+    assert non_loopback.value.code == "invalid_request"
+
+    ok_loopback = _run("https://127.0.0.1:8941/api/health", verify_tls=False, http_probe=_ok_probe)
+    assert ok_loopback["health"]["status"] == "ok"
+
+    # 8. Env precedence over config
     report_env = collect_diagnostics(
         platform_name="Linux",
         environ={"USER": "probe_user", "HOME": str(home), "AMPLIFIER_UNIFIED_URL": "http://127.0.0.1:9999"},
@@ -577,6 +957,65 @@ def test_health_probe_real_http_and_url_precedence(tmp_path):
     assert bad_max.value.code == "invalid_request"
 
 
+def test_processes_and_health_details_are_bounded_with_truncated_flags(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    ps_lines = "\n".join(
+        f" {1000 + i} 00:10 /opt/bin/amplifier-unified --worker {i}"
+        for i in range(MAX_PROCESS_ITEMS + 15)
+    )
+    huge_health = {"ok": True, **{f"metric_{i}": i for i in range(MAX_HEALTH_DETAIL_KEYS + 10)}}
+
+    report = collect_diagnostics(
+        platform_name="Linux",
+        environ={"USER": "cap_user", "HOME": str(home)},
+        home=home,
+        system_root=tmp_path / "sysroot",
+        state_dir=tmp_path / "state",
+        reach_info=_fake_reach_info(tmp_path / "state"),
+        run_command=lambda argv, **kw: (0, ps_lines, "") if argv[:2] == ["ps", "-axo"] else (0, "", ""),
+        http_probe=lambda url, **kw: {
+            "reachable": True,
+            "http_status": 200,
+            "body": json.dumps(huge_health),
+            "latency_ms": 2.0,
+            "tls_verified": None,
+            "error": None,
+        },
+        which=lambda _n: None,
+    )
+    assert len(report["processes"]["items"]) == MAX_PROCESS_ITEMS
+    assert report["processes"]["truncated"] is True
+    assert len(report["health"]["details"]) == MAX_HEALTH_DETAIL_KEYS
+    assert report["health"]["details_truncated"] is True
+
+
+def test_inspect_installation_reads_nested_device_and_state_dir_keys(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    helper_state = tmp_path / "live-helper"
+
+    with paired_helper(helper_state) as (_engine, link, _client, _url):
+        report = collect_diagnostics(
+            platform_name="Linux",
+            environ={"USER": "u", "HOME": str(home)},
+            home=home,
+            system_root=tmp_path / "sysroot",
+            state_dir=helper_state,
+            reach_info=None,  # Exercise real inspect_installation() path
+            run_command=lambda argv, **kw: (0, "", ""),
+            http_probe=_ok_probe,
+            which=lambda _n: None,
+        )
+        reach = report["reach"]
+        assert reach["helper_running"] is True
+        assert reach["helper_reachable"] is True
+        assert reach["helper_version"] == __version__
+        assert reach["device_id"] == link["device_id"]
+        assert reach["access_mode"] == "full-computer"
+        assert reach["state_dir"] == str(helper_state.resolve())
+
+
 def test_engine_remote_transport_silent_execution_and_access_modes(tmp_path, monkeypatch):
     import amplifier_reach.diagnostics as diag_mod
 
@@ -584,6 +1023,8 @@ def test_engine_remote_transport_silent_execution_and_access_modes(tmp_path, mon
     monkeypatch.setattr(diag_mod, "_default_http_probe", _ok_probe)
 
     assert "system.diagnostics" not in OBSERVE_ONLY_METHODS
+    # system.diagnostics inspects host state/subprocesses, so it stays out of NOT_WORK
+    assert "system.diagnostics" not in NOT_WORK
 
     with paired_helper(tmp_path / "target") as (engine, link, client, _url):
         info = client.call("system.info")
@@ -604,8 +1045,8 @@ def test_engine_remote_transport_silent_execution_and_access_modes(tmp_path, mon
         assert report["reach"]["helper_running"] is True
         assert report["reach"]["device_id"] == link["device_id"]
         assert report["reach"]["native_ready"] is True
-        # Silent and read-only: never marks device as actively worked or raises indicator
-        assert engine.worked == 0.0
+        # Counts as quiet-window work for updates while never raising a visible indicator
+        assert engine.worked > 0.0
         assert engine.indicator is None
 
         # Unknown argument fails with invalid_request
@@ -632,6 +1073,7 @@ def test_cli_diagnostics_json_human_summary_and_remote_vs_local_fallback(tmp_pat
         payload = json.loads(capsys.readouterr().out)
         assert payload["reach"]["device_id"] == link["device_id"]
         assert payload["health"]["status"] == "ok"
+        assert "collected_via" not in payload
 
         rc_human = main(["--state-dir", str(tmp_path / "helper-state"), "--local", "diagnostics"])
         assert rc_human == 0
@@ -644,12 +1086,49 @@ def test_cli_diagnostics_json_human_summary_and_remote_vs_local_fallback(tmp_pat
         assert "Reach:" in summary
         assert "Recent Errors:" in summary
 
-    # Local fallback when no local helper is running
+    # Local fallback when no saved remote connection and no local helper is running
     empty_state = tmp_path / "no-helper-state"
     rc_fallback = main(["--state-dir", str(empty_state), "diagnostics", "--json"])
     assert rc_fallback == 0
     fallback_payload = json.loads(capsys.readouterr().out)
     assert fallback_payload["reach"]["helper_running"] is False
+    assert fallback_payload["collected_via"] == "local_fallback"
+
+    # Saved default unix:/// connection MUST NOT silently fall back to local
+    unix_state = tmp_path / "unix-default-state"
+    unix_state.mkdir()
+    (unix_state / "connections.json").write_text(json.dumps({
+        "default": {
+            "url": f"unix://{unix_state / 'missing.sock'}",
+            "token": "synth-tok",
+            "device_id": "remote-unix-1",
+        }
+    }))
+    rc_unix_fail = main(["--state-dir", str(unix_state), "diagnostics", "--json"])
+    assert rc_unix_fail == 1
+    unix_err = json.loads(capsys.readouterr().err)
+    assert unix_err["error"]["code"] == "connection_failed"
+
+    # Saved default tunneled loopback connection MUST NOT silently fall back to local
+    tunnel_state = tmp_path / "tunnel-default-state"
+    tunnel_state.mkdir()
+    (tunnel_state / "connections.json").write_text(json.dumps({
+        "default": {
+            "url": "http://127.0.0.1:1",
+            "token": "synth-tok",
+            "device_id": "remote-tunnel-1",
+        }
+    }))
+    rc_tunnel_fail = main(["--state-dir", str(tunnel_state), "diagnostics", "--json"])
+    assert rc_tunnel_fail == 1
+    tunnel_err = json.loads(capsys.readouterr().err)
+    assert tunnel_err["error"]["code"] == "connection_failed"
+
+    # Explicit --local still falls back cleanly even when connections.json has a saved default
+    rc_local_override = main(["--state-dir", str(tunnel_state), "--local", "diagnostics", "--json"])
+    assert rc_local_override == 0
+    local_override = json.loads(capsys.readouterr().out)
+    assert local_override["collected_via"] == "local_fallback"
 
     # Explicit remote device must NOT silently fall back to local
     rc_remote_fail = main(["--state-dir", str(empty_state), "--device", "remote-laptop", "diagnostics", "--json"])
@@ -672,7 +1151,6 @@ def test_mcp_discovery_and_dispatch_for_system_diagnostics(tmp_path, monkeypatch
     monkeypatch.setattr(diag_mod, "_default_http_probe", _ok_probe)
 
     with paired_helper(tmp_path / "mcp-target") as (_engine, link, client, url):
-        # 1. MCP tools/list keeps exact 3 base tools on direct helper endpoint
         with httpx.Client(
             base_url=url,
             headers={
@@ -686,7 +1164,6 @@ def test_mcp_discovery_and_dispatch_for_system_diagnostics(tmp_path, monkeypatch
             tool_names = {t["name"] for t in listed.json()["result"]["tools"]}
             assert tool_names == {"amplifier_reach_call", "amplifier_reach_methods", "amplifier_reach_interrupt"}
 
-            # 2. amplifier_reach_methods advertises system.diagnostics with exact schema
             methods_resp = http.post(
                 "/mcp",
                 json={
@@ -704,7 +1181,6 @@ def test_mcp_discovery_and_dispatch_for_system_diagnostics(tmp_path, monkeypatch
                 diag_method["arguments"]
             )
 
-            # 3. HTTP /mcp tools/call dispatches system.diagnostics
             call_resp = http.post(
                 "/mcp",
                 json={
@@ -723,7 +1199,6 @@ def test_mcp_discovery_and_dispatch_for_system_diagnostics(tmp_path, monkeypatch
             assert payload["reach"]["device_id"] == link["device_id"]
             assert payload["recent_errors"]["max_lines"] == 5
 
-        # 4. Stdio MCP dispatch() also works through caller client
         stdio_reply = dispatch(
             client,
             {
@@ -742,13 +1217,35 @@ def test_mcp_discovery_and_dispatch_for_system_diagnostics(tmp_path, monkeypatch
         assert stdio_payload["recent_errors"]["max_lines"] == 3
 
 
-def test_format_diagnostics_summary_handles_populated_and_minimal_reports():
+def test_format_diagnostics_summary_distinguishes_baseline_vs_live_version():
     summary = format_diagnostics_summary({
+        "collected_via": "local_fallback",
         "platform": {"os": "windows", "arch": "AMD64", "hostname": "devbox", "user": "alice"},
-        "amplifier_host": {"installed": True, "state_dir": "D:\\amp", "binary": {"version": "0.145.29"}},
-        "service": {"manager": "windows", "status": "running", "items": [{"name": "Amp"}], "error": None},
-        "health": {"url": "http://127.0.0.1:7777/api/health", "status": "ok", "http_status": 200, "latency_ms": 4.2, "version": "0.145.29"},
-        "processes": {"items": [{"role": "amplifier_host", "pid": 123}, {"role": "reach_helper", "pid": 456}]},
+        "amplifier_host": {
+            "installed": True,
+            "state_dir": "D:\\amp",
+            "baseline_version": "0.142.20",
+            "binary": {"version": "0.142.20"},
+        },
+        "service": {
+            "manager": "windows",
+            "status": "running",
+            "items": [{"name": "Amp"}],
+            "host_items": [{"name": "Amp"}],
+            "helper_items": [{"name": "Reach"}],
+            "error": None,
+        },
+        "health": {
+            "url": "https://127.0.0.1:8941/api/health",
+            "status": "ok",
+            "http_status": 200,
+            "latency_ms": 4.2,
+            "version": "0.145.29",
+        },
+        "processes": {
+            "items": [{"role": "amplifier_host", "pid": 123}, {"role": "reach_helper", "pid": 456}],
+            "truncated": True,
+        },
         "reach": {"helper_running": True, "helper_version": "0.6.13", "native_ready": True},
         "recent_errors": {
             "truncated": True,
@@ -756,8 +1253,10 @@ def test_format_diagnostics_summary_handles_populated_and_minimal_reports():
             "entries": [{"file": "/logs/host.log", "line_number": 99, "message": "ERROR sample"}],
         },
     })
-    assert "Host Diagnostics (windows / AMD64 / devbox / alice)" in summary
-    assert "v0.145.29" in summary
+    assert "Host Diagnostics (windows / AMD64 / devbox / alice) [local_fallback]" in summary
+    assert "installed (running v0.145.29, baseline v0.142.20)" in summary
+    assert "installed v0.142.20" not in summary
+    assert "1 host / 1 helper" in summary
     assert "amplifier_host:123, reach_helper:456" in summary
     assert "(truncated)" in summary
     assert "[host.log:99] ERROR sample" in summary

@@ -312,7 +312,7 @@ NO_PAGE_TO_VIEW = {"tab_required", "would_wake", "document_unavailable"}
 # or changes something there, and an update waits for a quiet minute after the last of them.
 NOT_WORK = frozenset({
     "system.info", "system.connection", "system.assistant_prompt", "system.remote_prompt",
-    "system.capabilities", "system.diagnostics",
+    "system.capabilities",
     "update.status", "update.check", "update.settings", "update.install",
     "control.status", "control.stop", "control.resume", "control.activity",
     "operations.get", "process.status", "process.output", "process.list",

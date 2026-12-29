@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import getpass
 import inspect
+import ipaddress
 import json
 import os
 import platform as _platform
@@ -30,70 +31,148 @@ from amplifier_reach import __version__
 from amplifier_reach.errors import AmplifierReachError
 from amplifier_reach.state import state_directory
 
-DEFAULT_HEALTH_URL = "http://127.0.0.1:7777/api/health"
+DEFAULT_HEALTH_URL = "https://127.0.0.1:8941/api/health"
 DEFAULT_HEALTH_TIMEOUT = 3.0
 DEFAULT_MAX_ERROR_LINES = 40
 DEFAULT_LOG_TAIL_BYTES = 65536
 MAX_SCANNED_LOG_FILES = 8
 MAX_LINE_LENGTH = 500
 MAX_COMMAND_LENGTH = 240
+MAX_PROCESS_ITEMS = 50
+MAX_HEALTH_DETAIL_KEYS = 50
+MAX_HEALTH_DETAIL_LIST_ITEMS = 50
 
-_SENSITIVE_KEY_WORDS = (
-    "token",
+_SAFE_VERSION_PROBE_BINARIES = frozenset({"amplifier-unified", "amplifier-unified.exe"})
+
+_BENIGN_KEY_NAMES = frozenset({
+    "max_tokens",
+    "min_tokens",
+    "tokens_used",
+    "token_count",
+    "prompt_tokens",
+    "completion_tokens",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "cached_tokens",
+    "reasoning_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "token_usage",
+    "tokens",
+    "key_count",
+    "key_type",
+    "key_name",
+    "hotkey",
+    "keyboard",
+    "keyboard_layout",
+    "public_key_algorithm",
+    "author",
+    "authors",
+    "authority",
+    "auth_mode",
+    "auth_type",
+    "auth_method",
+    "auth_provider",
+    "auth_required",
+    "auth_enabled",
+    "authenticated",
+    "access_mode",
+})
+
+_EXACT_SENSITIVE_KEYS = frozenset({
+    "key",
+    "pwd",
+    "passwd",
+    "dsn",
+    "auth",
+    "session_id",
+    "access_key_id",
+    "authorization",
+    "proxy_authorization",
+    "cookie",
+    "set_cookie",
+    "x_api_key",
+    "x_auth_token",
+    "x_access_token",
+})
+
+_SENSITIVE_SUBSTRINGS = (
     "secret",
+    "key",
+    "token",
+    "passw",
+    "credential",
+    "passphrase",
+)
+
+_SENSITIVE_QUERY_KEYS = frozenset({
+    "token",
+    "code",
+    "sig",
+    "signature",
+    "sas",
+    "key",
+    "secret",
+    "auth",
     "password",
     "passwd",
     "pwd",
-    "api_key",
-    "apikey",
-    "authorization",
-    "cookie",
-    "credential",
-    "private_key",
-)
+    "session_id",
+})
 
-_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    # URL embedded credentials: https://user:pass@host
-    (re.compile(r"(https?://)([^:\s/@]+:[^@\s/]+)(@)", re.IGNORECASE), r"\1[REDACTED]\3"),
-    # Authorization / sensitive HTTP headers
-    (
-        re.compile(
-            r"((?:Proxy-)?Authorization\s*[:=]\s*(?:Bearer|Basic|Token)\s+)([^\s\"',;}{]+)",
-            re.IGNORECASE,
-        ),
-        r"\1[REDACTED]",
-    ),
-    (
-        re.compile(
-            r"((?:X-API-Key|X-Auth-Token|Cookie|Set-Cookie)\s*[:=]\s*)([^\r\n;\"']+)",
-            re.IGNORECASE,
-        ),
-        r"\1[REDACTED]",
-    ),
-    # Standalone Bearer / Basic schemes
-    (re.compile(r"\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})", re.IGNORECASE), r"\1 [REDACTED]"),
-    # Well-known token / API key formats
+_URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/\s@:]*:[^/\s@]+)(@)")
+
+_QUOTED_KV_RE = re.compile(
+    r"""(["'])([A-Za-z0-9_.-]+)\1(\s*:\s*)(["'])((?:\\.|(?!\4).)*?)\4"""
+)
+_QUOTED_KEY_UNQUOTED_VAL_RE = re.compile(
+    r"""(["'])([A-Za-z0-9_.-]+)\1(\s*:\s*)([^\s"',}\]\[\r\n]+)"""
+)
+_COOKIE_HEADER_RE = re.compile(r"(\b(?:Set-)?Cookie\s*[:=]\s*)([^\r\n]+)", re.IGNORECASE)
+_AUTH_QUOTED_RE = re.compile(
+    r"""(\b(?:Proxy-)?Authorization\s*[:=]\s*)(["'])((?:\\.|(?!\2).)*?)\2""",
+    re.IGNORECASE,
+)
+_AUTH_UNQUOTED_RE = re.compile(
+    r"(\b(?:Proxy-)?Authorization\s*[:=]\s*"
+    r"(?:(?:Bearer|Basic|Token|ApiKey|Api-Key|Digest|OAuth|HMAC|Negotiate|NTLM|SharedKey|"
+    r"SharedAccessSignature|AWS4-HMAC-SHA256)\s+)?)([^\s\"',;}{]+)",
+    re.IGNORECASE,
+)
+_SENSITIVE_HEADER_QUOTED_RE = re.compile(
+    r"""(\b(?:X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token)\s*[:=]\s*)(["'])((?:\\.|(?!\2).)*?)\2""",
+    re.IGNORECASE,
+)
+_SENSITIVE_HEADER_UNQUOTED_RE = re.compile(
+    r"(\b(?:X-API-Key|X-Auth-Token|X-Access-Token|X-Session-Token)\s*[:=]\s*)([^\r\n;\"',}{]+)",
+    re.IGNORECASE,
+)
+_STANDALONE_SCHEME_RE = re.compile(
+    r"\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})",
+    re.IGNORECASE,
+)
+_KNOWN_TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{12,}\b"), "[REDACTED]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{16,}\b"), "[REDACTED]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED]"),
     (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"), "[REDACTED]"),
     (re.compile(r"\bAIza[A-Za-z0-9_-]{20,}\b"), "[REDACTED]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED]"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED]"),
     (
         re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
         "[REDACTED_JWT]",
     ),
-    # Key=value / JSON / CLI flag style secrets
-    (
-        re.compile(
-            r"((?:--)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
-            r"session[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|"
-            r"password|passwd|pwd|token|secret)\s*(?:=|:|\s)\s*[\"']?)([^\s\"'&,;}{]+)",
-            re.IGNORECASE,
-        ),
-        r"\1[REDACTED]",
-    ),
 )
+_QUERY_PARAM_RE = re.compile(r"([?&]([A-Za-z0-9_.-]+)=)([^&\s\"'#<>]+)")
+_KV_QUOTED_RE = re.compile(
+    r"""((?:--)?([A-Za-z0-9_.-]+)\s*(?:=|:)\s*)(["'])((?:\\.|(?!\3).)*?)\3"""
+)
+_CLI_FLAG_QUOTED_RE = re.compile(
+    r"""(--([A-Za-z0-9_-]+)\s+)(["'])((?:\\.|(?!\3).)*?)\3"""
+)
+_CLI_FLAG_UNQUOTED_RE = re.compile(r"""(--([A-Za-z0-9_-]+)\s+)([^\s"'&,;}{]+)""")
+_KV_UNQUOTED_RE = re.compile(r"""((?:--)?([A-Za-z0-9_.-]+)\s*(?:=|:)\s*)([^\s"'&,;}{]+)""")
 
 _ERROR_LINE_RE = re.compile(
     r"(?:\b(?:ERROR|CRITICAL|FATAL|EXCEPTION|TRACEBACK|PANIC|UNHANDLED)\b|"
@@ -104,7 +183,9 @@ _ERROR_LINE_RE = re.compile(
 _VERSION_TOKEN_RE = re.compile(r"\b(v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)\b")
 
 _CONFIG_FILENAMES = (
+    "consumer-network.json",
     "consumer-installation.json",
+    "consumer-install.json",
     "server.json",
     "runtime.json",
     "host.json",
@@ -114,33 +195,177 @@ _CONFIG_FILENAMES = (
 )
 
 
+def _normalize_key_name(raw_key: str) -> str:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", raw_key.strip().lstrip("-"))
+    return re.sub(r"[^a-z0-9]+", "_", spaced.lower()).strip("_")
+
+
+def _is_sensitive_key(raw_key: str) -> bool:
+    norm = _normalize_key_name(raw_key)
+    if not norm or norm in _BENIGN_KEY_NAMES:
+        return False
+    if norm.endswith((
+        "_tokens",
+        "_token_count",
+        "_tokens_used",
+        "_token_limit",
+        "_token_budget",
+        "_error",
+        "_exception",
+    )):
+        return False
+    if norm in _EXACT_SENSITIVE_KEYS:
+        return True
+    if any(word in norm for word in ("hotkey", "keyboard", "monkey", "turkey", "donkey")):
+        return False
+    return any(word in norm for word in _SENSITIVE_SUBSTRINGS)
+
+
+def _redact_quoted_kv(match: re.Match[str]) -> str:
+    q1, key, sep, q2, _val = match.groups()
+    if _is_sensitive_key(key):
+        return f"{q1}{key}{q1}{sep}{q2}[REDACTED]{q2}"
+    return match.group(0)
+
+
+def _redact_quoted_key_unquoted_val(match: re.Match[str]) -> str:
+    q1, key, sep, val = match.groups()
+    if val.lower() in {"null", "true", "false"} or val.startswith("[REDACTED"):
+        return match.group(0)
+    if _is_sensitive_key(key):
+        return f"{q1}{key}{q1}{sep}[REDACTED]"
+    return match.group(0)
+
+
+def _redact_query_param(match: re.Match[str]) -> str:
+    prefix, key, val = match.groups()
+    if val.startswith("[REDACTED"):
+        return match.group(0)
+    if key.lower() in _SENSITIVE_QUERY_KEYS or _is_sensitive_key(key):
+        return f"{prefix}[REDACTED]"
+    return match.group(0)
+
+
+def _redact_kv_quoted(match: re.Match[str]) -> str:
+    prefix, key, quote, _val = match.groups()
+    if _is_sensitive_key(key):
+        return f"{prefix}{quote}[REDACTED]{quote}"
+    return match.group(0)
+
+
+_AUTH_SCHEMES = frozenset({
+    "bearer",
+    "basic",
+    "token",
+    "apikey",
+    "api-key",
+    "digest",
+    "oauth",
+    "hmac",
+    "negotiate",
+    "ntlm",
+    "sharedkey",
+    "sharedaccesssignature",
+    "aws4-hmac-sha256",
+})
+
+
+def _redact_kv_unquoted(match: re.Match[str]) -> str:
+    prefix, key, val = match.groups()
+    if val.startswith("[REDACTED") or val.lower() in {"null", "true", "false"}:
+        return match.group(0)
+    if _normalize_key_name(key) in {"authorization", "proxy_authorization"} and val.lower() in _AUTH_SCHEMES:
+        return match.group(0)
+    if _is_sensitive_key(key):
+        return f"{prefix}[REDACTED]"
+    return match.group(0)
+
+
 def redact_text(value: str) -> str:
-    """Redact tokens, auth headers, API keys, passwords, and embedded credentials."""
+    """Redact tokens, auth headers, cookies, API keys, passwords, query secrets, and URL credentials."""
     text = str(value)
-    for pattern, replacement in _REDACTION_PATTERNS:
+    # 1. URL embedded credentials across any scheme (https://, postgres://, redis://, wss://, ...)
+    text = _URL_USERINFO_RE.sub(r"\1[REDACTED]\3", text)
+    # 2. JSON / quoted key-value pairs first so Cookie/Authorization inside JSON stay bounded
+    text = _QUOTED_KV_RE.sub(_redact_quoted_kv, text)
+    text = _QUOTED_KEY_UNQUOTED_VAL_RE.sub(_redact_quoted_key_unquoted_val, text)
+    # 3. Full Cookie / Set-Cookie header values (every cookie after ';')
+    text = _COOKIE_HEADER_RE.sub(r"\1[REDACTED]", text)
+    # 4. Authorization / Proxy-Authorization headers (quoted, schemed, or raw)
+    text = _AUTH_QUOTED_RE.sub(r"\1\2[REDACTED]\2", text)
+    text = _AUTH_UNQUOTED_RE.sub(r"\1[REDACTED]", text)
+    # 5. Sensitive custom HTTP headers
+    text = _SENSITIVE_HEADER_QUOTED_RE.sub(r"\1\2[REDACTED]\2", text)
+    text = _SENSITIVE_HEADER_UNQUOTED_RE.sub(r"\1[REDACTED]", text)
+    # 6. Standalone Bearer / Basic tokens
+    text = _STANDALONE_SCHEME_RE.sub(r"\1 [REDACTED]", text)
+    # 7. Well-known token / API key / JWT formats
+    for pattern, replacement in _KNOWN_TOKEN_PATTERNS:
         text = pattern.sub(replacement, text)
+    # 8. URL query parameter secrets (?token=, &code=, &sig=, &api_key=, ...)
+    text = _QUERY_PARAM_RE.sub(_redact_query_param, text)
+    # 9. Quoted and unquoted key=value / key:value / CLI --flag values
+    text = _KV_QUOTED_RE.sub(_redact_kv_quoted, text)
+    text = _CLI_FLAG_QUOTED_RE.sub(_redact_kv_quoted, text)
+    text = _CLI_FLAG_UNQUOTED_RE.sub(_redact_kv_unquoted, text)
+    text = _KV_UNQUOTED_RE.sub(_redact_kv_unquoted, text)
     return text
+
+
+def _redact_mapping_bounded(
+    value: Any,
+    *,
+    depth: int = 0,
+    max_keys: int = MAX_HEALTH_DETAIL_KEYS,
+    max_items: int = MAX_HEALTH_DETAIL_LIST_ITEMS,
+) -> tuple[Any, bool]:
+    """Recursively redact sensitive keys/values with explicit depth, count, and length bounds."""
+    if depth > 6:
+        return "[TRUNCATED]", True
+    if isinstance(value, dict):
+        sanitized: dict[str, Any] = {}
+        truncated = len(value) > max_keys
+        for idx, (raw_key, item) in enumerate(value.items()):
+            if idx >= max_keys:
+                break
+            key = str(raw_key)
+            if _is_sensitive_key(key):
+                sanitized[key] = "[REDACTED]"
+            else:
+                cleaned, child_trunc = _redact_mapping_bounded(
+                    item,
+                    depth=depth + 1,
+                    max_keys=max_keys,
+                    max_items=max_items,
+                )
+                sanitized[key] = cleaned
+                truncated = truncated or child_trunc
+        return sanitized, truncated
+    if isinstance(value, list):
+        truncated = len(value) > max_items
+        out: list[Any] = []
+        for item in value[:max_items]:
+            cleaned, child_trunc = _redact_mapping_bounded(
+                item,
+                depth=depth + 1,
+                max_keys=max_keys,
+                max_items=max_items,
+            )
+            out.append(cleaned)
+            truncated = truncated or child_trunc
+        return out, truncated
+    if isinstance(value, str):
+        redacted = redact_text(value)
+        if len(redacted) > MAX_LINE_LENGTH:
+            return redacted[: MAX_LINE_LENGTH - 3] + "...", True
+        return redacted, False
+    return value, False
 
 
 def _redact_mapping(value: Any, *, depth: int = 0) -> Any:
     """Recursively redact sensitive keys and token-like string values."""
-    if depth > 6:
-        return "[TRUNCATED]"
-    if isinstance(value, dict):
-        sanitized: dict[str, Any] = {}
-        for raw_key, item in value.items():
-            key = str(raw_key)
-            lowered = key.lower().replace("-", "_")
-            if any(word in lowered for word in _SENSITIVE_KEY_WORDS):
-                sanitized[key] = "[REDACTED]"
-            else:
-                sanitized[key] = _redact_mapping(item, depth=depth + 1)
-        return sanitized
-    if isinstance(value, list):
-        return [_redact_mapping(item, depth=depth + 1) for item in value[:50]]
-    if isinstance(value, str):
-        return redact_text(value)
-    return value
+    cleaned, _ = _redact_mapping_bounded(value, depth=depth)
+    return cleaned
 
 
 def _normalize_os(system_name: str | None) -> str:
@@ -214,54 +439,102 @@ def _normalize_health_url(raw_url: str, *, append_default_path: bool = True) -> 
     return urlunsplit((parts.scheme.lower(), parts.netloc, path, parts.query, ""))
 
 
+def _is_loopback_host(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").strip().lower()
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _read_json_file(path: Path, *, max_bytes: int = 262144) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        if path.stat().st_size > max_bytes:
+            return None
+        payload = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _find_local_ca_file(dirs: list[Path]) -> str | None:
+    for folder in dirs:
+        for rel in (Path("config") / "tls" / "ca.crt", Path("tls") / "ca.crt"):
+            candidate = folder / rel
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
 def _discover_configured_url_from_files(dirs: list[Path]) -> tuple[str | None, str | None]:
     """Inspect known host config files in discovered directories for a local server URL and CA cert."""
     seen: set[Path] = set()
     for folder in dirs:
         if not folder.is_dir():
             continue
-        for filename in _CONFIG_FILENAMES:
-            candidate = folder / filename
-            if candidate in seen or not candidate.is_file():
+        for sub in (folder / "config", folder):
+            if not sub.is_dir():
                 continue
-            seen.add(candidate)
-            try:
-                if candidate.stat().st_size > 262144:
+            for filename in _CONFIG_FILENAMES:
+                candidate = sub / filename
+                if candidate in seen or not candidate.is_file():
                     continue
-                payload = json.loads(candidate.read_text(encoding="utf-8", errors="replace"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(payload, dict):
-                continue
-            network = payload.get("network")
-            if isinstance(network, dict):
-                origin = network.get("origin")
-                if isinstance(origin, str) and origin.strip().startswith(("http://", "https://")):
+                seen.add(candidate)
+                payload = _read_json_file(candidate)
+                if payload is None:
+                    continue
+                network = payload.get("network")
+                if isinstance(network, dict):
+                    origin = network.get("origin")
+                    if isinstance(origin, str) and origin.strip().startswith(("http://", "https://")):
+                        try:
+                            ca_raw = network.get("caCertificate")
+                            ca_file = ca_raw.strip() if isinstance(ca_raw, str) and ca_raw.strip() else None
+                            url = _normalize_health_url(origin, append_default_path=True)
+                            if url.startswith("https://") and ca_file is None:
+                                ca_file = _find_local_ca_file(dirs)
+                            return url, ca_file
+                        except ValueError:
+                            pass
+                # Top-level consumer-network.json schema: {"origin": ..., "caCertificate": ...}
+                top_origin = payload.get("origin")
+                if isinstance(top_origin, str) and top_origin.strip().startswith(("http://", "https://")):
                     try:
-                        ca_raw = network.get("caCertificate")
+                        ca_raw = payload.get("caCertificate")
                         ca_file = ca_raw.strip() if isinstance(ca_raw, str) and ca_raw.strip() else None
-                        return _normalize_health_url(origin, append_default_path=True), ca_file
+                        url = _normalize_health_url(top_origin, append_default_path=True)
+                        if url.startswith("https://") and ca_file is None:
+                            ca_file = _find_local_ca_file(dirs)
+                        return url, ca_file
                     except ValueError:
                         pass
-            for key in ("health_url", "server_url", "base_url", "url"):
-                raw = payload.get(key)
-                if isinstance(raw, str) and raw.strip().startswith(("http://", "https://")):
-                    try:
-                        return _normalize_health_url(raw, append_default_path=True), None
-                    except ValueError:
-                        continue
-            port = payload.get("port")
-            if isinstance(port, int) and 1 <= port <= 65535:
-                host = payload.get("host")
-                if not isinstance(host, str) or not host.strip() or host.strip() in {"0.0.0.0", "::"}:
-                    host = "127.0.0.1"
-                scheme = "https" if payload.get("tls") or payload.get("https") else "http"
-                return f"{scheme}://{host.strip()}:{port}/api/health", None
+                for key in ("health_url", "server_url", "base_url", "url"):
+                    raw = payload.get(key)
+                    if isinstance(raw, str) and raw.strip().startswith(("http://", "https://")):
+                        try:
+                            url = _normalize_health_url(raw, append_default_path=True)
+                            ca_file = _find_local_ca_file(dirs) if url.startswith("https://") else None
+                            return url, ca_file
+                        except ValueError:
+                            continue
+                port = payload.get("port")
+                if isinstance(port, int) and 1 <= port <= 65535:
+                    host = payload.get("host")
+                    if not isinstance(host, str) or not host.strip() or host.strip() in {"0.0.0.0", "::"}:
+                        host = "127.0.0.1"
+                    scheme = "https" if payload.get("tls") or payload.get("https") else "http"
+                    url = f"{scheme}://{host.strip()}:{port}/api/health"
+                    ca_file = _find_local_ca_file(dirs) if scheme == "https" else None
+                    return url, ca_file
     return None, None
 
 
-def _read_version_from_dir(folder: Path, os_name: str) -> str | None:
-    """Read version metadata passively without launching GUI executables."""
+def _read_version_from_dir(folder: Path, os_name: str) -> tuple[str | None, str | None]:
+    """Read static/baseline version metadata passively without launching executables."""
     if os_name == "macos" and folder.suffix == ".app":
         plist_path = folder / "Contents" / "Info.plist"
         if plist_path.is_file():
@@ -271,10 +544,17 @@ def _read_version_from_dir(folder: Path, os_name: str) -> str | None:
                 for key in ("CFBundleShortVersionString", "CFBundleVersion"):
                     val = info.get(key)
                     if isinstance(val, str) and val.strip():
-                        return val.strip()
+                        return val.strip(), "Info.plist"
             except Exception:
                 pass
-    for meta in ("consumer-installation.json", "version.txt", "VERSION", "build-info.json", "package.json"):
+    for meta in (
+        "consumer-installation.json",
+        "consumer-install.json",
+        "version.txt",
+        "VERSION",
+        "build-info.json",
+        "package.json",
+    ):
         candidate = folder / meta
         if not candidate.is_file():
             continue
@@ -285,16 +565,16 @@ def _read_version_from_dir(folder: Path, os_name: str) -> str | None:
                 if isinstance(data, dict):
                     probe = data.get("probe")
                     if isinstance(probe, dict) and isinstance(probe.get("version"), str) and probe["version"].strip():
-                        return probe["version"].strip()
+                        return probe["version"].strip(), meta
                     if isinstance(data.get("version"), str) and data["version"].strip():
-                        return data["version"].strip()
+                        return data["version"].strip(), meta
             else:
                 ver = _extract_version(raw)
                 if ver:
-                    return ver
+                    return ver, meta
         except (OSError, ValueError):
             continue
-    return None
+    return None, None
 
 
 def _discover_amplifier_host(
@@ -305,10 +585,10 @@ def _discover_amplifier_host(
     run_command: Callable[..., tuple[int, str, str]],
     which: Callable[[str], str | None],
     system_root: Path | None = None,
-) -> tuple[dict[str, Any], str | None]:
+) -> tuple[dict[str, Any], str | None, str | None]:
     candidates: list[tuple[Path, str]] = []
 
-    for env_key in ("AMPLIFIER_UNIFIED_HOME", "AMPLIFIER_HOME"):
+    for env_key in ("AMPLIFIER_WEB_HOME", "AMPLIFIER_UNIFIED_HOME", "AMPLIFIER_HOME"):
         val = (environ.get(env_key) or "").strip()
         if val:
             candidates.append((Path(val), "state"))
@@ -325,9 +605,9 @@ def _discover_amplifier_host(
             else home / "AppData" / "Roaming"
         )
         candidates.extend([
+            (local_app_data / "Amplifier", "install"),
             (local_app_data / "amplifier-host", "install"),
             (local_app_data / "Programs" / "Amplifier", "install"),
-            (local_app_data / "Amplifier", "install"),
             (home / ".amplifier-unified", "state"),
             (home / ".amplifier", "state"),
             (app_data / "Amplifier", "config"),
@@ -343,10 +623,10 @@ def _discover_amplifier_host(
             (apps_root / "Amplifier.app", "app_bundle"),
             (home / "Applications" / "Amplifier.app", "app_bundle"),
             (home / "Library" / "Application Support" / "amplifier-host", "install"),
+            (home / "Library" / "Application Support" / "Amplifier", "install"),
+            (home / "Library" / "Application Support" / "amplifier-unified", "state"),
             (home / ".amplifier-unified", "state"),
             (home / ".amplifier", "state"),
-            (home / "Library" / "Application Support" / "Amplifier", "state"),
-            (home / "Library" / "Application Support" / "amplifier-unified", "state"),
             (home / "Library" / "Logs" / "Amplifier", "logs"),
         ])
         binary_names = ("amplifier-unified", "amplifier")
@@ -390,6 +670,11 @@ def _discover_amplifier_host(
     state_dir_found: str | None = None
     log_dirs: list[str] = []
     seen_log_dirs: set[str] = set()
+    install_evidence: list[str] = []
+
+    def _add_evidence(tag: str) -> None:
+        if tag not in install_evidence:
+            install_evidence.append(tag)
 
     def _add_log_dir(folder: Path) -> None:
         key = str(folder)
@@ -397,40 +682,95 @@ def _discover_amplifier_host(
             seen_log_dirs.add(key)
             log_dirs.append(key)
 
-    for folder, kind in candidates:
+    def _register_dir(folder: Path, kind: str) -> bool:
+        nonlocal state_dir_found
         key = str(folder)
-        if key in seen_paths:
-            continue
+        if key in seen_paths or not (folder.exists() and folder.is_dir()):
+            return False
         seen_paths.add(key)
-        if folder.exists() and folder.is_dir():
-            existing_dirs.append({"path": key, "kind": kind, "exists": True})
-            existing_path_objs.append(folder)
-            if kind == "state" and state_dir_found is None:
-                state_dir_found = key
-            if kind == "logs":
-                _add_log_dir(folder)
-            else:
-                for sub in ("logs", "log"):
-                    _add_log_dir(folder / sub)
-                _add_log_dir(folder)
+        existing_dirs.append({"path": key, "kind": kind, "exists": True})
+        existing_path_objs.append(folder)
+        if kind == "state" and state_dir_found is None:
+            state_dir_found = key
+        if kind == "logs":
+            _add_log_dir(folder)
+        else:
+            for sub in (
+                folder / "logs",
+                folder / "log",
+                folder / "config" / "services",
+                folder / "app" / "logs",
+                folder / "app" / "config" / "services",
+                folder,
+            ):
+                _add_log_dir(sub)
+        return True
+
+    # Initial pass + linked consumer installation discovery (<root>/app, paths.home, config/consumer-installation.json)
+    queue: list[tuple[Path, str]] = list(candidates)
+    idx = 0
+    while idx < len(queue):
+        folder, kind = queue[idx]
+        idx += 1
+        if not _register_dir(folder, kind):
+            continue
+
+        # Check packaged consumer receipts in install root
+        for receipt_name in ("consumer-install.json", "consumer-installation.json"):
+            receipt_path = folder / receipt_name
+            if receipt_path.is_file():
+                _add_evidence(receipt_name)
+                receipt = _read_json_file(receipt_path)
+                if receipt:
+                    linked_home = None
+                    paths_obj = receipt.get("paths")
+                    if isinstance(paths_obj, dict) and isinstance(paths_obj.get("home"), str):
+                        linked_home = paths_obj["home"].strip()
+                    elif isinstance(receipt.get("home"), str):
+                        linked_home = receipt["home"].strip()
+                    if linked_home:
+                        queue.append((Path(linked_home), "state"))
+                if (folder / "app").is_dir():
+                    queue.append((folder / "app", "state"))
+
+        # Check consumer app-home layout (<root>/app) even without top-level receipt yet
+        if kind == "install" and (folder / "app").is_dir():
+            app_sub = folder / "app"
+            if (app_sub / "config").is_dir() or (app_sub / "logs").is_dir():
+                queue.append((app_sub, "state"))
+
+        # Check binding file inside app/state home: <home>/config/consumer-installation.json
+        binding_path = folder / "config" / "consumer-installation.json"
+        if binding_path.is_file():
+            _add_evidence("config/consumer-installation.json")
+            binding = _read_json_file(binding_path)
+            if binding and isinstance(binding.get("root"), str) and binding["root"].strip():
+                queue.append((Path(binding["root"].strip()), "install"))
 
     binary_path: str | None = None
     binary_version: str | None = None
+    baseline_version_source: str | None = None
     binary_source: str | None = None
 
     # 1. Check metadata inside discovered app bundles / install dirs first (silent, no spawn).
     for item, folder in zip(existing_dirs, existing_path_objs):
         if binary_version is None:
-            meta_version = _read_version_from_dir(folder, os_name)
+            meta_version, meta_source = _read_version_from_dir(folder, os_name)
             if meta_version:
                 binary_version = meta_version
-        if binary_path is None:
-            if os_name == "macos" and item["kind"] == "app_bundle":
+                baseline_version_source = meta_source
+                if item["kind"] == "install" and meta_source in {"version.txt", "VERSION", "build-info.json"}:
+                    _add_evidence("install_metadata")
+        if os_name == "macos" and item["kind"] == "app_bundle":
+            if (folder / "Contents" / "Info.plist").is_file() or (folder / "Contents" / "MacOS" / "Amplifier").is_file():
+                _add_evidence("app_bundle")
+            if binary_path is None:
                 mac_exec = folder / "Contents" / "MacOS" / "Amplifier"
                 if mac_exec.is_file():
                     binary_path = str(mac_exec)
                     binary_source = "discovered"
-                    continue
+            continue
+        if binary_path is None:
             for name in binary_names:
                 for probe in (folder / name, folder / "bin" / name):
                     if probe.is_file():
@@ -449,21 +789,28 @@ def _discover_amplifier_host(
                 binary_source = "path"
                 break
 
-    # 3. Query --version only for CLI-style binaries (never launch a macOS .app GUI executable).
+    if binary_path:
+        _add_evidence("binary")
+
+    # 3. Query --version ONLY for the explicit lowercase CLI allowlist (never GUI/launcher binaries).
     if binary_path and binary_version is None:
-        is_gui_binary = (
-            (os_name == "macos" and ".app/Contents/MacOS/" in binary_path)
-            or Path(binary_path).name == "Amplifier.exe"
-        )
-        if not is_gui_binary:
+        is_mac_app_bundle = os_name == "macos" and ".app/Contents/MacOS/" in binary_path
+        if not is_mac_app_bundle and Path(binary_path).name.lower() in _SAFE_VERSION_PROBE_BINARIES:
             rc, stdout, stderr = run_command([binary_path, "--version"], timeout=5.0)
             if rc == 0:
-                binary_version = _extract_version(stdout) or _extract_version(stderr)
+                extracted = _extract_version(stdout) or _extract_version(stderr)
+                if extracted:
+                    binary_version = extracted
+                    baseline_version_source = "cli"
 
-    configured_url, configured_ca_file = _discover_configured_url_from_files(existing_path_objs)
+    raw_configured_url, configured_ca_file = _discover_configured_url_from_files(existing_path_objs)
+    installed = bool(install_evidence)
+    has_state_only = (not installed) and bool(existing_dirs)
 
-    return {
-        "installed": bool(existing_dirs or binary_path),
+    host_info = {
+        "installed": installed,
+        "has_state_only": has_state_only,
+        "install_evidence": install_evidence,
         "install_dirs": existing_dirs,
         "state_dir": state_dir_found,
         "binary": {
@@ -471,13 +818,22 @@ def _discover_amplifier_host(
             "version": binary_version,
             "source": binary_source,
         },
-        "configured_url": configured_url,
+        "baseline_version": binary_version,
+        "baseline_version_source": baseline_version_source,
+        "configured_url": redact_text(raw_configured_url) if raw_configured_url else None,
         "log_dirs": log_dirs,
-    }, configured_ca_file
+    }
+    return host_info, raw_configured_url, configured_ca_file
 
 
-def _parse_json_list(raw: str) -> list[dict[str, Any]]:
-    text = (raw or "").strip()
+def _parse_json_list(raw: Any) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if isinstance(raw, dict):
+        return [raw]
+    if isinstance(raw, list):
+        return [row for row in raw if isinstance(row, dict)]
+    text = str(raw).strip()
     if not text:
         return []
     data = json.loads(text)
@@ -486,6 +842,68 @@ def _parse_json_list(raw: str) -> list[dict[str, Any]]:
     if isinstance(data, list):
         return [row for row in data if isinstance(row, dict)]
     return []
+
+
+def _classify_service_role(name: str) -> str:
+    """Distinguish Amplifier host services from helper/sibling services (Reach, Vigil, MCP, etc.)."""
+    low = (name or "").strip().lower()
+    if any(
+        tok in low
+        for tok in (
+            "reach",
+            "vigil",
+            "mcp",
+            "relay",
+            "slack",
+            "teams",
+            "watch",
+            "helper",
+            "assistant",
+            "constellation",
+            "sandbox",
+            "bridge",
+            "adapter",
+            "extra",
+        )
+    ):
+        return "helper"
+    if low in {
+        "amplifier-unified.service",
+        "amplifier-host.service",
+        "com.microsoft.amplifier-unified",
+        "amplifier",
+        "amplifier.service",
+    } or low.startswith((
+        "amplifierunified",
+        "amplifier-unified",
+        "amplifier-host",
+        "amplifierhost",
+        "amplifiersvc",
+        "com.microsoft.amplifier-unified",
+        "com.microsoft.amplifier.host",
+    )):
+        return "host"
+    return "helper"
+
+
+def _summarize_service_status(
+    items: list[dict[str, Any]],
+    errors: list[str],
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Compute overall host service status from host_items only so helpers never mask host failures."""
+    host_items = [item for item in items if item.get("role") == "host"]
+    helper_items = [item for item in items if item.get("role") != "host"]
+    if any(item["status"] == "running" for item in host_items):
+        overall = "running"
+    elif any(item["status"] == "failed" for item in host_items):
+        overall = "failed"
+    elif host_items:
+        overall = "stopped"
+    elif errors:
+        overall = "error"
+    else:
+        overall = "not_found"
+    return overall, host_items, helper_items
 
 
 def _normalize_windows_state(raw_state: Any) -> str:
@@ -502,84 +920,168 @@ def _normalize_windows_state(raw_state: Any) -> str:
         return "disabled"
     if val in {"stopped", "stoppending", "1"}:
         return "stopped"
+    if val in {"failed", "error"}:
+        return "failed"
     return "unknown"
 
 
-def _collect_service_windows(run_command: Callable[..., tuple[int, str, str]]) -> dict[str, Any]:
-    items: list[dict[str, Any]] = []
-    errors: list[str] = []
+def _windows_powershell_exe(environ: dict[str, str]) -> str:
+    sys_root = (environ.get("SYSTEMROOT") or environ.get("WINDIR") or "").strip()
+    if sys_root:
+        sep = "\\" if "\\" in sys_root else "/"
+        return f"{sys_root.rstrip('/\\\\')}{sep}System32{sep}WindowsPowerShell{sep}v1.0{sep}powershell.exe"
+    return r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 
-    task_script = (
-        "$tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | "
+
+def _collect_windows_services_and_processes(
+    *,
+    environ: dict[str, str],
+    run_command: Callable[..., tuple[int, str, str]],
+    now: datetime,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Collect Windows scheduled tasks, services, and processes in a single UTF-8 PowerShell call."""
+    script = (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "$OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "$err = @{}; "
+        "$tasks = @(); "
+        "try { "
+        "$tasks = @(Get-ScheduledTask -ErrorAction Stop | "
         "Where-Object { $_.TaskName -like '*Amplifier*' } | "
-        "Select-Object TaskName, TaskPath, @{Name='State';Expression={$_.State.ToString()}}); "
-        "if ($tasks.Count -gt 0) { $tasks | ConvertTo-Json -Compress }"
-    )
-    rc, stdout, stderr = run_command(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", task_script],
-        timeout=8.0,
-    )
-    if rc == 0:
-        try:
-            for row in _parse_json_list(stdout):
-                name = str(row.get("TaskName") or "").strip()
-                if not name:
-                    continue
-                items.append({
-                    "name": name,
-                    "kind": "scheduled_task",
-                    "status": _normalize_windows_state(row.get("State")),
-                    "pid": None,
-                    "detail": str(row.get("TaskPath") or "").strip() or None,
-                })
-        except ValueError as error:
-            errors.append(f"scheduled_task parse error: {error}")
-    else:
-        errors.append(f"Get-ScheduledTask failed (rc={rc}): {(stderr or stdout).strip()[:200]}")
-
-    svc_script = (
-        "$svcs = @(Get-Service -ErrorAction SilentlyContinue | "
+        "Select-Object TaskName, TaskPath, @{Name='State';Expression={$_.State.ToString()}}) "
+        "} catch { $err.tasks = $_.Exception.Message }; "
+        "$svcs = @(); "
+        "try { "
+        "$svcs = @(Get-Service -ErrorAction Stop | "
         "Where-Object { $_.Name -like '*Amplifier*' -or $_.DisplayName -like '*Amplifier*' } | "
-        "Select-Object Name, DisplayName, @{Name='Status';Expression={$_.Status.ToString()}}); "
-        "if ($svcs.Count -gt 0) { $svcs | ConvertTo-Json -Compress }"
+        "Select-Object Name, DisplayName, @{Name='Status';Expression={$_.Status.ToString()}}) "
+        "} catch { $err.services = $_.Exception.Message }; "
+        "$procs = @(); "
+        "try { "
+        "$procs = @(Get-CimInstance Win32_Process -ErrorAction Stop | "
+        "Where-Object { $_.Name -match 'amplifier' -or $_.CommandLine -match 'amplifier' } | "
+        "Select-Object ProcessId, Name, CreationDate, CommandLine) "
+        "} catch { $err.processes = $_.Exception.Message }; "
+        "@{tasks=$tasks; services=$svcs; processes=$procs; errors=$err} | ConvertTo-Json -Depth 4 -Compress"
     )
+    ps_exe = _windows_powershell_exe(environ)
     rc, stdout, stderr = run_command(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", svc_script],
-        timeout=8.0,
+        [ps_exe, "-NoProfile", "-NonInteractive", "-Command", script],
+        timeout=10.0,
     )
-    if rc == 0:
+    if rc != 0:
+        msg = redact_text(f"PowerShell probe failed (rc={rc}): {(stderr or stdout).strip()[:200]}")
+        service_info = {
+            "manager": "windows",
+            "status": "error",
+            "items": [],
+            "host_items": [],
+            "helper_items": [],
+            "error": msg,
+        }
+        processes_info = {"status": "error", "items": [], "truncated": False, "error": msg}
+        return service_info, processes_info
+
+    payload: dict[str, Any] = {}
+    if (stdout or "").strip():
         try:
-            for row in _parse_json_list(stdout):
-                name = str(row.get("Name") or "").strip()
-                if not name:
-                    continue
-                items.append({
-                    "name": name,
-                    "kind": "windows_service",
-                    "status": _normalize_windows_state(row.get("Status")),
-                    "pid": None,
-                    "detail": str(row.get("DisplayName") or "").strip() or None,
-                })
+            parsed = json.loads(stdout)
+            if isinstance(parsed, dict):
+                payload = parsed
         except ValueError as error:
-            errors.append(f"windows_service parse error: {error}")
-    else:
-        errors.append(f"Get-Service failed (rc={rc}): {(stderr or stdout).strip()[:200]}")
+            msg = redact_text(f"Windows probe parse error: {error}")
+            service_info = {
+                "manager": "windows",
+                "status": "error",
+                "items": [],
+                "host_items": [],
+                "helper_items": [],
+                "error": msg,
+            }
+            processes_info = {"status": "error", "items": [], "truncated": False, "error": msg}
+            return service_info, processes_info
 
-    if any(item["status"] == "running" for item in items):
-        overall = "running"
-    elif items:
-        overall = "stopped"
-    elif errors:
-        overall = "error"
-    else:
-        overall = "not_found"
+    err_map = payload.get("errors") if isinstance(payload.get("errors"), dict) else {}
+    svc_items: list[dict[str, Any]] = []
+    svc_errors: list[str] = []
+    if err_map.get("tasks"):
+        svc_errors.append(f"Get-ScheduledTask: {err_map['tasks']}")
+    if err_map.get("services"):
+        svc_errors.append(f"Get-Service: {err_map['services']}")
 
-    return {
+    for row in _parse_json_list(payload.get("tasks")):
+        name = str(row.get("TaskName") or "").strip()
+        if not name:
+            continue
+        svc_items.append({
+            "name": name,
+            "kind": "scheduled_task",
+            "role": _classify_service_role(name),
+            "status": _normalize_windows_state(row.get("State")),
+            "pid": None,
+            "detail": str(row.get("TaskPath") or "").strip() or None,
+        })
+
+    for row in _parse_json_list(payload.get("services")):
+        name = str(row.get("Name") or "").strip()
+        if not name:
+            continue
+        svc_items.append({
+            "name": name,
+            "kind": "windows_service",
+            "role": _classify_service_role(name),
+            "status": _normalize_windows_state(row.get("Status")),
+            "pid": None,
+            "detail": str(row.get("DisplayName") or "").strip() or None,
+        })
+
+    overall, host_items, helper_items = _summarize_service_status(svc_items, svc_errors)
+    service_info = {
         "manager": "windows",
         "status": overall,
-        "items": items,
-        "error": "; ".join(errors) if errors else None,
+        "items": svc_items,
+        "host_items": host_items,
+        "helper_items": helper_items,
+        "error": redact_text("; ".join(svc_errors)) if svc_errors else None,
     }
+
+    if err_map.get("processes"):
+        processes_info = {
+            "status": "error",
+            "items": [],
+            "truncated": False,
+            "error": redact_text(f"Win32_Process: {err_map['processes']}"),
+        }
+        return service_info, processes_info
+
+    proc_items: list[dict[str, Any]] = []
+    for row in _parse_json_list(payload.get("processes")):
+        pid = row.get("ProcessId")
+        name = str(row.get("Name") or "").strip()
+        command = str(row.get("CommandLine") or "").strip()
+        if not isinstance(pid, int) or not _is_relevant_process(name, command):
+            continue
+        started_at, uptime_seconds = _parse_windows_creation_date(row.get("CreationDate"), now)
+        redacted_cmd = redact_text(command)[:MAX_COMMAND_LENGTH] if command else None
+        proc_items.append({
+            "pid": pid,
+            "name": name,
+            "role": _classify_process_role(name, command),
+            "started_at": started_at,
+            "uptime_seconds": uptime_seconds,
+            "command": redacted_cmd,
+        })
+    proc_items.sort(key=lambda entry: entry["pid"])
+    proc_truncated = len(proc_items) > MAX_PROCESS_ITEMS
+    if proc_truncated:
+        proc_items = proc_items[:MAX_PROCESS_ITEMS]
+    processes_info = {
+        "status": "ok",
+        "items": proc_items,
+        "truncated": proc_truncated,
+        "error": None,
+    }
+    return service_info, processes_info
 
 
 def _collect_service_macos(
@@ -613,6 +1115,7 @@ def _collect_service_macos(
                 items_by_name[label] = {
                     "name": label,
                     "kind": "launch_agent",
+                    "role": _classify_service_role(label),
                     "status": "stopped",
                     "pid": None,
                     "detail": str(plist),
@@ -636,6 +1139,7 @@ def _collect_service_macos(
             items_by_name[label] = {
                 "name": label,
                 "kind": "launch_agent",
+                "role": _classify_service_role(label),
                 "status": status,
                 "pid": pid,
                 "detail": detail,
@@ -644,20 +1148,14 @@ def _collect_service_macos(
         errors.append(f"launchctl list failed (rc={rc}): {(stderr or stdout).strip()[:200]}")
 
     items = list(items_by_name.values())
-    if any(item["status"] == "running" for item in items):
-        overall = "running"
-    elif items:
-        overall = "stopped"
-    elif errors:
-        overall = "error"
-    else:
-        overall = "not_found"
-
+    overall, host_items, helper_items = _summarize_service_status(items, errors)
     return {
         "manager": "launchd",
         "status": overall,
         "items": items,
-        "error": "; ".join(errors) if errors else None,
+        "host_items": host_items,
+        "helper_items": helper_items,
+        "error": redact_text("; ".join(errors)) if errors else None,
     }
 
 
@@ -699,6 +1197,7 @@ def _collect_service_linux(run_command: Callable[..., tuple[int, str, str]]) -> 
             items_by_name[unit] = {
                 "name": unit,
                 "kind": "systemd_user_unit",
+                "role": _classify_service_role(unit),
                 "status": status,
                 "pid": None,
                 "detail": f"{load_state}/{active_state}/{sub_state}",
@@ -730,43 +1229,22 @@ def _collect_service_linux(run_command: Callable[..., tuple[int, str, str]]) -> 
                 items_by_name[unit] = {
                     "name": unit,
                     "kind": "systemd_user_unit",
+                    "role": _classify_service_role(unit),
                     "status": "disabled" if file_state == "disabled" else "stopped",
                     "pid": None,
                     "detail": f"unit_file={file_state}",
                 }
 
     items = list(items_by_name.values())
-    if any(item["status"] == "running" for item in items):
-        overall = "running"
-    elif items:
-        overall = "stopped"
-    elif errors:
-        overall = "error"
-    else:
-        overall = "not_found"
-
+    overall, host_items, helper_items = _summarize_service_status(items, errors)
     return {
         "manager": "systemd",
         "status": overall,
         "items": items,
-        "error": "; ".join(errors) if errors else None,
+        "host_items": host_items,
+        "helper_items": helper_items,
+        "error": redact_text("; ".join(errors)) if errors else None,
     }
-
-
-def _collect_service_status(
-    *,
-    os_name: str,
-    home: Path,
-    run_command: Callable[..., tuple[int, str, str]],
-    system_root: Path | None = None,
-) -> dict[str, Any]:
-    if os_name == "windows":
-        return _collect_service_windows(run_command)
-    if os_name == "macos":
-        return _collect_service_macos(home, run_command, system_root=system_root)
-    if os_name == "linux":
-        return _collect_service_linux(run_command)
-    return {"manager": "unknown", "status": "unsupported", "items": [], "error": f"Unsupported OS: {os_name}"}
 
 
 def _resolve_health_target(
@@ -792,6 +1270,13 @@ def _resolve_health_target(
     return DEFAULT_HEALTH_URL, "default"
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Prevent health probes from silently following redirects to unrelated pages or hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _default_http_probe(
     url: str,
     *,
@@ -799,9 +1284,9 @@ def _default_http_probe(
     verify_tls: bool,
     ca_file: str | None = None,
 ) -> dict[str, Any]:
-    """Perform a bounded, proxy-free HTTP/HTTPS GET probe against a health endpoint."""
+    """Perform a bounded, proxy-free, redirect-disabled HTTP/HTTPS GET probe against a health endpoint."""
     started = time.monotonic()
-    handlers: list[Any] = [urllib.request.ProxyHandler({})]
+    handlers: list[Any] = [urllib.request.ProxyHandler({}), _NoRedirectHandler()]
     is_https = urlsplit(url).scheme == "https"
     if is_https:
         if verify_tls:
@@ -811,7 +1296,10 @@ def _default_http_probe(
             ctx = ssl._create_unverified_context()
         handlers.append(urllib.request.HTTPSHandler(context=ctx))
     opener = urllib.request.build_opener(*handlers)
-    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": f"amplifier-reach/{__version__}"})
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/json", "User-Agent": f"amplifier-reach/{__version__}"},
+    )
     try:
         with opener.open(req, timeout=timeout) as resp:
             raw_body = resp.read(65536).decode("utf-8", errors="replace")
@@ -836,7 +1324,7 @@ def _default_http_probe(
             "body": raw_body,
             "latency_ms": elapsed_ms,
             "tls_verified": verify_tls if is_https else None,
-            "error": f"HTTP {error.code}: {error.reason}",
+            "error": redact_text(f"HTTP {error.code}: {error.reason}"),
         }
     except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError) as error:
         elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
@@ -846,9 +1334,45 @@ def _default_http_probe(
             "http_status": None,
             "body": "",
             "latency_ms": elapsed_ms,
-            "tls_verified": False if (is_https and isinstance(reason, ssl.SSLError)) else (verify_tls if is_https else None),
+            "tls_verified": (
+                False
+                if (is_https and isinstance(reason, ssl.SSLError))
+                else (verify_tls if is_https else None)
+            ),
             "error": redact_text(str(reason)),
         }
+
+
+def _evaluate_health_status(
+    *,
+    reachable: bool,
+    http_status: Any,
+    parsed_body: dict[str, Any] | None,
+) -> str:
+    """Separate HTTP reachability from confirmed application health."""
+    if not reachable:
+        return "unreachable"
+    if http_status is None or not (200 <= int(http_status) < 300):
+        return "unhealthy"
+    if parsed_body is None:
+        # 2xx with non-JSON / HTML / empty body cannot confirm application health.
+        return "unknown"
+
+    ok_flag = parsed_body.get("ok")
+    raw_status = parsed_body.get("status")
+    reported = raw_status.strip().lower() if isinstance(raw_status, str) else ""
+
+    if ok_flag is False:
+        return "unhealthy"
+    if reported in {"unhealthy", "failed", "error", "down", "critical"}:
+        return "unhealthy"
+    if reported in {"degraded", "starting", "initializing", "warning"}:
+        return "degraded"
+    if reported in {"ok", "healthy"}:
+        return "ok"
+    if ok_flag is True and not reported:
+        return "ok"
+    return "unknown"
 
 
 def _probe_health(
@@ -866,26 +1390,37 @@ def _probe_health(
         environ=environ,
         configured_url=configured_url,
     )
+    if not verify_tls and not _is_loopback_host(url):
+        raise AmplifierReachError(
+            "invalid_request",
+            "verify_tls=False (--insecure) is only permitted for loopback health URLs.",
+        )
+
     probe_kwargs: dict[str, Any] = {"timeout": health_timeout, "verify_tls": verify_tls}
-    if configured_ca_file is not None:
+    # Pass the discovered local CA ONLY when probing the config-discovered URL, never explicit/public URLs.
+    if source == "config" and configured_ca_file is not None:
         try:
             params = inspect.signature(http_probe).parameters
             if "ca_file" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
                 probe_kwargs["ca_file"] = configured_ca_file
         except (TypeError, ValueError):
             pass
+
     raw = http_probe(url, **probe_kwargs)
     reachable = bool(raw.get("reachable"))
     http_status = raw.get("http_status")
     body = raw.get("body") or ""
+    parsed_body: dict[str, Any] | None = None
     details: dict[str, Any] | None = None
+    details_truncated = False
     version: str | None = None
 
     if body:
         try:
             parsed = json.loads(body)
             if isinstance(parsed, dict):
-                details = _redact_mapping(parsed)
+                parsed_body = parsed
+                details, details_truncated = _redact_mapping_bounded(parsed)
                 for key in ("version", "app_version", "server_version"):
                     val = parsed.get(key)
                     if isinstance(val, str) and val.strip():
@@ -898,18 +1433,14 @@ def _probe_health(
         except ValueError:
             pass
 
-    if not reachable:
-        status = "unreachable"
-    elif http_status is not None and 200 <= int(http_status) < 300:
-        reported = str((details or {}).get("status", "")).strip().lower()
-        status = reported if reported in {"ok", "healthy", "degraded", "unhealthy"} else "ok"
-        if status == "healthy":
-            status = "ok"
-    else:
-        status = "unhealthy"
+    status = _evaluate_health_status(
+        reachable=reachable,
+        http_status=http_status,
+        parsed_body=parsed_body,
+    )
 
     return {
-        "url": url,
+        "url": redact_text(url),
         "source": source,
         "reachable": reachable,
         "status": status,
@@ -918,13 +1449,14 @@ def _probe_health(
         "latency_ms": raw.get("latency_ms"),
         "tls_verified": raw.get("tls_verified"),
         "details": details,
+        "details_truncated": details_truncated,
         "error": redact_text(raw["error"]) if raw.get("error") else None,
     }
 
 
 def _classify_process_role(name: str, command: str) -> str:
     combined = f"{name} {command}".lower()
-    if "amplifier-reach" in combined or "amplifier_reach" in combined:
+    if "amplifier-reach" in combined or "amplifier_reach" in combined or "amplifier reach" in combined:
         return "reach_helper"
     if "tray" in combined:
         return "amplifier_tray"
@@ -950,6 +1482,22 @@ def _is_relevant_process(name: str, command: str) -> bool:
     if "get-ciminstance" in combined or "ps -axo" in combined:
         return False
     return "amplifier" in combined
+
+
+def _derive_process_name(command: str) -> str:
+    """Derive executable display name from a POSIX `ps args=` string, preserving spaces in macOS .app paths."""
+    text = (command or "").strip()
+    if not text:
+        return ""
+    marker = "/Contents/MacOS/"
+    if marker in text:
+        after = text.split(marker, 1)[1]
+        # Executable name ends before the first CLI flag (" -...") if present
+        exe_part = re.split(r"\s+-", after, maxsplit=1)[0].strip()
+        if exe_part:
+            return exe_part.rsplit("/", 1)[-1]
+    first = text.split(None, 1)[0]
+    return first.rsplit("/", 1)[-1]
 
 
 def _parse_windows_creation_date(raw: Any, now: datetime) -> tuple[str | None, float | None]:
@@ -996,71 +1544,32 @@ def _parse_ps_etime(raw: str) -> float | None:
     return float(days * 86400 + hours * 3600 + minutes * 60 + seconds)
 
 
-def _collect_processes(
+def _collect_processes_posix(
     *,
-    os_name: str,
     run_command: Callable[..., tuple[int, str, str]],
     now: datetime,
 ) -> dict[str, Any]:
+    """Collect Amplifier processes on macOS/Linux without `comm=` so paths with spaces never mis-split."""
     items: list[dict[str, Any]] = []
-    if os_name == "windows":
-        script = (
-            "$procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | "
-            "Where-Object { $_.Name -match 'amplifier' -or $_.CommandLine -match 'amplifier' } | "
-            "Select-Object ProcessId, Name, CreationDate, CommandLine); "
-            "if ($procs.Count -gt 0) { $procs | ConvertTo-Json -Compress }"
-        )
-        rc, stdout, stderr = run_command(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-            timeout=8.0,
-        )
-        if rc != 0:
-            return {
-                "status": "error",
-                "items": [],
-                "error": redact_text(f"Process probe failed (rc={rc}): {(stderr or stdout).strip()[:200]}"),
-            }
-        try:
-            rows = _parse_json_list(stdout)
-        except ValueError as error:
-            return {"status": "error", "items": [], "error": f"Process parse error: {error}"}
-        for row in rows:
-            pid = row.get("ProcessId")
-            name = str(row.get("Name") or "").strip()
-            command = str(row.get("CommandLine") or "").strip()
-            if not isinstance(pid, int) or not _is_relevant_process(name, command):
-                continue
-            started_at, uptime_seconds = _parse_windows_creation_date(row.get("CreationDate"), now)
-            redacted_cmd = redact_text(command)[:MAX_COMMAND_LENGTH] if command else None
-            items.append({
-                "pid": pid,
-                "name": name,
-                "role": _classify_process_role(name, command),
-                "started_at": started_at,
-                "uptime_seconds": uptime_seconds,
-                "command": redacted_cmd,
-            })
-        items.sort(key=lambda entry: entry["pid"])
-        return {"status": "ok", "items": items, "error": None}
-
-    rc, stdout, stderr = run_command(["ps", "-axo", "pid=,etime=,comm=,args="], timeout=5.0)
+    rc, stdout, stderr = run_command(["ps", "-axo", "pid=,etime=,args="], timeout=5.0)
     if rc != 0:
         return {
             "status": "error",
             "items": [],
+            "truncated": False,
             "error": redact_text(f"ps probe failed (rc={rc}): {(stderr or stdout).strip()[:200]}"),
         }
     for raw_line in stdout.splitlines():
         line = raw_line.strip()
         if not line:
             continue
-        parts = line.split(None, 3)
+        parts = line.split(None, 2)
         if len(parts) < 3 or not parts[0].isdigit():
             continue
         pid = int(parts[0])
         etime_raw = parts[1]
-        name = parts[2]
-        command = parts[3] if len(parts) > 3 else name
+        command = parts[2].strip()
+        name = _derive_process_name(command)
         if not _is_relevant_process(name, command):
             continue
         uptime_seconds = _parse_ps_etime(etime_raw)
@@ -1078,7 +1587,10 @@ def _collect_processes(
             "command": redact_text(command)[:MAX_COMMAND_LENGTH],
         })
     items.sort(key=lambda entry: entry["pid"])
-    return {"status": "ok", "items": items, "error": None}
+    truncated = len(items) > MAX_PROCESS_ITEMS
+    if truncated:
+        items = items[:MAX_PROCESS_ITEMS]
+    return {"status": "ok", "items": items, "truncated": truncated, "error": None}
 
 
 def _classify_error_level(line: str) -> str:
@@ -1109,15 +1621,88 @@ def _read_tail_lines(path: Path, max_bytes: int) -> list[tuple[int | None, str]]
     return [(idx + 1, line) for idx, line in enumerate(lines)]
 
 
+def _collect_journalctl_errors(
+    *,
+    service_info: dict[str, Any] | None,
+    max_error_lines: int,
+    run_command: Callable[..., tuple[int, str, str]],
+) -> dict[str, Any] | None:
+    """Fall back to Linux user journald for discovered Amplifier host units when file logs are absent."""
+    host_units = [
+        item["name"]
+        for item in (service_info or {}).get("host_items", [])
+        if item.get("kind") == "systemd_user_unit" and item.get("name")
+    ]
+    if not host_units:
+        return None
+
+    scanned: list[str] = []
+    all_entries: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    for unit in host_units[:2]:
+        rc, stdout, stderr = run_command(
+            [
+                "journalctl",
+                "--user",
+                "-u",
+                unit,
+                "-p",
+                "err",
+                "-n",
+                str(max_error_lines),
+                "--no-pager",
+            ],
+            timeout=5.0,
+        )
+        if rc != 0:
+            errors.append(f"journalctl({unit}) failed (rc={rc}): {(stderr or stdout).strip()[:200]}")
+            continue
+        source_label = f"journald:{unit}"
+        scanned.append(source_label)
+        for raw_line in stdout.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("-- "):
+                continue
+            redacted = redact_text(line)
+            if len(redacted) > MAX_LINE_LENGTH:
+                redacted = redacted[: MAX_LINE_LENGTH - 3] + "..."
+            all_entries.append({
+                "file": source_label,
+                "line_number": None,
+                "level": _classify_error_level(redacted),
+                "message": redacted,
+            })
+
+    if not scanned and not all_entries:
+        return None
+
+    truncated = len(all_entries) > max_error_lines
+    entries = all_entries[-max_error_lines:] if truncated else all_entries
+    return {
+        "status": "ok" if entries else "no_logs",
+        "source": "journald",
+        "max_lines": max_error_lines,
+        "truncated": truncated,
+        "scanned_files": scanned,
+        "entries": entries,
+        "error": redact_text("; ".join(errors)) if errors else None,
+    }
+
+
 def _collect_recent_errors(
     *,
     log_dirs: list[str],
     max_error_lines: int,
     log_tail_bytes: int,
+    os_name: str = "unknown",
+    service_info: dict[str, Any] | None = None,
+    run_command: Callable[..., tuple[int, str, str]] | None = None,
 ) -> dict[str, Any]:
     if max_error_lines == 0:
         return {
             "status": "ok",
+            "source": "files",
             "max_lines": 0,
             "truncated": False,
             "scanned_files": [],
@@ -1145,8 +1730,17 @@ def _collect_recent_errors(
             continue
 
     if not candidates:
+        if os_name == "linux" and run_command is not None:
+            journal_result = _collect_journalctl_errors(
+                service_info=service_info,
+                max_error_lines=max_error_lines,
+                run_command=run_command,
+            )
+            if journal_result is not None:
+                return journal_result
         return {
             "status": "no_logs",
+            "source": "files",
             "max_lines": max_error_lines,
             "truncated": False,
             "scanned_files": [],
@@ -1190,11 +1784,12 @@ def _collect_recent_errors(
     entries = all_entries[-max_error_lines:] if truncated else all_entries
     return {
         "status": "ok" if not errors or entries else "error",
+        "source": "files",
         "max_lines": max_error_lines,
         "truncated": truncated,
         "scanned_files": scanned,
         "entries": entries,
-        "error": "; ".join(errors) if errors else None,
+        "error": redact_text("; ".join(errors)) if errors else None,
     }
 
 
@@ -1204,6 +1799,7 @@ def _collect_reach_status(
     reach_info: dict[str, Any] | None,
 ) -> dict[str, Any]:
     if reach_info is not None:
+        raw_err = reach_info.get("error")
         return {
             "version": reach_info.get("version", __version__),
             "state_dir": str(reach_info.get("state_dir", state_dir)),
@@ -1214,7 +1810,7 @@ def _collect_reach_status(
             "access_mode": reach_info.get("access_mode"),
             "native_ready": reach_info.get("native_ready"),
             "native_platform": reach_info.get("native_platform"),
-            "error": reach_info.get("error"),
+            "error": redact_text(str(raw_err)) if raw_err else None,
         }
 
     from amplifier_reach.installation import inspect_installation
@@ -1235,17 +1831,26 @@ def _collect_reach_status(
             "error": redact_text(str(error)),
         }
 
+    device = inspected.get("device") if isinstance(inspected.get("device"), dict) else {}
+    install_meta = inspected.get("installation") if isinstance(inspected.get("installation"), dict) else {}
+    raw_error = inspected.get("error")
+    err_msg = (
+        redact_text(str(raw_error.get("message")))
+        if isinstance(raw_error, dict) and raw_error.get("message")
+        else None
+    )
+
     return {
         "version": __version__,
-        "state_dir": str(inspected.get("state_dir", state_dir)),
+        "state_dir": str(install_meta.get("state_dir") or inspected.get("state_dir") or state_dir),
         "helper_running": bool(inspected.get("running")),
         "helper_reachable": bool(inspected.get("running")),
-        "helper_version": inspected.get("version"),
-        "device_id": inspected.get("device_id"),
-        "access_mode": inspected.get("access_mode"),
+        "helper_version": device.get("version") or inspected.get("version"),
+        "device_id": device.get("device_id") or inspected.get("device_id"),
+        "access_mode": device.get("access_mode") or inspected.get("access_mode"),
         "native_ready": None,
         "native_platform": None,
-        "error": (inspected.get("error") or {}).get("message") if isinstance(inspected.get("error"), dict) else None,
+        "error": err_msg,
     }
 
 
@@ -1261,16 +1866,33 @@ def _validate_options(
         raise AmplifierReachError("invalid_request", "health_url must be a non-empty HTTP or HTTPS URL.")
     if health_url is not None:
         try:
-            _normalize_health_url(health_url)
+            normalized = _normalize_health_url(health_url)
         except ValueError as error:
             raise AmplifierReachError("invalid_request", str(error)) from None
-    if isinstance(health_timeout, bool) or not isinstance(health_timeout, (int, float)) or not (0.5 <= float(health_timeout) <= 30.0):
+        if verify_tls is False and not _is_loopback_host(normalized):
+            raise AmplifierReachError(
+                "invalid_request",
+                "verify_tls=False (--insecure) is only permitted for loopback health URLs.",
+            )
+    if (
+        isinstance(health_timeout, bool)
+        or not isinstance(health_timeout, (int, float))
+        or not (0.5 <= float(health_timeout) <= 30.0)
+    ):
         raise AmplifierReachError("invalid_request", "health_timeout must be between 0.5 and 30 seconds.")
     if not isinstance(verify_tls, bool):
         raise AmplifierReachError("invalid_request", "verify_tls must be a boolean.")
-    if isinstance(max_error_lines, bool) or not isinstance(max_error_lines, int) or not (0 <= max_error_lines <= 200):
+    if (
+        isinstance(max_error_lines, bool)
+        or not isinstance(max_error_lines, int)
+        or not (0 <= max_error_lines <= 200)
+    ):
         raise AmplifierReachError("invalid_request", "max_error_lines must be an integer between 0 and 200.")
-    if isinstance(log_tail_bytes, bool) or not isinstance(log_tail_bytes, int) or not (1024 <= log_tail_bytes <= 524288):
+    if (
+        isinstance(log_tail_bytes, bool)
+        or not isinstance(log_tail_bytes, int)
+        or not (1024 <= log_tail_bytes <= 524288)
+    ):
         raise AmplifierReachError("invalid_request", "log_tail_bytes must be an integer between 1024 and 524288.")
 
 
@@ -1327,7 +1949,7 @@ def collect_diagnostics(
         "python_version": _platform.python_version(),
     }
 
-    host_info, configured_ca_file = _discover_amplifier_host(
+    host_info, raw_configured_url, configured_ca_file = _discover_amplifier_host(
         os_name=os_name,
         home=resolved_home,
         environ=env,
@@ -1335,25 +1957,37 @@ def collect_diagnostics(
         which=which_fn,
         system_root=resolved_system_root,
     )
-    service_info = _collect_service_status(
-        os_name=os_name,
-        home=resolved_home,
-        run_command=cmd_runner,
-        system_root=resolved_system_root,
-    )
+    if os_name == "windows":
+        service_info, processes_info = _collect_windows_services_and_processes(
+            environ=env,
+            run_command=cmd_runner,
+            now=timestamp,
+        )
+    elif os_name == "macos":
+        service_info = _collect_service_macos(resolved_home, cmd_runner, system_root=resolved_system_root)
+        processes_info = _collect_processes_posix(run_command=cmd_runner, now=timestamp)
+    elif os_name == "linux":
+        service_info = _collect_service_linux(cmd_runner)
+        processes_info = _collect_processes_posix(run_command=cmd_runner, now=timestamp)
+    else:
+        service_info = {
+            "manager": "unknown",
+            "status": "unsupported",
+            "items": [],
+            "host_items": [],
+            "helper_items": [],
+            "error": f"Unsupported OS: {os_name}",
+        }
+        processes_info = _collect_processes_posix(run_command=cmd_runner, now=timestamp)
+
     health_info = _probe_health(
         health_url=health_url,
         health_timeout=float(health_timeout),
         verify_tls=verify_tls,
         environ=env,
-        configured_url=host_info.get("configured_url"),
+        configured_url=raw_configured_url,
         configured_ca_file=configured_ca_file,
         http_probe=probe_fn,
-    )
-    processes_info = _collect_processes(
-        os_name=os_name,
-        run_command=cmd_runner,
-        now=timestamp,
     )
     reach_status = _collect_reach_status(
         state_dir=resolved_state_dir,
@@ -1363,6 +1997,9 @@ def collect_diagnostics(
         log_dirs=host_info.get("log_dirs", []),
         max_error_lines=max_error_lines,
         log_tail_bytes=log_tail_bytes,
+        os_name=os_name,
+        service_info=service_info,
+        run_command=cmd_runner,
     )
 
     return {
@@ -1392,15 +2029,45 @@ def format_diagnostics_summary(report: dict[str, Any]) -> str:
         f"Host Diagnostics ({plat.get('os', 'unknown')} / {plat.get('arch', '?')} / "
         f"{plat.get('hostname', '?')} / {plat.get('user') or 'unknown-user'})"
     )
+    if report.get("collected_via"):
+        header += f" [{report['collected_via']}]"
     lines = [header]
 
     binary = host.get("binary") or {}
-    host_ver = f" v{binary['version'].lstrip('v')}" if binary.get("version") else ""
-    host_loc = host.get("state_dir") or (host.get("install_dirs") or [{}])[0].get("path") or binary.get("path") or "not found"
-    lines.append(f"  Amplifier Host: {'installed' if host.get('installed') else 'not found'}{host_ver} ({host_loc})")
+    live_ver = str(health["version"]).lstrip("v") if health.get("version") else None
+    baseline_raw = host.get("baseline_version") or binary.get("version")
+    baseline_ver = str(baseline_raw).lstrip("v") if baseline_raw else None
+
+    if host.get("installed"):
+        install_state = "installed"
+    elif host.get("has_state_only"):
+        install_state = "state only (no installation)"
+    else:
+        install_state = "not found"
+
+    ver_parts: list[str] = []
+    if live_ver:
+        ver_parts.append(f"running v{live_ver}")
+        if baseline_ver and baseline_ver != live_ver:
+            ver_parts.append(f"baseline v{baseline_ver}")
+    elif baseline_ver:
+        ver_parts.append(f"baseline v{baseline_ver}")
+    ver_suffix = f" ({', '.join(ver_parts)})" if ver_parts else ""
+    host_loc = (
+        host.get("state_dir")
+        or (host.get("install_dirs") or [{}])[0].get("path")
+        or binary.get("path")
+        or "not found"
+    )
+    lines.append(f"  Amplifier Host: {install_state}{ver_suffix} [{host_loc}]")
 
     svc_items = svc.get("items") or []
-    svc_detail = f"{svc.get('manager', 'unknown')}, {len(svc_items)} item(s)"
+    host_items = svc.get("host_items")
+    helper_items = svc.get("helper_items")
+    if isinstance(host_items, list) and isinstance(helper_items, list):
+        svc_detail = f"{svc.get('manager', 'unknown')}, {len(host_items)} host / {len(helper_items)} helper"
+    else:
+        svc_detail = f"{svc.get('manager', 'unknown')}, {len(svc_items)} item(s)"
     if svc.get("error"):
         svc_detail += f", error: {svc['error']}"
     lines.append(f"  Service:        {svc.get('status', 'unknown')} ({svc_detail})")
@@ -1421,7 +2088,8 @@ def format_diagnostics_summary(report: dict[str, Any]) -> str:
         preview = ", ".join(f"{item['role']}:{item['pid']}" for item in proc_items[:6])
         if len(proc_items) > 6:
             preview += f", +{len(proc_items) - 6} more"
-        lines.append(f"  Processes:      {len(proc_items)} running ({preview})")
+        trunc = " (truncated)" if procs.get("truncated") else ""
+        lines.append(f"  Processes:      {len(proc_items)} running ({preview}){trunc}")
     elif procs.get("error"):
         lines.append(f"  Processes:      error ({procs['error']})")
     else:
