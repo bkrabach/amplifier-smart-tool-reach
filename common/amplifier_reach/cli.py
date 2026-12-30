@@ -30,6 +30,71 @@ def _help(parser, capability=None):
     return parser
 
 
+def _has_saved_connection(state_dir, device: str) -> bool:
+    from amplifier_reach.state import state_directory
+
+    root = Path(state_dir or state_directory())
+    config_path = root / "connections.json"
+    if not config_path.exists():
+        return False
+    try:
+        data = json.loads(config_path.read_text())
+        return isinstance(data, dict) and bool(data.get(device))
+    except (OSError, ValueError):
+        return True
+
+
+def _run_diagnostics_command(args):
+    from amplifier_reach.diagnostics import (
+        DEFAULT_HEALTH_TIMEOUT,
+        DEFAULT_MAX_ERROR_LINES,
+        collect_diagnostics,
+    )
+    from amplifier_reach.installation import local_client
+
+    diag_kwargs = {}
+    if args.health_url is not None:
+        diag_kwargs["health_url"] = args.health_url
+    if args.health_timeout is not None:
+        diag_kwargs["health_timeout"] = args.health_timeout
+    if args.max_errors is not None:
+        diag_kwargs["max_error_lines"] = args.max_errors
+    if args.insecure:
+        diag_kwargs["verify_tls"] = False
+
+    has_saved_remote = (not args.local) and (
+        bool(args.connection_file)
+        or args.device != "default"
+        or _has_saved_connection(args.state_dir, args.device)
+    )
+    try:
+        client = (
+            local_client(args.state_dir)
+            if args.local
+            else AmplifierReach.from_connection_file(args.connection_file, state_dir=args.state_dir)
+            if args.connection_file
+            else AmplifierReach(state_dir=args.state_dir, device=args.device)
+        )
+        return client.diagnostics(**diag_kwargs)
+    except AmplifierReachError as error:
+        allow_fallback = (
+            args.local and error.code in {"not_running", "not_linked", "connection_failed"}
+        ) or (
+            not has_saved_remote and error.code in {"not_running", "not_linked"}
+        )
+        if not allow_fallback:
+            raise
+        report = collect_diagnostics(
+            health_url=args.health_url,
+            health_timeout=args.health_timeout if args.health_timeout is not None else DEFAULT_HEALTH_TIMEOUT,
+            verify_tls=not args.insecure,
+            max_error_lines=args.max_errors if args.max_errors is not None else DEFAULT_MAX_ERROR_LINES,
+            state_dir=args.state_dir,
+        )
+        report["collected_via"] = "local_fallback"
+        return report
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv:
@@ -81,6 +146,16 @@ def main(argv=None):
     for name in ["manifest", "methods", "open", "connections", "readiness"]:
         command_parser(name, help=CAPABILITIES[name].split(".")[0])
     command_parser("diagnose", help=CAPABILITIES["diagnose"].split(".")[0])
+    diagnostics = command_parser("diagnostics", help=CAPABILITIES["diagnostics"].split(".")[0])
+    diagnostics.add_argument("--json", action="store_true", help="Print the full structured JSON diagnostics payload")
+    diagnostics.add_argument("--health-url", help="Override the Amplifier /api/health probe URL")
+    diagnostics.add_argument("--health-timeout", type=float, help="Timeout in seconds for the /api/health probe")
+    diagnostics.add_argument("--max-errors", type=int, help="Maximum recent redacted error lines to include")
+    diagnostics.add_argument(
+        "--insecure",
+        action="store_true",
+        help="Skip TLS certificate verification for loopback self-signed HTTPS health probes",
+    )
     wait = command_parser("wait")
     wait.add_argument("--timeout", type=float, default=60)
     wait.add_argument("--since")
@@ -226,6 +301,13 @@ def main(argv=None):
             except AmplifierReachError as error:
                 selection_error = None if error.code == "not_running" else error
             result = diagnose(client, state_dir=args.state_dir, selection_error=selection_error)
+        elif args.command == "diagnostics":
+            result = _run_diagnostics_command(args)
+            if not args.json:
+                from amplifier_reach.diagnostics import format_diagnostics_summary
+
+                print(format_diagnostics_summary(result))
+                return 0
         elif args.command == "setup":
             from amplifier_reach.setup import setup
 

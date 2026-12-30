@@ -311,7 +311,8 @@ NO_PAGE_TO_VIEW = {"tab_required", "would_wake", "document_unavailable"}
 # Asking the helper about itself, or steering it, is not work on the computer. Every other call looks at
 # or changes something there, and an update waits for a quiet minute after the last of them.
 NOT_WORK = frozenset({
-    "system.info", "system.connection", "system.assistant_prompt", "system.remote_prompt", "system.capabilities",
+    "system.info", "system.connection", "system.assistant_prompt", "system.remote_prompt",
+    "system.capabilities",
     "update.status", "update.check", "update.settings", "update.install",
     "control.status", "control.stop", "control.resume", "control.activity",
     "operations.get", "process.status", "process.output", "process.list",
@@ -1017,6 +1018,7 @@ class Engine:
                         "boot-identity",
                         "observe-only-mode",
                         "sensitive-redaction",
+                        "host-diagnostics",
                         *capture_features,
                     ],
                 },
@@ -1053,6 +1055,58 @@ class Engine:
                 "private_desktops": access_mode == "full-computer" and platform.system() == "Linux",
                 "model_required": False,
             }
+        if method == "system.diagnostics":
+            from amplifier_reach.diagnostics import (
+                DEFAULT_HEALTH_TIMEOUT,
+                DEFAULT_LOG_TAIL_BYTES,
+                DEFAULT_MAX_ERROR_LINES,
+                collect_diagnostics,
+            )
+
+            allowed_keys = {
+                "health_url",
+                "health_timeout",
+                "verify_tls",
+                "max_error_lines",
+                "log_tail_bytes",
+            }
+            unknown = set(params) - allowed_keys
+            if unknown:
+                raise AmplifierReachError(
+                    "invalid_request",
+                    f"Unknown system.diagnostics arguments: {', '.join(sorted(unknown))}.",
+                )
+            native_ready = None
+            native_platform = None
+            try:
+                native_caps = await self._invoke(self.native().capabilities)
+                if isinstance(native_caps, dict):
+                    native_ready = native_caps.get("ready")
+                    native_platform = native_caps.get("platform")
+            except Exception:
+                pass
+            reach_info = {
+                "version": __version__,
+                "state_dir": str(self.store.path),
+                "helper_running": True,
+                "helper_reachable": True,
+                "helper_version": __version__,
+                "device_id": self.store.get("device_id"),
+                "access_mode": access_mode,
+                "native_ready": native_ready,
+                "native_platform": native_platform,
+                "error": None,
+            }
+            return await self._invoke(
+                collect_diagnostics,
+                health_url=params.get("health_url"),
+                health_timeout=params.get("health_timeout", DEFAULT_HEALTH_TIMEOUT),
+                verify_tls=params.get("verify_tls", True),
+                max_error_lines=params.get("max_error_lines", DEFAULT_MAX_ERROR_LINES),
+                log_tail_bytes=params.get("log_tail_bytes", DEFAULT_LOG_TAIL_BYTES),
+                state_dir=self.store.path,
+                reach_info=reach_info,
+            )
         if method == "system.connection":
             return self.store.get("connection", {})
         if method == "system.assistant_prompt":
