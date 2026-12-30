@@ -271,6 +271,17 @@ def _redact_url_userinfo_candidate(raw: str) -> str:
         cut = min(q_idx, h_idx)
         before_qf, qf = rest[:cut], rest[cut:]
     if "@" not in before_qf:
+        # Handle RFC-invalid URLs with unencoded '?' or '#' inside user:pass (e.g., https://user:pa#S@host/x)
+        # while leaving query/fragment emails like https://host?email=a@b.com untouched.
+        if qf and ":" in before_qf and "/" not in before_qf:
+            user_part, after_colon = before_qf.split(":", 1)
+            is_host_port = ("." in user_part or user_part.lower() == "localhost") and after_colon.isdigit()
+            if not is_host_port and "@" in qf:
+                at_idx = rest.rfind("@")
+                after_at = rest[at_idx + 1 :]
+                cand_host = after_at.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].rstrip(",);}]\\")
+                if not after_at or (cand_host and _HOST_CHARS_RE.match(cand_host)):
+                    return f"{prefix}[REDACTED]@{after_at}"
         return raw
     slash_idx = before_qf.find("/")
     if slash_idx == -1:
@@ -288,12 +299,11 @@ def _redact_url_userinfo_candidate(raw: str) -> str:
         if not is_host_port:
             after_at = before_qf[last_at + 1 :]
             candidate_host = after_at.split("/", 1)[0].rstrip(",);}]\\")
-            if candidate_host and _HOST_CHARS_RE.match(candidate_host):
+            if not after_at or (candidate_host and _HOST_CHARS_RE.match(candidate_host)):
                 return f"{prefix}[REDACTED]@{after_at}{qf}"
     if "@" in first_seg:
         _userinfo, host_part = first_seg.rsplit("@", 1)
-        if host_part:
-            return f"{prefix}[REDACTED]@{host_part}{before_qf[slash_idx:]}{qf}"
+        return f"{prefix}[REDACTED]@{host_part}{before_qf[slash_idx:]}{qf}"
     return raw
 
 

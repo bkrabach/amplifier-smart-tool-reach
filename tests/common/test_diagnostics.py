@@ -1552,11 +1552,19 @@ def test_glued_urls_non_ascii_kv_and_process_name_redaction():
         "https://" + "u:" + sec_a + "@h1https://" + "u:" + sec_b + "@h2",
         "https://" + "u:" + sec_a + "@a.example...https://b/",
         "https://" + "u:" + sec_a + "@h://",
+        "https://" + "u:p/" + sec_a + "@hosthttps://x/",
+        "postgres://" + "app:ab/" + sec_a + "==@db.internalhttps://x/",
+        "https://" + "user:pa#" + sec_a + "@host/x",
+        "https://" + "user:pa?" + sec_a + "@host/x",
+        "HTTPS_PROXY=http://" + r"corp\user:pa#" + sec_a + "@proxy:8080",
     ):
         cleaned_case = redact_text(glued_case)
-        assert sec_a not in cleaned_case
-        assert sec_b not in cleaned_case
+        assert sec_a not in cleaned_case, f"Leaked in: {cleaned_case}"
+        assert sec_b not in cleaned_case, f"Leaked in: {cleaned_case}"
         assert "[REDACTED]@" in cleaned_case
+
+    # Benign query/fragment emails without credentials stay unredacted
+    assert redact_text("https://host.example?email=alice@example.com") == "https://host.example?email=alice@example.com"
 
     assert redact_text("://" * 20) == "://" * 20
     assert redact_text("1://" * 20) == "1://" * 20
