@@ -83,7 +83,6 @@ class AmplifierReach:
         self.link_id = config.get("link_id")
         self.target_port = target_port if target_port is not None else config.get("target_port")
         self.access_mode = config.get("access_mode", "full-computer")
-        self._device_name = None if url else device
         self._connection_file = None
         self.timeout = 180
 
@@ -392,6 +391,12 @@ class AmplifierReach:
             raise AmplifierReachError(
                 "file_exists",
                 f"Output file already exists: {path}. Choose a new path or remove the existing file first.",
+                details={"effect": "none"},
+            ) from None
+        except FileNotFoundError:
+            raise AmplifierReachError(
+                "invalid_path",
+                f"Parent directory does not exist for output file: {path.parent}. Create it first.",
                 details={"effect": "none"},
             ) from None
         connection = None

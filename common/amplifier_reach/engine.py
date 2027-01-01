@@ -317,7 +317,7 @@ NOT_WORK = frozenset({
     "update.status", "update.check", "update.settings", "update.install",
     "control.status", "control.stop", "control.resume", "control.activity",
     "operations.get", "process.status", "process.output", "process.list",
-    "links.list", "links.self", "links.create", "links.update", "links.settings", "links.revoke",
+    "links.list", "links.self", "links.update", "links.settings", "links.revoke",
     "browser.profiles", "environment.list",
 })
 
@@ -1295,18 +1295,6 @@ class Engine:
                 "last_used": None,
                 "self_service": self_service,
             }
-        if method == "links.create":
-            raw_name = params.get("name")
-            if not isinstance(raw_name, str):
-                raise AmplifierReachError("invalid_request", "name must be a non-empty string.")
-            name = " ".join(raw_name.split())[:120]
-            if not name:
-                raise AmplifierReachError("invalid_request", "Give a non-empty name for the new link.")
-            if name.lower() == "this device":
-                raise AmplifierReachError("invalid_request", '"This device" is reserved for this computer\'s own link.')
-            mode = params.get("access_mode", "browser-only")
-            created = self.store.create_link(name, mode=mode)
-            return {**created, "name": name}
         if method == "links.update":
             caller = self._caller.get()
             link_id = params.get("link_id") or (caller["id"] if isinstance(caller, dict) else None)
@@ -1967,7 +1955,7 @@ class Engine:
                 raise AmplifierReachError(
                     "invalid_request", "Each step needs a method and params; nested batches are unsupported."
                 )
-            if step["method"] in {"links.create", "links.update", "links.settings", "links.revoke"}:
+            if step["method"] in {"links.update", "links.settings", "links.revoke"}:
                 raise AmplifierReachError(
                     "invalid_request",
                     "Link management mutations must be called directly, not inside operations.batch.",

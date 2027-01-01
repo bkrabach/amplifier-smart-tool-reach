@@ -18,7 +18,7 @@ def local_helper(tmp_path):
     server = make_server(engine, port=0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    connection = engine.store.pair(engine.store.new_pairing_code(), "This device")
+    connection = engine.store.create_local_link()
     connection.update(url=f"http://127.0.0.1:{server.server_port}", fingerprint=None)
     path = state / "local-connection.json"
     path.write_text(json.dumps(connection))

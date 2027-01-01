@@ -93,10 +93,15 @@ def test_local_management_link_identity_protection_and_recovery(tmp_path):
                 caller.call("links.revoke", {"link_id": local_id})
             assert denied_revoke.value.code == "access_denied"
 
-        # Reserved name cannot be used for new or renamed assistant links.
+        # Reserved name cannot be used across pairing, enrollment, or rename paths.
         with pytest.raises(AmplifierReachError) as reserved_create:
-            admin.call("links.create", {"name": "This device"})
+            engine.store.create_link("This device")
         assert reserved_create.value.code == "invalid_request"
+
+        code = engine.store.new_pairing_code(mode="browser-only")
+        with pytest.raises(AmplifierReachError) as reserved_pair:
+            engine.store.pair(code, "This device")
+        assert reserved_pair.value.code == "invalid_request"
 
         with pytest.raises(AmplifierReachError) as reserved_rename:
             admin.call("links.update", {"link_id": admin_link["link_id"], "name": "This device"})
@@ -113,12 +118,11 @@ def test_local_management_link_identity_protection_and_recovery(tmp_path):
         engine.close()
 
 
-def test_batch_refuses_link_mutations_and_never_persists_tokens(tmp_path):
+def test_batch_refuses_link_mutations_and_call_never_exposes_durable_tokens(tmp_path):
     engine = Engine(tmp_path, HighDpiNative())
     try:
         target = engine.store.create_link("Soren", mode="browser-only")
         for method, params in (
-            ("links.create", {"name": "Secret", "access_mode": "browser-only"}),
             ("links.update", {"link_id": target["link_id"], "access_mode": "full-computer"}),
             ("links.settings", {"self_service": True}),
             ("links.revoke", {"link_id": target["link_id"]}),
@@ -127,13 +131,15 @@ def test_batch_refuses_link_mutations_and_never_persists_tokens(tmp_path):
                 engine.call("operations.batch", {"steps": [{"method": method, "params": params}]})
             assert refused.value.code == "invalid_request"
 
-        # Direct links.create also never writes a token into the operations table.
-        created = engine.call("links.create", {"name": "Direct", "access_mode": "browser-only"})
-        assert created["access_mode"] == "browser-only"
+        # Ordinary /call does not expose a token-emitting links.create method; private enrollment goes via POST /links or CLI --output-file.
+        with pytest.raises(AmplifierReachError) as unknown:
+            engine.call("links.create", {"name": "Direct", "access_mode": "browser-only"})
+        assert unknown.value.code == "unknown_method"
+
         conn = sqlite3.connect(tmp_path / "reach.sqlite3")
         rows = conn.execute("SELECT result FROM operations").fetchall()
         conn.close()
-        assert all(created["token"] not in (r[0] or "") for r in rows)
+        assert rows == []
     finally:
         engine.close()
 
@@ -186,11 +192,10 @@ def test_http_call_and_http_mcp_authorization_matrix_and_self_service(tmp_path):
             assert not err and data["id"] == expected_id and data["access_mode"] == expected_mode
             assert data["self_service"] is False
 
-        # Self-service OFF: restricted links cannot raise themselves, touch other links, create links, or change settings.
+        # Self-service OFF: restricted links cannot raise themselves, touch other links, change settings, or revoke.
         for method, params in (
             ("links.update", {"access_mode": "full-computer"}),
             ("links.update", {"link_id": observer_link["link_id"], "name": "Hijacked"}),
-            ("links.create", {"name": "Sneaky"}),
             ("links.settings", {"self_service": True}),
             ("links.revoke", {"link_id": observer_link["link_id"]}),
         ):
@@ -198,6 +203,18 @@ def test_http_call_and_http_mcp_authorization_matrix_and_self_service(tmp_path):
             assert err and data["error"]["code"] == "access_denied"
             code, body = http_call(soren_link["token"], method, params)
             assert code == 403 and body["error"]["code"] == "access_denied"
+
+        # Verify HTTP /links and /pair also reject the reserved name "This device".
+        with httpx.Client(base_url=url, trust_env=False) as http:
+            res = http.post(
+                "/links",
+                headers={"Authorization": "Bearer " + local["token"]},
+                json={"name": "This device", "access_mode": "browser-only"},
+            )
+            assert res.status_code == 409 and res.json()["error"]["code"] == "invalid_request"
+            pair_code = engine.store.new_pairing_code(mode="browser-only")
+            res_pair = http.post("/pair", json={"code": pair_code, "name": "This device"})
+            assert res_pair.status_code == 409 and res_pair.json()["error"]["code"] == "invalid_request"
 
         err, data = mcp_call(observer_link["token"], "links.update", {"access_mode": "browser-only"})
         assert err and data["error"]["code"] == "access_denied"
@@ -269,10 +286,14 @@ def test_cli_links_subcommands_validation_and_private_file_creation(tmp_path, ca
         if os.name != "nt":
             assert clu_file.stat().st_mode & 0o777 == 0o600
 
-        # Existing output file returns clean structured `file_exists` error.
+        # Existing output file returns clean structured `file_exists` error; missing dir returns `invalid_path`.
         assert main([*state, "--local", "links", "create", "--name", "CLU2", "--output-file", str(clu_file)]) == 1
         exists_err = json.loads(capsys.readouterr().err)["error"]
         assert exists_err["code"] == "file_exists"
+
+        assert main([*state, "--local", "links", "create", "--name", "CLU3", "--output-file", str(tmp_path / "no-such-dir" / "clu.json")]) == 1
+        missing_dir_err = json.loads(capsys.readouterr().err)["error"]
+        assert missing_dir_err["code"] == "invalid_path"
 
         # Failed write after enrollment surfaces the created link_id for recovery.
         broken_file = tmp_path / "broken-link.json"
@@ -330,23 +351,35 @@ async def test_dashboard_access_controls_poll_refresh_and_error_separation(tmp_p
         # Focus stays on Soren's access control after re-render.
         assert await page.evaluate("document.activeElement?.getAttribute('aria-label')") == "Access for Soren"
 
-        # Toggle self-service ON in the web UI, persist across reload, and let CLU self-upgrade remotely.
+        # Toggle self-service ON in the web UI (keeps focus), persist across reload, and let CLU self-upgrade remotely.
         checkbox = page.locator("#selfServiceAccess")
         await expect(checkbox).to_be_visible()
         await expect(checkbox).not_to_be_checked()
+        await checkbox.focus()
         await checkbox.check()
         await expect(page.locator("#assistantsNote")).to_contain_text("full computer use")
+        assert await page.evaluate("document.activeElement?.id") == "selfServiceAccess"
         assert engine.store.self_service_access() is True
 
         await page.reload()
         await expect(page.locator("#selfServiceAccess")).to_be_checked()
 
-        # CLU self-upgrades to full-computer remotely; the dashboard reflects it automatically on poll!
+        # Keep focus on Soren's select while CLU self-upgrades remotely; dashboard reconciles CLU in place without stealing focus!
+        soren_select_reloaded = page.locator("#links .link-row").filter(has_text="Soren").get_by_label("Access for Soren")
+        await soren_select_reloaded.focus()
         clu_engine.call("links.update", {"access_mode": "full-computer"})
         assert clu_engine.call("desktop.targets")
         clu_row = page.locator("#links .link-row").filter(has_text="CLU")
         await expect(clu_row.get_by_label("Access for CLU")).to_have_value("full-computer", timeout=10000)
         await expect(clu_row.locator("small")).to_contain_text("Full access")
+        assert await page.evaluate("document.activeElement?.getAttribute('aria-label')") == "Access for Soren"
+
+        # A legacy non-local link that happens to be named "This device" in SQLite is still visible & manageable when local=false.
+        with engine.store.connect() as db:
+            db.execute("INSERT INTO links VALUES ('legacy-td', 'This device', 'unusedhash', 0, 'browser-only')")
+        legacy_row = page.locator("#links .link-row").filter(has_text="This device")
+        await expect(legacy_row).to_have_count(1, timeout=10000)
+        await expect(legacy_row.get_by_label("Access for This device")).to_have_value("browser-only")
 
         # If list refresh fails AFTER links.update succeeds, the new selection is preserved (not reverted).
         fail_next_list = [True]

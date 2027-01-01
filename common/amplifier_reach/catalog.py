@@ -224,13 +224,6 @@ METHODS = {
     ),
     "links.list": ("List linked callers without secrets, each with local (true for this device's own management link) and last_used (null when not yet used)", {}),
     "links.self": ("Inspect the calling link's own identity, name, access_mode, timestamps and whether assistant self-service is enabled on this device", {}),
-    "links.create": (
-        "Create a new separately revocable named link without a pairing code; requires full-computer access. Refused inside operations.batch so tokens are never persisted in operation receipts. For CLI/shell callers prefer `amplifier-reach links create --output-file PATH` so credentials stay in a 0600 file and off stdout",
-        {
-            "name": "display name for the new link (string; 'This device' is reserved)",
-            "access_mode": "observe-only, browser-only (default) or full-computer",
-        },
-    ),
     "links.update": (
         "Update an assistant link's access_mode and/or name in place without replacing its credential; refused inside operations.batch and cannot modify this device's own management link. Full-computer callers may update any assistant link. When assistant self-service is off: browser-only callers may rename themselves or narrow to observe-only, while observe-only callers cannot mutate links. When assistant self-service is on: any connected assistant may change its own access_mode (including to full-computer) and name",
         {

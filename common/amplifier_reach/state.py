@@ -16,6 +16,17 @@ ACCESS_MODES = {"observe-only", "browser-only", "full-computer"}
 ACCESS_MODE_ORDER = {"observe-only": 0, "browser-only": 1, "full-computer": 2}
 
 
+def validate_link_name(name, *, allow_reserved=False):
+    if not isinstance(name, str):
+        raise AmplifierReachError("invalid_request", "name must be a non-empty string.")
+    cleaned = " ".join(name.split())[:120]
+    if not cleaned:
+        raise AmplifierReachError("invalid_request", "Give a non-empty name for the link.")
+    if not allow_reserved and cleaned.lower() == "this device":
+        raise AmplifierReachError("invalid_request", '"This device" is reserved for this computer\'s own link.')
+    return cleaned
+
+
 def access_mode(value):
     if not isinstance(value, str) or value not in ACCESS_MODES:
         raise AmplifierReachError(
@@ -270,14 +281,22 @@ class Store:
             )
         return code
 
-    def _new_link(self, db, name, mode):
+    def _new_link(self, db, name, mode, *, allow_reserved=False):
+        cleaned = validate_link_name(name, allow_reserved=allow_reserved)
         token = secrets.token_urlsafe(32)
         link_id = secrets.token_hex(8)
         db.execute(
             "INSERT INTO links VALUES (?,?,?,?,?)",
-            (link_id, str(name)[:120], digest(token), time.time(), access_mode(mode)),
+            (link_id, cleaned, digest(token), time.time(), access_mode(mode)),
         )
         return {"link_id": link_id, "token": token, "device_id": self.get("device_id"), "access_mode": mode}
+
+    def create_local_link(self):
+        """Create this device's own management link with full-computer authority."""
+        with self.connect() as db:
+            link = self._new_link(db, "This device", "full-computer", allow_reserved=True)
+        self.set_local_link_id(link["link_id"])
+        return link
 
     def create_link(self, name, *, mode="browser-only"):
         """Trusted setup delegation; callers must already hold full-computer authority."""
@@ -365,15 +384,7 @@ class Store:
         if mode is None and name is None:
             raise AmplifierReachError("invalid_request", "Specify access_mode or name to update.")
         validated_mode = access_mode(mode) if mode is not None else None
-        cleaned_name = None
-        if name is not None:
-            if not isinstance(name, str):
-                raise AmplifierReachError("invalid_request", "name must be a string.")
-            cleaned_name = " ".join(name.split())[:120]
-            if not cleaned_name:
-                raise AmplifierReachError("invalid_request", "Give a non-empty name for the link.")
-            if cleaned_name.lower() == "this device":
-                raise AmplifierReachError("invalid_request", '"This device" is reserved for this computer\'s own link.')
+        cleaned_name = validate_link_name(name) if name is not None else None
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             local_row = db.execute("SELECT value FROM settings WHERE key='local_link_id'").fetchone()

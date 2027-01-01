@@ -987,7 +987,7 @@
         try {
           await profiles();
         } catch (_) { /* The connection may still be starting. */ }
-        if (accessMode === "full-computer" && !$("links").contains(document.activeElement)) {
+        if (accessMode === "full-computer") {
           try {
             await links();
           } catch (_) { /* Keep current list if a background refresh fails. */ }
@@ -1130,9 +1130,18 @@
             : "Full access";
       }
       let linksSeq = 0;
+      const linkRows = new Map();
+      function linkDetail(item) {
+        return (
+          accessSummary(item.access_mode) +
+          " · " +
+          (item.last_used ? "used " + clock(item.last_used) : "not used yet")
+        );
+      }
       async function links(restoreFocus = null) {
         if (accessMode !== "full-computer") {
           show("assistantSettings", false);
+          linkRows.clear();
           $("links").textContent = `This connection has ${accessMode} access.`;
           return;
         }
@@ -1149,32 +1158,56 @@
         }
         if (seq !== linksSeq) return;
         if (linkSettings && typeof linkSettings.self_service === "boolean") {
-          $("selfServiceAccess").checked = linkSettings.self_service;
+          if (!$("selfServiceAccess").disabled) $("selfServiceAccess").checked = linkSettings.self_service;
           show("assistantSettings", true);
         } else if (settingsUnsupported) {
           show("assistantSettings", false);
         }
-        const items = rawLinks.filter((item) => !item.local && item.name !== "This device");
-        const active = document.activeElement;
-        const focusLinkId = restoreFocus?.linkId || active?.dataset?.linkId || null;
-        const focusKind = restoreFocus?.control || active?.dataset?.linkControl || null;
-        $("links").replaceChildren();
+        // Use stable server-owned `local` identity when present; fall back to display name only for older helpers.
+        const items = rawLinks.filter((item) =>
+          typeof item.local === "boolean" ? !item.local : item.name !== "This device",
+        );
+        const container = $("links");
         if (!items.length) {
-          $("links").textContent = "None connected yet.";
+          linkRows.clear();
+          container.replaceChildren();
+          container.textContent = "None connected yet.";
           return;
         }
+        if (linkRows.size === 0) container.replaceChildren();
+        const present = new Set(items.map((item) => item.id));
+        for (const [id, entry] of linkRows) {
+          if (!present.has(id)) {
+            entry.row.remove();
+            linkRows.delete(id);
+          }
+        }
         for (const item of items) {
-          const { row, small } = rowOf(
-            item.name,
-            accessSummary(item.access_mode) +
-              " · " +
-              (item.last_used ? "used " + clock(item.last_used) : "not used yet"),
-          );
+          const existing = linkRows.get(item.id);
+          if (existing) {
+            existing.item.name = item.name;
+            existing.item.access_mode = item.access_mode;
+            existing.item.last_used = item.last_used;
+            existing.strong.textContent = item.name;
+            existing.small.textContent = linkDetail(item);
+            existing.select.setAttribute("aria-label", "Access for " + item.name);
+            existing.button.setAttribute("aria-label", "Disconnect " + item.name);
+            if (!existing.select.disabled && existing.select.value !== item.access_mode) {
+              existing.select.value = item.access_mode;
+            }
+            if (restoreFocus?.linkId === item.id) {
+              (restoreFocus.control === "disconnect" ? existing.button : existing.select).focus();
+            }
+            continue;
+          }
+          const state = { ...item };
+          const { row, small } = rowOf(state.name, linkDetail(state));
+          const strong = row.querySelector("b");
           const actions = document.createElement("div");
           actions.className = "row link-actions";
           const select = document.createElement("select");
-          select.setAttribute("aria-label", "Access for " + item.name);
-          select.dataset.linkId = item.id;
+          select.setAttribute("aria-label", "Access for " + state.name);
+          select.dataset.linkId = state.id;
           select.dataset.linkControl = "access";
           for (const [value, label] of ACCESS_MODES) {
             const option = document.createElement("option");
@@ -1182,62 +1215,62 @@
             option.textContent = label;
             select.append(option);
           }
-          select.value = item.access_mode;
+          select.value = state.access_mode;
           select.onchange = () =>
             run(async () => {
-              const previous = item.access_mode;
+              const previous = state.access_mode;
               const chosen = select.value;
               const hadFocus = document.activeElement === select;
               select.disabled = true;
               let updated;
               try {
-                updated = await call("links.update", { link_id: item.id, access_mode: chosen });
+                updated = await call("links.update", { link_id: state.id, access_mode: chosen });
               } catch (e) {
                 select.value = previous;
                 select.disabled = false;
-                if (hadFocus) select.focus();
+                if (hadFocus && (document.activeElement === document.body || !document.activeElement)) select.focus();
                 throw e;
               }
-              item.access_mode = updated.access_mode || chosen;
-              small.textContent =
-                accessSummary(item.access_mode) +
-                " · " +
-                (updated.last_used ? "used " + clock(updated.last_used) : item.last_used ? "used " + clock(item.last_used) : "not used yet");
+              state.access_mode = updated.access_mode || chosen;
+              if (updated.last_used) state.last_used = updated.last_used;
+              small.textContent = linkDetail(state);
               select.disabled = false;
-              if (hadFocus) select.focus();
+              const shouldRefocus = hadFocus && (document.activeElement === document.body || !document.activeElement);
+              if (shouldRefocus) select.focus();
               note(
                 "assistantsNote",
-                item.name + " updated to " + accessSummary(item.access_mode).toLowerCase() + ".",
+                state.name + " updated to " + accessSummary(state.access_mode).toLowerCase() + ".",
               );
               try {
-                await links(hadFocus ? { linkId: item.id, control: "access" } : null);
+                await links(shouldRefocus ? { linkId: state.id, control: "access" } : null);
               } catch (_) {
                 note(
                   "assistantsNote",
-                  item.name + " updated to " + accessSummary(item.access_mode).toLowerCase() + ", but the list could not be refreshed.",
+                  state.name + " updated to " + accessSummary(state.access_mode).toLowerCase() + ", but the list could not be refreshed.",
                 );
               }
             }, "assistantsNote");
           const button = document.createElement("button");
           button.textContent = "Disconnect";
-          button.setAttribute("aria-label", "Disconnect " + item.name);
-          button.dataset.linkId = item.id;
+          button.setAttribute("aria-label", "Disconnect " + state.name);
+          button.dataset.linkId = state.id;
           button.dataset.linkControl = "disconnect";
           button.onclick = () =>
             run(
               () =>
                 withButton(button, async () => {
-                  await call("links.revoke", { link_id: item.id });
+                  await call("links.revoke", { link_id: state.id });
                   await links();
-                  note("assistantsNote", item.name + " disconnected.");
+                  note("assistantsNote", state.name + " disconnected.");
                 }),
               "assistantsNote",
             );
           actions.append(select, button);
           row.append(actions);
-          $("links").append(row);
-          if (focusLinkId === item.id) {
-            (focusKind === "disconnect" ? button : select).focus();
+          linkRows.set(state.id, { row, strong, small, select, button, item: state });
+          container.append(row);
+          if (restoreFocus?.linkId === state.id) {
+            (restoreFocus.control === "disconnect" ? button : select).focus();
           }
         }
       }
@@ -1376,6 +1409,7 @@
         run(async () => {
           const checkbox = $("selfServiceAccess");
           const wanted = checkbox.checked;
+          const hadFocus = document.activeElement === checkbox;
           checkbox.disabled = true;
           try {
             const updated = await call("links.settings", { self_service: wanted });
@@ -1391,6 +1425,9 @@
             throw e;
           } finally {
             checkbox.disabled = false;
+            if (hadFocus && (document.activeElement === document.body || !document.activeElement)) {
+              checkbox.focus();
+            }
           }
         }, "assistantsNote");
       $("assistantDialog").onclose = () => {

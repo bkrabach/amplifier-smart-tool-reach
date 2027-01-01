@@ -30,24 +30,29 @@ real operation from the actual calling host without repeated setup rituals.
   guarantee.
 - Pairing fixes the initial permitted mode; a new caller cannot raise it during
   pairing. Existing trusted links migrate as full-computer. An existing
-  assistant link's access mode or display name may be updated in place (without
-  re-pairing or rotating credentials) from the dashboard, any full-computer
-  link, or local `connect --access-mode`, taking effect immediately on
-  subsequent calls. Repeat local `connect` without `--access-mode` preserves the
-  existing link's live access mode. This device's own management link is tracked
-  by stable server identity (`local: true`), cannot be modified or revoked
-  through assistant link administration, and retains full-computer authority
-  across restarts. Link management mutations (`links.create`, `links.update`,
+  assistant link's access mode may be updated in place (without re-pairing or
+  rotating credentials) from the dashboard, any full-computer link (`links.update`
+  or `links update`), or local `connect --access-mode`, taking effect immediately
+  on subsequent calls; `links.update` / `links update --name` also renames an
+  existing assistant link in place. Repeat local `connect` without `--access-mode`
+  preserves the existing link's live access mode (older helpers without
+  `link-management` fall back to replacing the link when `--access-mode` changes).
+  This device's own management link is tracked by stable server identity
+  (`local: true`), cannot be modified or revoked through assistant link
+  administration, and retains full-computer authority across restarts; `"This device"`
+  is reserved across all pairing, enrollment, and rename paths. New link
+  credentials are issued only through dedicated private enrollment (`connect`,
+  `POST /links`, `links create --output-file`, or pairing), never returned by
+  ordinary `/call` or MCP tool outputs. Link management mutations (`links.update`,
   `links.settings`, `links.revoke`) are refused inside `operations.batch` so
-  credentials are never persisted in operation receipts and access policy does
-  not mutate mid-batch. Any full-computer caller (including the dashboard) may
-  enable or disable device-wide assistant self-service (`links.settings`, off by
-  default), which allows any connected assistant to switch its own access mode
-  (including to full-computer) and rename itself in place. Device names/identities
-  and normal pairings survive updates, restarts and a power loss. A helper whose
-  saved state was damaged still starts: it makes its own local link again and
-  says so when it had to replace its TLS identity. Replaced identity does not
-  silently inherit a link.
+  access policy does not mutate mid-batch. Any full-computer caller (including the
+  dashboard) may enable or disable device-wide assistant self-service
+  (`links.settings`, off by default), which allows any connected assistant to
+  switch its own access mode (including to full-computer) and rename itself in
+  place. Device names/identities and normal pairings survive updates, restarts and
+  a power loss. A helper whose saved state was damaged still starts: it makes its
+  own local link again and says so when it had to replace its TLS identity.
+  Replaced identity does not silently inherit a link.
 - Applications inspect and quietly reuse the authenticated local installation
   through public setup operations. Reuse does not replace its identity, listeners,
   browser registration or grants. A separately revocable integration link preserves
