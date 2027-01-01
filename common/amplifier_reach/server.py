@@ -346,8 +346,17 @@ def local_connection(engine, url, fingerprint):
         local = json.loads(path.read_text())
     except (OSError, ValueError):
         local = None  # A power loss can leave this file empty. That must not keep the helper from starting.
-    if not isinstance(local, dict) or not local.get("token") or not engine.store.authenticate(local["token"]):
-        local = engine.store.pair(engine.store.new_pairing_code(), "This device")
+    link_id = engine.store.authenticate(local["token"]) if isinstance(local, dict) and local.get("token") else None
+    if not link_id:
+        local = engine.store.create_local_link()
+        link_id = local["link_id"]
+    else:
+        # Ensure this device's management link retains full-computer authority across restarts.
+        if engine.store.link_mode(link_id) != "full-computer":
+            engine.store.update_link(link_id, mode="full-computer", protect_local=False)
+        local["link_id"] = link_id
+        local["access_mode"] = "full-computer"
+        engine.store.set_local_link_id(link_id)
     local.update(url=url, fingerprint=fingerprint)
     write_durable(path, json.dumps(local))
     return local

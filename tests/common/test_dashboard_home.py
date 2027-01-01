@@ -122,7 +122,7 @@ async def test_connected_links_show_on_the_first_screen_with_when_each_was_last_
         await expect(rows.filter(has_text="Observer")).to_contain_text("Observe only · not used yet")
         await expect(rows.filter(has_text="Observer")).not_to_contain_text("Full access")
         # This computer's own connection, which the page uses, is not listed among the assistants.
-        engine.store.create_link("This device", mode="full-computer")
+        engine.store.create_local_link()
         await page.reload()
         await expect(rows.filter(has_text="Claude Desktop")).to_have_count(1)
         await expect(rows.filter(has_text="This device")).to_have_count(0)

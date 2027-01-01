@@ -222,8 +222,23 @@ METHODS = {
         "Delete an ended job's record and output. Ended jobs are otherwise kept for seven days",
         {"job": "job ID from process.start"},
     ),
-    "links.list": ("List linked callers without secrets, each with when it was last used (last_used, null when not yet used)", {}),
-    "links.revoke": ("Revoke a caller including existing connections", {"link_id": "ID from links.list"}),
+    "links.list": ("List linked callers without secrets, each with local (true for this device's own management link) and last_used (null when not yet used)", {}),
+    "links.self": ("Inspect the calling link's own identity, name, access_mode, timestamps and whether assistant self-service is enabled on this device", {}),
+    "links.update": (
+        "Update an assistant link's access_mode and/or name in place without replacing its credential; refused inside operations.batch and cannot modify this device's own management link. Full-computer callers may update any assistant link. When assistant self-service is off: browser-only callers may rename themselves or narrow to observe-only, while observe-only callers cannot mutate links. When assistant self-service is on: any connected assistant may change its own access_mode (including to full-computer) and name",
+        {
+            "link_id": "optional ID from links.list or links.self; omit to update the calling link",
+            "access_mode": "optional observe-only, browser-only or full-computer",
+            "name": "optional new display name (string; 'This device' is reserved)",
+        },
+    ),
+    "links.settings": (
+        "Read or update device-wide link management settings (requires full-computer access; refused inside operations.batch)",
+        {
+            "self_service": "optional true or false: allow any connected assistant to change its own access mode (including to full-computer) and name in place",
+        },
+    ),
+    "links.revoke": ("Revoke an assistant link including existing connections; refuses revoking this device's own management link and is refused inside operations.batch", {"link_id": "ID from links.list"}),
 }
 
 
@@ -315,6 +330,7 @@ def assistant_guide(*, name, access_mode, program, connection_file, device, wind
               + (" process.start runs a long program in the background; process.run waits for a short one." if full else ""),
           ]),
         *([] if full or observer else ["   - This connection is browser only: desktop, file and program operations are refused."]),
+        "   - Self-service: call links.self to inspect your link and whether assistant self-service is enabled; call links.update (without link_id) to adjust your own access mode or name when allowed.",
         "   - The complete reference: " + (subprocess.list2cmdline if windows else shlex.join)([*program, "--help"]),
         "",
         f"4. Then tell the person, in one sentence, that you are connected to Amplifier Reach on {device}.",
@@ -345,7 +361,8 @@ def skill(capability=None):
 
 
 CAPABILITIES = {
-    "connect": "Connect an assistant, on this computer or with --to on another one. Give it its own named link, which the person can see and disconnect, start the helper quietly if it is not running, and print what the assistant needs to begin: the exact command for this installation, how to register it as an MCP server or call it from a shell, and how to work. --name is the assistant's own name, as the person should see it (required). --access-mode is full-computer (default), browser-only or observe-only. Running it again for the same name reuses its link. --json prints the same facts as JSON, with the guide under guide; the credential itself is only ever written to a private file. --prompt prints the short message a person can hand to any assistant so that it runs this command itself. To use another computer, run it where the assistant is with what that computer's Connect an assistant message gives: --to with one or more addresses (the first that answers is used), --code with its one-use code and --fingerprint with its certificate fingerprint; --access-mode may narrow what the code allows, the name gains \"on <this computer>\", and no helper needs to run here. Example: amplifier-reach connect --name \"Codex CLI\".",
+    "connect": "Connect an assistant, on this computer or with --to on another one. Give it its own named link, which the person can see and disconnect, start the helper quietly if it is not running, and print what the assistant needs to begin: the exact command for this installation, how to register it as an MCP server or call it from a shell, and how to work. --name is the assistant's own name, as the person should see it (required). --access-mode is observe-only, browser-only or full-computer (default full-computer for a new local link; when omitted for an existing local link, preserves its current mode; when specified for an existing local link, updates its mode in place without replacing its credential). Use `links update --name` to rename a link. --json prints the same facts as JSON, with the guide under guide; the credential itself is only ever written to a private file. --prompt prints the short message a person can hand to any assistant so that it runs this command itself. To use another computer, run it where the assistant is with what that computer's Connect an assistant message gives: --to with one or more addresses (the first that answers is used), --code with its one-use code and --fingerprint with its certificate fingerprint; --access-mode may narrow what the code allows, the name gains \"on <this computer>\", and no helper needs to run here. Example: amplifier-reach connect --name \"Codex CLI\".",
+    "links": "Inspect, create, update or revoke assistant links and device link settings without re-pairing. Subcommands: self (inspect this caller's own link and self-service status), list (list all links without secrets), update (--link-id ID to target another assistant when full-computer, or omit --link-id to target this caller's own link; --access-mode observe-only|browser-only|full-computer, --name NAME; updates in place without replacing credentials), create (--name NAME --output-file PRIVATE [--access-mode browser-only|observe-only|full-computer]; writes credential exclusively to a 0600 file and prints only identity), revoke (--link-id ID), settings (read or set --self-service / --no-self-service to allow connected assistants to change their own access). Example: amplifier-reach links update --link-id LINK_ID --access-mode full-computer.",
     "connections": "List saved caller device names, identities and access modes without credentials or network requests. Example: amplifier-reach connections. This does not select another device or assert readiness.",
     "readiness": "Authenticate and inspect the selected helper, capabilities and connected profiles without input or permission prompts. Example: amplifier-reach --device laptop readiness. Returns status, ready, device, capabilities, profiles, issues and target_verified=false; a connection check is not an observed application result.",
     "diagnose": "Report in one place which program this is, what else on PATH answers to its name, and what it reaches. No arguments; global --device, --local, --connection-file and --state-dir select the connection. Example: amplifier-reach diagnose. Returns status (ok or attention), ready, caller {version, command, state_dir}, commands (every amplifier-reach and legacy reach on PATH with path, version and first_on_path), installation (the local helper as installation inspect sees it), autostart (the sign-in entry as installation autostart reports it), helper, boot, desktop and route as wait reports them, and findings. Each finding has code, severity (problem or note), message and a repair that leaves pairings and settings in place: stale_command or newer_command for a program of another version on PATH, two_state_folders, not_linked, unreachable, version_mismatch between caller and helper, other_autostart (a note: sign-in starts a helper with another program or state folder), and native readiness issues. Asking each program on PATH for its version runs it with --version; nothing else is started, changed or sent to a desktop. Exits nonzero when a finding is a problem.",

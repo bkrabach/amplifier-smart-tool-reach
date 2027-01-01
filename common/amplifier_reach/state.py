@@ -13,10 +13,22 @@ from pathlib import Path
 from amplifier_reach.errors import AmplifierReachError
 
 ACCESS_MODES = {"observe-only", "browser-only", "full-computer"}
+ACCESS_MODE_ORDER = {"observe-only": 0, "browser-only": 1, "full-computer": 2}
+
+
+def validate_link_name(name, *, allow_reserved=False):
+    if not isinstance(name, str):
+        raise AmplifierReachError("invalid_request", "name must be a non-empty string.")
+    cleaned = " ".join(name.split())[:120]
+    if not cleaned:
+        raise AmplifierReachError("invalid_request", "Give a non-empty name for the link.")
+    if not allow_reserved and cleaned.lower() == "this device":
+        raise AmplifierReachError("invalid_request", '"This device" is reserved for this computer\'s own link.')
+    return cleaned
 
 
 def access_mode(value):
-    if value not in ACCESS_MODES:
+    if not isinstance(value, str) or value not in ACCESS_MODES:
         raise AmplifierReachError(
             "invalid_access_mode", "Choose observe-only, browser-only or full-computer access."
         )
@@ -269,14 +281,22 @@ class Store:
             )
         return code
 
-    def _new_link(self, db, name, mode):
+    def _new_link(self, db, name, mode, *, allow_reserved=False):
+        cleaned = validate_link_name(name, allow_reserved=allow_reserved)
         token = secrets.token_urlsafe(32)
         link_id = secrets.token_hex(8)
         db.execute(
             "INSERT INTO links VALUES (?,?,?,?,?)",
-            (link_id, str(name)[:120], digest(token), time.time(), access_mode(mode)),
+            (link_id, cleaned, digest(token), time.time(), access_mode(mode)),
         )
         return {"link_id": link_id, "token": token, "device_id": self.get("device_id"), "access_mode": mode}
+
+    def create_local_link(self):
+        """Create this device's own management link with full-computer authority."""
+        with self.connect() as db:
+            link = self._new_link(db, "This device", "full-computer", allow_reserved=True)
+        self.set_local_link_id(link["link_id"])
+        return link
 
     def create_link(self, name, *, mode="browser-only"):
         """Trusted setup delegation; callers must already hold full-computer authority."""
@@ -323,9 +343,92 @@ class Store:
             rows = db.execute("SELECT id,token_hash FROM links").fetchall()
         return next((r["id"] for r in rows if secrets.compare_digest(r["token_hash"], digest(token))), None)
 
+    def local_link_id(self):
+        value = self.get("local_link_id")
+        return value if isinstance(value, str) and value else None
+
+    def set_local_link_id(self, link_id):
+        if not isinstance(link_id, str) or not link_id:
+            raise AmplifierReachError("invalid_request", "local_link_id must be a non-empty string.")
+        self.set("local_link_id", link_id)
+        return link_id
+
     def links(self):
+        local_id = self.local_link_id()
         with self.connect() as db:
-            return [dict(r) for r in db.execute("SELECT id,name,created,access_mode FROM links")]
+            return [
+                {**dict(r), "local": r["id"] == local_id}
+                for r in db.execute("SELECT id,name,created,access_mode FROM links")
+            ]
+
+    def get_link(self, link_id):
+        local_id = self.local_link_id()
+        with self.connect() as db:
+            row = db.execute("SELECT id,name,created,access_mode FROM links WHERE id=?", (link_id,)).fetchone()
+        if not row:
+            raise AmplifierReachError("not_found", "No link with that ID exists on this device.")
+        return {**dict(row), "local": row["id"] == local_id}
+
+    def update_link(
+        self,
+        link_id,
+        *,
+        mode=None,
+        name=None,
+        enforce_self_policy=False,
+        protect_local=True,
+    ):
+        """Update an existing link's access mode and/or name without replacing its token."""
+        if not isinstance(link_id, str) or not link_id:
+            raise AmplifierReachError("invalid_request", "Specify link_id as a non-empty string.")
+        if mode is None and name is None:
+            raise AmplifierReachError("invalid_request", "Specify access_mode or name to update.")
+        validated_mode = access_mode(mode) if mode is not None else None
+        cleaned_name = validate_link_name(name) if name is not None else None
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            local_row = db.execute("SELECT value FROM settings WHERE key='local_link_id'").fetchone()
+            local_id = json.loads(local_row[0]) if local_row else None
+            if protect_local and local_id and link_id == local_id:
+                raise AmplifierReachError(
+                    "access_denied",
+                    "This device's own management link cannot be modified.",
+                    details={"effect": "none"},
+                )
+            row = db.execute("SELECT id,name,created,access_mode FROM links WHERE id=?", (link_id,)).fetchone()
+            if not row:
+                raise AmplifierReachError("not_found", "No link with that ID exists on this device.")
+            current_mode = access_mode(row["access_mode"])
+            if enforce_self_policy:
+                ss_row = db.execute("SELECT value FROM settings WHERE key='agent_self_service'").fetchone()
+                self_service = bool(json.loads(ss_row[0])) if ss_row else False
+                if not self_service:
+                    if current_mode == "observe-only":
+                        raise AmplifierReachError(
+                            "access_denied",
+                            "This connection has observe-only access and assistant self-service is off. Enable assistant self-service in the Amplifier Reach dashboard or update this link's access mode there.",
+                            details={"effect": "none"},
+                        )
+                    if validated_mode is not None and ACCESS_MODE_ORDER[validated_mode] > ACCESS_MODE_ORDER[current_mode]:
+                        raise AmplifierReachError(
+                            "access_denied",
+                            f"This connection has {current_mode} access and cannot raise its own access mode while assistant self-service is off. Enable assistant self-service in the Amplifier Reach dashboard or update this link's access mode there.",
+                            details={"effect": "none"},
+                        )
+            next_mode = validated_mode if validated_mode is not None else current_mode
+            next_name = cleaned_name if cleaned_name is not None else row["name"]
+            db.execute("UPDATE links SET access_mode=?, name=? WHERE id=?", (next_mode, next_name, link_id))
+            updated = db.execute("SELECT id,name,created,access_mode FROM links WHERE id=?", (link_id,)).fetchone()
+        return {**dict(updated), "local": updated["id"] == local_id}
+
+    def self_service_access(self):
+        return bool(self.get("agent_self_service", False))
+
+    def set_self_service_access(self, enabled):
+        if type(enabled) is not bool:
+            raise AmplifierReachError("invalid_request", "self_service must be true or false.")
+        self.set("agent_self_service", enabled)
+        return enabled
 
     def revoke(self, link_id):
         with self.connect() as db:

@@ -18,7 +18,7 @@ from amplifier_reach import __version__, jobs
 from amplifier_reach.errors import AmplifierReachError, incomplete_result
 from amplifier_reach.native_input import INPUT_PROTOCOL_FEATURES
 from amplifier_reach.native_input import input_requirements as _input_requirements
-from amplifier_reach.state import Store, digest
+from amplifier_reach.state import ACCESS_MODE_ORDER, Store, digest
 from amplifier_reach.state import access_mode as validate_access_mode
 
 READ_ACTIONS = {"clipboard.read", "query", "evaluate", "eval", "read", "text", "screenshot", "get_zoom"}
@@ -29,6 +29,7 @@ OBSERVE_ONLY_METHODS = frozenset({
     "system.connection",
     "control.status",
     "operations.get",
+    "links.self",
     "desktop.displays",
     "desktop.targets",
     "desktop.foreground",
@@ -316,7 +317,8 @@ NOT_WORK = frozenset({
     "update.status", "update.check", "update.settings", "update.install",
     "control.status", "control.stop", "control.resume", "control.activity",
     "operations.get", "process.status", "process.output", "process.list",
-    "links.list", "links.revoke", "browser.profiles", "environment.list",
+    "links.list", "links.self", "links.update", "links.settings", "links.revoke",
+    "browser.profiles", "environment.list",
 })
 
 
@@ -534,10 +536,37 @@ class Engine:
         self._check_control(scopes, snapshot)
         return snapshot
 
-    @staticmethod
-    def _authorize(method, params, mode):
+    def _authorize(self, method, params, mode):
         validate_access_mode(mode)
         if mode == "full-computer":
+            return
+        if method == "links.update":
+            caller = self._caller.get()
+            caller_id = caller.get("id") if isinstance(caller, dict) else None
+            requested_id = params.get("link_id") if isinstance(params, dict) else None
+            if not caller_id or (requested_id is not None and requested_id != caller_id):
+                raise AmplifierReachError(
+                    "access_denied",
+                    "Updating another link requires full-computer access.",
+                    details={"effect": "none"},
+                )
+            new_mode = params.get("access_mode") if isinstance(params, dict) else None
+            if new_mode is not None:
+                validate_access_mode(new_mode)
+            if self.store.self_service_access():
+                return
+            if mode == "observe-only":
+                raise AmplifierReachError(
+                    "access_denied",
+                    "This connection has observe-only access and assistant self-service is off. Enable assistant self-service in the Amplifier Reach dashboard or update this link's access mode there.",
+                    details={"effect": "none"},
+                )
+            if new_mode is not None and ACCESS_MODE_ORDER[new_mode] > ACCESS_MODE_ORDER[mode]:
+                raise AmplifierReachError(
+                    "access_denied",
+                    "This connection has browser-only access and cannot raise its own access mode while assistant self-service is off. Enable assistant self-service in the Amplifier Reach dashboard or update this link's access mode there.",
+                    details={"effect": "none"},
+                )
             return
         if mode == "observe-only":
             if method not in OBSERVE_ONLY_METHODS:
@@ -561,6 +590,7 @@ class Engine:
             "control.begin",
             "operations.get",
             "operations.batch",
+            "links.self",
         }
         if not allowed or (
             method in {"control.wait_ready", "control.begin"} and params.get("route") != "browser"
@@ -1019,6 +1049,7 @@ class Engine:
                         "observe-only-mode",
                         "sensitive-redaction",
                         "host-diagnostics",
+                        "link-management",
                         *capture_features,
                     ],
                 },
@@ -1250,8 +1281,48 @@ class Engine:
             return await self._job(method, params)
         if method == "links.list":
             return [{**link, "last_used": self._link_seen.get(link["id"])} for link in self.store.links()]
+        if method == "links.self":
+            caller = self._caller.get()
+            self_service = self.store.self_service_access()
+            if isinstance(caller, dict) and caller.get("id"):
+                item = self.store.get_link(caller["id"])
+                return {**item, "last_used": self._link_seen.get(item["id"]), "self_service": self_service}
+            return {
+                "id": None,
+                "name": "Direct engine",
+                "created": None,
+                "access_mode": access_mode,
+                "last_used": None,
+                "self_service": self_service,
+            }
+        if method == "links.update":
+            caller = self._caller.get()
+            link_id = params.get("link_id") or (caller["id"] if isinstance(caller, dict) else None)
+            if not isinstance(link_id, str) or not link_id:
+                raise AmplifierReachError("invalid_request", "Specify link_id to update.")
+            updated = self.store.update_link(
+                link_id,
+                mode=params.get("access_mode"),
+                name=params.get("name"),
+                enforce_self_policy=(access_mode != "full-computer"),
+            )
+            return {**updated, "last_used": self._link_seen.get(updated["id"])}
+        if method == "links.settings":
+            if "self_service" in params and params["self_service"] is not None:
+                self.store.set_self_service_access(params["self_service"])
+            return {"self_service": self.store.self_service_access()}
         if method == "links.revoke":
-            return self.store.revoke(params["link_id"])
+            link_id = params.get("link_id")
+            if not isinstance(link_id, str) or not link_id:
+                raise AmplifierReachError("invalid_request", "Specify link_id to revoke.")
+            local_id = self.store.local_link_id()
+            if local_id and link_id == local_id:
+                raise AmplifierReachError(
+                    "access_denied",
+                    "This device's own management link cannot be revoked.",
+                    details={"effect": "none"},
+                )
+            return self.store.revoke(link_id)
         if method == "browser.profiles":
             return self.browsers().extension.profiles(force_discovery=bool(params.get("refresh")))
         if method == "desktop.displays":
@@ -1883,6 +1954,12 @@ class Engine:
             ):
                 raise AmplifierReachError(
                     "invalid_request", "Each step needs a method and params; nested batches are unsupported."
+                )
+            if step["method"] in {"links.update", "links.settings", "links.revoke"}:
+                raise AmplifierReachError(
+                    "invalid_request",
+                    "Link management mutations must be called directly, not inside operations.batch.",
+                    details={"effect": "none"},
                 )
             self._authorize(step["method"], step.get("params", {}), mode)
         # Include every affected target before executing the first step.

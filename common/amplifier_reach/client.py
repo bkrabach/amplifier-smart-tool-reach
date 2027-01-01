@@ -80,21 +80,26 @@ class AmplifierReach:
         self.token = token or config.get("token")
         self.fingerprint = fingerprint or config.get("fingerprint")
         self.device_id = device_id or config.get("device_id")
+        self.link_id = config.get("link_id")
         self.target_port = target_port if target_port is not None else config.get("target_port")
         self.access_mode = config.get("access_mode", "full-computer")
+        self._connection_file = None
         self.timeout = 180
 
     @classmethod
     def from_connection_file(cls, path, *, state_dir=None):
         """Read the public enrollment result without adopting its helper state."""
         try:
-            value = json.loads(Path(path).expanduser().read_text())
+            resolved = Path(path).expanduser()
+            value = json.loads(resolved.read_text())
             if not isinstance(value, dict) or any(not isinstance(value.get(key), str) or not value[key] for key in ("url", "token", "device_id")):
                 raise ValueError("Incomplete connection")
             client = cls(value["url"], token=value["token"], device_id=value["device_id"],
                          fingerprint=value.get("fingerprint"), state_dir=state_dir,
                          target_port=value.get("target_port"))
+            client.link_id = value.get("link_id")
             client.access_mode = value.get("access_mode", "full-computer")
+            client._connection_file = resolved
             return client
         except (OSError, ValueError, TypeError):
             raise AmplifierReachError("invalid_connection", "Select the private connection file returned by installation link; preserve an unreadable file for repair.") from None
@@ -192,7 +197,7 @@ class AmplifierReach:
         if require_native:
             missing = native.get("permission_setup", {}).get("missing", [])
             if info.get("access_mode") != "full-computer":
-                issues.append({"code": "access_denied", "message": "This connection is browser-only."})
+                issues.append({"code": "access_denied", "message": f"This connection has {info.get('access_mode')} access."})
             else:
                 known_ready = native.get("ready") is True
                 if native.get("platform") == "macos":
@@ -371,6 +376,92 @@ class AmplifierReach:
             "fingerprint": self.fingerprint,
             **({"target_port": self.target_port} if self.target_port is not None else {}),
         }
+
+    def create_link_file(self, name, output_file, *, access_mode="browser-only"):
+        """Create a separately revocable link and save its credential exclusively to a private file.
+
+        Refuses overwriting an existing file. If writing fails after the server created the link,
+        raises AmplifierReachError with details={'link_id': ..., 'effect': 'partial'} so the caller
+        can inspect or revoke the created link rather than blindly retrying.
+        """
+        path = Path(output_file).expanduser()
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raise AmplifierReachError(
+                "file_exists",
+                f"Output file already exists: {path}. Choose a new path or remove the existing file first.",
+                details={"effect": "none"},
+            ) from None
+        except FileNotFoundError:
+            raise AmplifierReachError(
+                "invalid_path",
+                f"Parent directory does not exist for output file: {path.parent}. Create it first.",
+                details={"effect": "none"},
+            ) from None
+        connection = None
+        try:
+            connection = self.enroll(name, access_mode=access_mode)
+            with os.fdopen(descriptor, "w") as output:
+                descriptor = None
+                json.dump(connection, output)
+                output.flush()
+                os.fsync(output.fileno())
+        except BaseException as error:
+            if descriptor is not None:
+                os.close(descriptor)
+            path.unlink(missing_ok=True)
+            if connection is not None and isinstance(error, OSError):
+                raise AmplifierReachError(
+                    "credential_write_failed",
+                    f"Link {connection['link_id']} was created on the device, but writing {path} failed: {error}. Revoke {connection['link_id']} before retrying.",
+                    details={"link_id": connection["link_id"], "effect": "partial"},
+                ) from error
+            raise
+        return {
+            "status": "linked",
+            "device_id": connection["device_id"],
+            "link_id": connection["link_id"],
+            "access_mode": connection["access_mode"],
+            "connection_file": str(path),
+        }
+
+    def _sync_saved_access_mode(self, link_id, new_mode):
+        if not link_id or not new_mode:
+            return
+        if self.link_id == link_id:
+            self.access_mode = new_mode
+        try:
+            if self._connection_file and self._connection_file.is_file():
+                saved = json.loads(self._connection_file.read_text())
+                if isinstance(saved, dict) and saved.get("link_id") == link_id and saved.get("access_mode") != new_mode:
+                    saved["access_mode"] = new_mode
+                    write_durable(self._connection_file, json.dumps(saved))
+        except (OSError, ValueError, TypeError):
+            pass  # Server state is authoritative; local metadata sync is best-effort.
+
+    def links_self(self):
+        """Inspect this caller's own link identity, access mode and device self-service setting."""
+        return self.call("links.self")
+
+    def update_link(self, link_id=None, *, access_mode=None, name=None):
+        """Update a link's access mode and/or name in place without replacing its credential."""
+        params = {}
+        if link_id is not None:
+            params["link_id"] = link_id
+        if access_mode is not None:
+            params["access_mode"] = access_mode
+        if name is not None:
+            params["name"] = name
+        updated = self.call("links.update", params)
+        if isinstance(updated, dict):
+            self._sync_saved_access_mode(updated.get("id"), updated.get("access_mode"))
+        return updated
+
+    def link_settings(self, *, self_service=None):
+        """Read or update device link settings (such as allowing connected assistants to change their own access)."""
+        params = {} if self_service is None else {"self_service": self_service}
+        return self.call("links.settings", params)
 
     async def acall(self, method, params=None, *, request_id=None, timeout=None):
         return await asyncio.to_thread(self.call, method, params, request_id=request_id, timeout=timeout)
