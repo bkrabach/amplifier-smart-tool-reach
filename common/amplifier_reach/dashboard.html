@@ -579,7 +579,7 @@
         <div id="assistantSettings" class="row options hidden">
           <label>
             <input type="checkbox" id="selfServiceAccess" />
-            Allow connected assistants to change their own access
+            Allow connected assistants to change their own access (including full computer use)
           </label>
         </div>
         <p id="assistantsNote" class="note hidden" role="status"></p>
@@ -987,6 +987,11 @@
         try {
           await profiles();
         } catch (_) { /* The connection may still be starting. */ }
+        if (accessMode === "full-computer" && !$("links").contains(document.activeElement)) {
+          try {
+            await links();
+          } catch (_) { /* Keep current list if a background refresh fails. */ }
+        }
       }
       function rowOf(name, detail) {
         const row = document.createElement("div"), what = document.createElement("span"),
@@ -1124,31 +1129,42 @@
             ? "Browser only"
             : "Full access";
       }
-      async function links() {
+      let linksSeq = 0;
+      async function links(restoreFocus = null) {
         if (accessMode !== "full-computer") {
           show("assistantSettings", false);
           $("links").textContent = `This connection has ${accessMode} access.`;
           return;
         }
+        const seq = ++linksSeq;
         // This computer's own connection, which this page uses, is not an assistant and is not listed.
-        const [rawLinks, linkSettings] = await Promise.all([
-          call("links.list"),
-          call("links.settings").catch(() => null),
-        ]);
+        const rawLinks = await call("links.list");
+        let linkSettings = null;
+        let settingsUnsupported = false;
+        try {
+          linkSettings = await call("links.settings");
+        } catch (e) {
+          if (e.code === "unknown_method") settingsUnsupported = true;
+          else note("assistantsNote", e.message, true);
+        }
+        if (seq !== linksSeq) return;
         if (linkSettings && typeof linkSettings.self_service === "boolean") {
           $("selfServiceAccess").checked = linkSettings.self_service;
           show("assistantSettings", true);
-        } else {
+        } else if (settingsUnsupported) {
           show("assistantSettings", false);
         }
-        const items = rawLinks.filter((item) => item.name !== "This device");
+        const items = rawLinks.filter((item) => !item.local && item.name !== "This device");
+        const active = document.activeElement;
+        const focusLinkId = restoreFocus?.linkId || active?.dataset?.linkId || null;
+        const focusKind = restoreFocus?.control || active?.dataset?.linkControl || null;
         $("links").replaceChildren();
         if (!items.length) {
           $("links").textContent = "None connected yet.";
           return;
         }
         for (const item of items) {
-          const { row } = rowOf(
+          const { row, small } = rowOf(
             item.name,
             accessSummary(item.access_mode) +
               " · " +
@@ -1158,6 +1174,8 @@
           actions.className = "row link-actions";
           const select = document.createElement("select");
           select.setAttribute("aria-label", "Access for " + item.name);
+          select.dataset.linkId = item.id;
+          select.dataset.linkControl = "access";
           for (const [value, label] of ACCESS_MODES) {
             const option = document.createElement("option");
             option.value = value;
@@ -1169,24 +1187,42 @@
             run(async () => {
               const previous = item.access_mode;
               const chosen = select.value;
+              const hadFocus = document.activeElement === select;
               select.disabled = true;
+              let updated;
               try {
-                await call("links.update", { link_id: item.id, access_mode: chosen });
-                await links();
-                note(
-                  "assistantsNote",
-                  item.name + " updated to " + accessSummary(chosen).toLowerCase() + ".",
-                );
+                updated = await call("links.update", { link_id: item.id, access_mode: chosen });
               } catch (e) {
                 select.value = previous;
-                throw e;
-              } finally {
                 select.disabled = false;
+                if (hadFocus) select.focus();
+                throw e;
+              }
+              item.access_mode = updated.access_mode || chosen;
+              small.textContent =
+                accessSummary(item.access_mode) +
+                " · " +
+                (updated.last_used ? "used " + clock(updated.last_used) : item.last_used ? "used " + clock(item.last_used) : "not used yet");
+              select.disabled = false;
+              if (hadFocus) select.focus();
+              note(
+                "assistantsNote",
+                item.name + " updated to " + accessSummary(item.access_mode).toLowerCase() + ".",
+              );
+              try {
+                await links(hadFocus ? { linkId: item.id, control: "access" } : null);
+              } catch (_) {
+                note(
+                  "assistantsNote",
+                  item.name + " updated to " + accessSummary(item.access_mode).toLowerCase() + ", but the list could not be refreshed.",
+                );
               }
             }, "assistantsNote");
           const button = document.createElement("button");
           button.textContent = "Disconnect";
           button.setAttribute("aria-label", "Disconnect " + item.name);
+          button.dataset.linkId = item.id;
+          button.dataset.linkControl = "disconnect";
           button.onclick = () =>
             run(
               () =>
@@ -1200,6 +1236,9 @@
           actions.append(select, button);
           row.append(actions);
           $("links").append(row);
+          if (focusLinkId === item.id) {
+            (focusKind === "disconnect" ? button : select).focus();
+          }
         }
       }
       async function init() {
@@ -1344,8 +1383,8 @@
             note(
               "assistantsNote",
               checkbox.checked
-                ? "Connected assistants can now change their own access mode and name."
-                : "Connected assistants can no longer raise their own access mode.",
+                ? "Connected assistants can now change their own access mode (including full computer use) and name."
+                : "Connected assistants cannot raise their own access over the API. Local assistants can still use connect.",
             );
           } catch (e) {
             checkbox.checked = !wanted;

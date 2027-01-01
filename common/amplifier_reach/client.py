@@ -378,6 +378,49 @@ class AmplifierReach:
             **({"target_port": self.target_port} if self.target_port is not None else {}),
         }
 
+    def create_link_file(self, name, output_file, *, access_mode="browser-only"):
+        """Create a separately revocable link and save its credential exclusively to a private file.
+
+        Refuses overwriting an existing file. If writing fails after the server created the link,
+        raises AmplifierReachError with details={'link_id': ..., 'effect': 'partial'} so the caller
+        can inspect or revoke the created link rather than blindly retrying.
+        """
+        path = Path(output_file).expanduser()
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raise AmplifierReachError(
+                "file_exists",
+                f"Output file already exists: {path}. Choose a new path or remove the existing file first.",
+                details={"effect": "none"},
+            ) from None
+        connection = None
+        try:
+            connection = self.enroll(name, access_mode=access_mode)
+            with os.fdopen(descriptor, "w") as output:
+                descriptor = None
+                json.dump(connection, output)
+                output.flush()
+                os.fsync(output.fileno())
+        except BaseException as error:
+            if descriptor is not None:
+                os.close(descriptor)
+            path.unlink(missing_ok=True)
+            if connection is not None and isinstance(error, OSError):
+                raise AmplifierReachError(
+                    "credential_write_failed",
+                    f"Link {connection['link_id']} was created on the device, but writing {path} failed: {error}. Revoke {connection['link_id']} before retrying.",
+                    details={"link_id": connection["link_id"], "effect": "partial"},
+                ) from error
+            raise
+        return {
+            "status": "linked",
+            "device_id": connection["device_id"],
+            "link_id": connection["link_id"],
+            "access_mode": connection["access_mode"],
+            "connection_file": str(path),
+        }
+
     def _sync_saved_access_mode(self, link_id, new_mode):
         if not link_id or not new_mode:
             return
@@ -389,14 +432,6 @@ class AmplifierReach:
                 if isinstance(saved, dict) and saved.get("link_id") == link_id and saved.get("access_mode") != new_mode:
                     saved["access_mode"] = new_mode
                     write_durable(self._connection_file, json.dumps(saved))
-            elif self._device_name:
-                path = self.state_dir / "connections.json"
-                if path.is_file():
-                    config = json.loads(path.read_text())
-                    entry = config.get(self._device_name) if isinstance(config, dict) else None
-                    if isinstance(entry, dict) and entry.get("link_id") == link_id and entry.get("access_mode") != new_mode:
-                        entry["access_mode"] = new_mode
-                        write_durable(path, json.dumps(config, indent=2))
         except (OSError, ValueError, TypeError):
             pass  # Server state is authoritative; local metadata sync is best-effort.
 

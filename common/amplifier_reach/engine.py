@@ -1296,10 +1296,15 @@ class Engine:
                 "self_service": self_service,
             }
         if method == "links.create":
-            name = " ".join(str(params.get("name") or "").split())[:120]
+            raw_name = params.get("name")
+            if not isinstance(raw_name, str):
+                raise AmplifierReachError("invalid_request", "name must be a non-empty string.")
+            name = " ".join(raw_name.split())[:120]
             if not name:
                 raise AmplifierReachError("invalid_request", "Give a non-empty name for the new link.")
-            mode = params.get("access_mode", "full-computer")
+            if name.lower() == "this device":
+                raise AmplifierReachError("invalid_request", '"This device" is reserved for this computer\'s own link.')
+            mode = params.get("access_mode", "browser-only")
             created = self.store.create_link(name, mode=mode)
             return {**created, "name": name}
         if method == "links.update":
@@ -1311,6 +1316,7 @@ class Engine:
                 link_id,
                 mode=params.get("access_mode"),
                 name=params.get("name"),
+                enforce_self_policy=(access_mode != "full-computer"),
             )
             return {**updated, "last_used": self._link_seen.get(updated["id"])}
         if method == "links.settings":
@@ -1318,7 +1324,17 @@ class Engine:
                 self.store.set_self_service_access(params["self_service"])
             return {"self_service": self.store.self_service_access()}
         if method == "links.revoke":
-            return self.store.revoke(params["link_id"])
+            link_id = params.get("link_id")
+            if not isinstance(link_id, str) or not link_id:
+                raise AmplifierReachError("invalid_request", "Specify link_id to revoke.")
+            local_id = self.store.local_link_id()
+            if local_id and link_id == local_id:
+                raise AmplifierReachError(
+                    "access_denied",
+                    "This device's own management link cannot be revoked.",
+                    details={"effect": "none"},
+                )
+            return self.store.revoke(link_id)
         if method == "browser.profiles":
             return self.browsers().extension.profiles(force_discovery=bool(params.get("refresh")))
         if method == "desktop.displays":
@@ -1950,6 +1966,12 @@ class Engine:
             ):
                 raise AmplifierReachError(
                     "invalid_request", "Each step needs a method and params; nested batches are unsupported."
+                )
+            if step["method"] in {"links.create", "links.update", "links.settings", "links.revoke"}:
+                raise AmplifierReachError(
+                    "invalid_request",
+                    "Link management mutations must be called directly, not inside operations.batch.",
+                    details={"effect": "none"},
                 )
             self._authorize(step["method"], step.get("params", {}), mode)
         # Include every affected target before executing the first step.

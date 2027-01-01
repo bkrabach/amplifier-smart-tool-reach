@@ -14,27 +14,40 @@ real operation from the actual calling host without repeated setup rituals.
   verified device identity. A tunnel encrypts its segment, not every caller.
 - Each connection is **observe-only**, **browser-only** or **full-computer**.
   Observe-only permits desktop/browser discovery and observation plus status
-  reads, never input, file/process APIs, pairing escalation or link administration.
+  reads and `links.self`, never input, file/process APIs, pairing escalation or
+  other-link administration. It refuses all mutations unless device-wide
+  assistant self-service (`links.settings`) is explicitly enabled, in which case
+  it may update its own link via `links.update`.
   It applies built-in sensitive-app/host filtering and private-tab refusal.
   Explicit observation denylists apply in all modes; full-computer/browser-only
   do not gain new built-in refusals. Existing connection and CLI defaults stay
-  unchanged. Full includes browser,
-  native desktop, files and programs. Browser-only exposes browser operations and
-  cannot escalate through native fallback, general process/file APIs or link
-  administration. It is an API scope, not an OS sandbox or harmless-web guarantee.
+  unchanged. Full includes browser, native desktop, files, programs and link
+  administration. Browser-only exposes browser operations, `links.self`, and
+  renaming or narrowing its own link; it cannot escalate through native fallback,
+  general process/file APIs, pairing, or other-link administration, and cannot
+  raise its own access mode unless device-wide assistant self-service is
+  explicitly enabled. It is an API scope, not an OS sandbox or harmless-web
+  guarantee.
 - Pairing fixes the initial permitted mode; a new caller cannot raise it during
-  pairing. Existing trusted links migrate as full-computer. An existing link's
-  access mode or display name may be updated in place (without re-pairing or
-  rotating credentials) from the dashboard, a full-computer link, or local
-  `connect` re-registration, taking effect immediately on subsequent calls. Any
-  connected caller may inspect its own link (`links.self`); narrowing its own
-  access or renaming itself (from browser-only/full-computer) is permitted, and
-  when the device owner enables assistant self-service (`links.settings` or the
-  dashboard toggle), any connected caller may also switch its own access mode
-  in place. Device names/identities and normal pairings
-  survive updates, restarts and a power loss. A helper whose saved state was
-  damaged still starts: it makes its own local link again and says so when it had
-  to replace its TLS identity. Replaced identity does not silently inherit a link.
+  pairing. Existing trusted links migrate as full-computer. An existing
+  assistant link's access mode or display name may be updated in place (without
+  re-pairing or rotating credentials) from the dashboard, any full-computer
+  link, or local `connect --access-mode`, taking effect immediately on
+  subsequent calls. Repeat local `connect` without `--access-mode` preserves the
+  existing link's live access mode. This device's own management link is tracked
+  by stable server identity (`local: true`), cannot be modified or revoked
+  through assistant link administration, and retains full-computer authority
+  across restarts. Link management mutations (`links.create`, `links.update`,
+  `links.settings`, `links.revoke`) are refused inside `operations.batch` so
+  credentials are never persisted in operation receipts and access policy does
+  not mutate mid-batch. Any full-computer caller (including the dashboard) may
+  enable or disable device-wide assistant self-service (`links.settings`, off by
+  default), which allows any connected assistant to switch its own access mode
+  (including to full-computer) and rename itself in place. Device names/identities
+  and normal pairings survive updates, restarts and a power loss. A helper whose
+  saved state was damaged still starts: it makes its own local link again and
+  says so when it had to replace its TLS identity. Replaced identity does not
+  silently inherit a link.
 - Applications inspect and quietly reuse the authenticated local installation
   through public setup operations. Reuse does not replace its identity, listeners,
   browser registration or grants. A separately revocable integration link preserves
@@ -74,6 +87,9 @@ A hosted internet relay remains optional future work.
 **Check:** fresh pairing and actual caller operation; reconnect/update; a power
 cut seconds after the helper's first start; a restart that happened and a restart
 request that did not take effect; the helper back after a restart and sign-in with
-the same identity and link; wrong
-identity and revoked token; browser-only rejection of every native escape; TLS and
-authentication through a loopback tunnel; actionable setup failure and recovery.
+the same identity and link; wrong identity and revoked token; in-place access
+mode upgrades and downgrades taking immediate effect without rotating credentials;
+local management link protection; batch refusal of link mutations; opt-in
+assistant self-service on and off across HTTP/MCP; browser-only rejection of every
+native escape; TLS and authentication through a loopback tunnel; actionable setup
+failure and recovery.

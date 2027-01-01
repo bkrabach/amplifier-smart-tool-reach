@@ -105,42 +105,16 @@ def _run_links_command(client, args):
             raise AmplifierReachError("invalid_options", "Pass --access-mode and/or --name to update a link.")
         return client.update_link(args.link_id, access_mode=args.access_mode, name=args.name)
     if args.action == "revoke":
-        if not args.link_id:
-            raise AmplifierReachError("invalid_options", "Pass --link-id to revoke a link.")
         return client.call("links.revoke", {"link_id": args.link_id})
     if args.action == "settings":
         setting = True if args.self_service else False if args.no_self_service else None
         return client.link_settings(self_service=setting)
     if args.action == "create":
-        if not args.name:
-            raise AmplifierReachError("invalid_options", "Pass --name for the new link.")
-        if not args.output_file:
-            raise AmplifierReachError("invalid_options", "Use --output-file for the private connection credential.")
-        descriptor = os.open(args.output_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(descriptor, "w") as output:
-                created = client.call(
-                    "links.create",
-                    {"name": args.name, "access_mode": args.access_mode or "full-computer"},
-                )
-                saved = {
-                    **created,
-                    "url": client.url,
-                    "fingerprint": client.fingerprint,
-                    **({"target_port": client.target_port} if client.target_port is not None else {}),
-                }
-                json.dump(saved, output)
-        except BaseException:
-            args.output_file.unlink(missing_ok=True)
-            raise
-        return {
-            "status": "linked",
-            "link_id": created["link_id"],
-            "name": created["name"],
-            "device_id": created["device_id"],
-            "access_mode": created["access_mode"],
-            "connection_file": str(args.output_file),
-        }
+        return client.create_link_file(
+            args.name,
+            args.output_file,
+            access_mode=args.access_mode or "browser-only",
+        )
     raise AmplifierReachError("invalid_options", f"Unknown links action {args.action!r}.")
 
 
@@ -212,12 +186,21 @@ def main(argv=None):
     manage = command_parser("manage")
     manage.add_argument("--section", default="workspace", choices=["workspace", "profiles", "access", "connections", "settings"])
     links_cmd = command_parser("links", help=CAPABILITIES["links"].split(".")[0])
-    links_cmd.add_argument("action", choices=["list", "self", "update", "create", "revoke", "settings"])
-    links_cmd.add_argument("--link-id")
-    links_cmd.add_argument("--name")
-    links_cmd.add_argument("--access-mode", choices=["observe-only", "browser-only", "full-computer"])
-    links_cmd.add_argument("--output-file", type=Path)
-    self_service_group = links_cmd.add_mutually_exclusive_group()
+    links_sub = links_cmd.add_subparsers(dest="action", required=True)
+    links_sub.add_parser("list", help="List all assistant links without secrets")
+    links_sub.add_parser("self", help="Inspect this connection's own link and self-service status")
+    links_update = links_sub.add_parser("update", help="Update a link's access mode and/or name in place")
+    links_update.add_argument("--link-id")
+    links_update.add_argument("--name")
+    links_update.add_argument("--access-mode", choices=["observe-only", "browser-only", "full-computer"])
+    links_create = links_sub.add_parser("create", help="Create a new link and save its credential privately")
+    links_create.add_argument("--name", required=True)
+    links_create.add_argument("--access-mode", choices=["observe-only", "browser-only", "full-computer"], default="browser-only")
+    links_create.add_argument("--output-file", type=Path, required=True)
+    links_revoke = links_sub.add_parser("revoke", help="Revoke an assistant link")
+    links_revoke.add_argument("--link-id", required=True)
+    links_settings = links_sub.add_parser("settings", help="Read or update device assistant self-service setting")
+    self_service_group = links_settings.add_mutually_exclusive_group()
     self_service_group.add_argument("--self-service", action="store_true")
     self_service_group.add_argument("--no-self-service", action="store_true")
     installation = command_parser("installation")
@@ -309,7 +292,7 @@ def main(argv=None):
                 result = connect_remote(args.name, args.to, args.code, fingerprint=args.fingerprint,
                                         state_dir=args.state_dir, access_mode=args.access_mode)
             else:
-                result = connect(args.name, state_dir=args.state_dir, access_mode=args.access_mode or "full-computer")
+                result = connect(args.name, state_dir=args.state_dir, access_mode=args.access_mode)
             if not args.json:
                 # This command's reader is an assistant or a person, so it prints prose. --json is for programs.
                 print(result["prompt" if args.prompt else "guide"])
@@ -338,16 +321,10 @@ def main(argv=None):
             else:
                 if not args.output_file:
                     raise AmplifierReachError("invalid_options", "Use --output-file for the private integration credential.")
-                # Refuse replacement before creating a new separately revocable link.
-                descriptor = os.open(args.output_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                try:
-                    with os.fdopen(descriptor, "w") as output:
-                        connection = local_client(args.state_dir).enroll(args.name, access_mode=args.access_mode)
-                        json.dump(connection, output)
-                except BaseException:
-                    args.output_file.unlink(missing_ok=True)
-                    raise
-                result = {"status": "linked", **{key: connection[key] for key in ("device_id", "link_id", "access_mode")}}
+                linked = local_client(args.state_dir).create_link_file(
+                    args.name, args.output_file, access_mode=args.access_mode
+                )
+                result = {key: linked[key] for key in ("status", "device_id", "link_id", "access_mode")}
         elif args.command == "diagnose":
             from amplifier_reach.installation import diagnose, local_client
 

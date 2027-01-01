@@ -503,16 +503,17 @@ def connect_remote(name, addresses, code, *, fingerprint=None, state_dir=None, a
     }
 
 
-def connect(name, *, state_dir=None, access_mode="full-computer", executable=None, timeout=30):
+def connect(name, *, state_dir=None, access_mode=None, executable=None, timeout=30):
     """Give one assistant on this computer its own named link and the guide to use it; start the helper if needed.
 
     The link is separately revocable and its credential is written only to a private file in this installation's
-    state. Asking again for the same name reuses that link.
+    state. Asking again for the same name reuses that link; omitting access_mode preserves its current mode
+    (or defaults to full-computer for a new link), while passing an explicit access_mode updates it in place.
     """
     from amplifier_reach.catalog import assistant_guide
 
     name = _assistant_name(name)
-    if access_mode not in {"observe-only", "browser-only", "full-computer"}:
+    if access_mode not in {None, "observe-only", "browser-only", "full-computer"}:
         raise AmplifierReachError("invalid_request", "Use --access-mode observe-only, browser-only or full-computer.")
     root = Path(state_dir or state_directory()).expanduser().resolve()
     observed = ensure_running(root, executable=executable, timeout=timeout)
@@ -522,6 +523,7 @@ def connect(name, *, state_dir=None, access_mode="full-computer", executable=Non
                                   error.get("message") or "Open Amplifier Reach on this computer, then connect again.")
     client = local_client(root)
     info = client.call("system.info")
+    features = set((info.get("protocol") or {}).get("features") or [])
     path = root / "assistants" / ((re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "assistant") + ".json")
     path.parent.mkdir(mode=0o700, exist_ok=True)
     try:
@@ -534,28 +536,36 @@ def connect(name, *, state_dir=None, access_mode="full-computer", executable=Non
     reused = bool(live_link and saved.get("device_id") == info["device_id"])
     updated = False
     if reused:
-        if live_link["access_mode"] != access_mode:
-            client.call("links.update", {"link_id": saved["link_id"], "access_mode": access_mode})
-            updated = True
+        target_mode = live_link["access_mode"] if access_mode is None else access_mode
+        if live_link["access_mode"] != target_mode:
+            if "link-management" in features:
+                client.call("links.update", {"link_id": saved["link_id"], "access_mode": target_mode})
+                updated = True
+            else:
+                # Older helper without links.update: replace the link to apply the requested scope.
+                client.call("links.revoke", {"link_id": saved["link_id"]})
+                saved = client.enroll(name, access_mode=target_mode)
+                reused = False
     else:
-        saved = client.enroll(name, access_mode=access_mode)
+        target_mode = access_mode or "full-computer"
+        saved = client.enroll(name, access_mode=target_mode)
     if (
         not reused
         or updated
-        or saved.get("access_mode") != access_mode
+        or saved.get("access_mode") != target_mode
         or saved.get("url") != client.url
         or saved.get("fingerprint") != client.fingerprint
     ):
-        saved = {**saved, "access_mode": access_mode, "url": client.url, "fingerprint": client.fingerprint}
+        saved = {**saved, "access_mode": target_mode, "url": client.url, "fingerprint": client.fingerprint}
         write_durable(path, json.dumps(saved))
     program = this_command()
     command = [*program, "--connection-file", str(path)]
     return {
-        "status": "connected", "name": name, "access_mode": access_mode, "device": info.get("hostname"),
+        "status": "connected", "name": name, "access_mode": target_mode, "device": info.get("hostname"),
         "link_id": saved["link_id"], "reused": reused, "updated": updated, "started": bool(observed.get("started")),
         "connection_file": str(path), "command": command,
         "mcp": {"command": command[0], "args": [*command[1:], "mcp"]},
-        "guide": assistant_guide(name=name, access_mode=access_mode, program=program, connection_file=path,
+        "guide": assistant_guide(name=name, access_mode=target_mode, program=program, connection_file=path,
                                  device=info.get("hostname") or "this computer", windows=os.name == "nt"),
     }
 
