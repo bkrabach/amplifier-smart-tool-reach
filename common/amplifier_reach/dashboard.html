@@ -260,6 +260,20 @@
         font-size: 13px;
         color: var(--muted);
       }
+      .link-actions {
+        flex-wrap: nowrap;
+        gap: 8px;
+        flex: none;
+      }
+      .link-actions select {
+        padding: 6px 10px;
+        font-size: 13px;
+      }
+      #assistantSettings {
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px solid var(--line);
+      }
       .setting {
         flex-wrap: wrap;
         border-top: 0;
@@ -486,6 +500,9 @@
         .section-head {
           flex-wrap: wrap;
         }
+        .link-row {
+          flex-wrap: wrap;
+        }
         #login {
           margin: 24px auto;
         }
@@ -559,6 +576,12 @@
           <button id="connectAssistant" class="primary">Connect an assistant</button>
         </div>
         <div id="links"></div>
+        <div id="assistantSettings" class="row options hidden">
+          <label>
+            <input type="checkbox" id="selfServiceAccess" />
+            Allow connected assistants to change their own access
+          </label>
+        </div>
         <p id="assistantsNote" class="note hidden" role="status"></p>
       </section>
       <section id="edge" class="card">
@@ -1089,19 +1112,78 @@
         const info = await call("system.info");
         if (loadedVersion && info.version !== loadedVersion) location.reload();
       }
+      const ACCESS_MODES = [
+        ["full-computer", "Full computer"],
+        ["browser-only", "Browser only"],
+        ["observe-only", "Observe only"],
+      ];
+      function accessSummary(mode) {
+        return mode === "observe-only"
+          ? "Observe only"
+          : mode === "browser-only"
+            ? "Browser only"
+            : "Full access";
+      }
       async function links() {
-        if (accessMode !== "full-computer") { $("links").textContent = `This connection has ${accessMode} access.`; return; }
+        if (accessMode !== "full-computer") {
+          show("assistantSettings", false);
+          $("links").textContent = `This connection has ${accessMode} access.`;
+          return;
+        }
         // This computer's own connection, which this page uses, is not an assistant and is not listed.
-        const items = (await call("links.list")).filter((item) => item.name !== "This device");
+        const [rawLinks, linkSettings] = await Promise.all([
+          call("links.list"),
+          call("links.settings").catch(() => null),
+        ]);
+        if (linkSettings && typeof linkSettings.self_service === "boolean") {
+          $("selfServiceAccess").checked = linkSettings.self_service;
+          show("assistantSettings", true);
+        } else {
+          show("assistantSettings", false);
+        }
+        const items = rawLinks.filter((item) => item.name !== "This device");
         $("links").replaceChildren();
         if (!items.length) {
           $("links").textContent = "None connected yet.";
           return;
         }
         for (const item of items) {
-          const { row } = rowOf(item.name, (item.access_mode === "observe-only" ? "Observe only"
-            : item.access_mode === "browser-only" ? "Browser only" : "Full access")
-            + " · " + (item.last_used ? "used " + clock(item.last_used) : "not used yet"));
+          const { row } = rowOf(
+            item.name,
+            accessSummary(item.access_mode) +
+              " · " +
+              (item.last_used ? "used " + clock(item.last_used) : "not used yet"),
+          );
+          const actions = document.createElement("div");
+          actions.className = "row link-actions";
+          const select = document.createElement("select");
+          select.setAttribute("aria-label", "Access for " + item.name);
+          for (const [value, label] of ACCESS_MODES) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            select.append(option);
+          }
+          select.value = item.access_mode;
+          select.onchange = () =>
+            run(async () => {
+              const previous = item.access_mode;
+              const chosen = select.value;
+              select.disabled = true;
+              try {
+                await call("links.update", { link_id: item.id, access_mode: chosen });
+                await links();
+                note(
+                  "assistantsNote",
+                  item.name + " updated to " + accessSummary(chosen).toLowerCase() + ".",
+                );
+              } catch (e) {
+                select.value = previous;
+                throw e;
+              } finally {
+                select.disabled = false;
+              }
+            }, "assistantsNote");
           const button = document.createElement("button");
           button.textContent = "Disconnect";
           button.setAttribute("aria-label", "Disconnect " + item.name);
@@ -1115,7 +1197,8 @@
                 }),
               "assistantsNote",
             );
-          row.append(button);
+          actions.append(select, button);
+          row.append(actions);
           $("links").append(row);
         }
       }
@@ -1250,6 +1333,27 @@
         $(id).onchange = () => run(assistantMessage, "assistantNote");
       $("copyAssistantPrompt").onclick = () => run(copyPrompt, "assistantNote");
       $("closeAssistantDialog").onclick = () => $("assistantDialog").close();
+      $("selfServiceAccess").onchange = () =>
+        run(async () => {
+          const checkbox = $("selfServiceAccess");
+          const wanted = checkbox.checked;
+          checkbox.disabled = true;
+          try {
+            const updated = await call("links.settings", { self_service: wanted });
+            checkbox.checked = !!updated.self_service;
+            note(
+              "assistantsNote",
+              checkbox.checked
+                ? "Connected assistants can now change their own access mode and name."
+                : "Connected assistants can no longer raise their own access mode.",
+            );
+          } catch (e) {
+            checkbox.checked = !wanted;
+            throw e;
+          } finally {
+            checkbox.disabled = false;
+          }
+        }, "assistantsNote");
       $("assistantDialog").onclose = () => {
         clearInterval(expiryTimer);
         expiryTimer = null;

@@ -91,20 +91,26 @@ def test_connect_gives_the_assistant_its_own_named_link_and_a_guide_it_can_follo
         context.__exit__(None, None, None)
 
 
-def test_connecting_again_reuses_the_link_and_a_new_scope_or_a_disconnect_makes_a_fresh_one(tmp_path):
+def test_connecting_again_reuses_the_link_and_a_new_scope_updates_in_place_while_disconnect_makes_a_fresh_one(tmp_path):
     context, engine, _, _ = running(tmp_path)
     try:
         first = connect("Claude Desktop", state_dir=tmp_path)
         again = connect("claude desktop", state_dir=tmp_path)
-        assert again["link_id"] == first["link_id"] and again["reused"] and not first["reused"]
+        assert again["link_id"] == first["link_id"] and again["reused"] and not again["updated"] and not first["reused"]
         assert [link["name"] for link in engine.store.links()].count("Claude Desktop") == 1
         narrow = connect("Claude Desktop", state_dir=tmp_path, access_mode="browser-only")
         modes = {link["id"]: link["access_mode"] for link in engine.store.links()}
-        assert first["link_id"] not in modes and modes[narrow["link_id"]] == "browser-only"
+        assert narrow["link_id"] == first["link_id"] and narrow["reused"] and narrow["updated"]
+        assert modes[narrow["link_id"]] == "browser-only"
+        assert json.loads((tmp_path / "assistants" / "claude-desktop.json").read_text())["access_mode"] == "browser-only"
         assert "desktop.targets" not in narrow["guide"] and "browser only" in narrow["guide"]
-        engine.store.revoke(narrow["link_id"])
+        # Re-expanding back to full-computer also updates in place without breaking the existing credential.
+        expanded = connect("Claude Desktop", state_dir=tmp_path, access_mode="full-computer")
+        assert expanded["link_id"] == first["link_id"] and expanded["reused"] and expanded["updated"]
+        assert engine.store.link_mode(first["link_id"]) == "full-computer"
+        engine.store.revoke(expanded["link_id"])
         fresh = connect("Claude Desktop", state_dir=tmp_path, access_mode="browser-only")
-        assert fresh["link_id"] != narrow["link_id"] and not fresh["reused"]
+        assert fresh["link_id"] != expanded["link_id"] and not fresh["reused"]
         assert "token" not in json.dumps({key: value for key, value in fresh.items() if key != "guide"})
     finally:
         context.__exit__(None, None, None)

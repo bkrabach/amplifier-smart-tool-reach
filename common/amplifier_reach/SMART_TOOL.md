@@ -70,10 +70,16 @@ Open **Amplifier Reach** or run `amplifier-reach serve --open --remote` on the
 target. `amplifier-reach open` reopens its existing local dashboard. A local caller
 uses private saved credentials automatically. Remote callers pair once using the
 helper's code and verified TLS identity. Select **Observe only**, **Browser only**,
-or **Full computer use** when issuing the code: `observe-only` allows read-only
+or **Full computer use** when issuing the code, or change any connected assistant's
+access mode in place later from the dashboard, `amplifier-reach links update`, or
+`links.update` (without disconnecting or re-pairing). Connected assistants can
+inspect their own link with `links.self` and, when assistant self-service is
+enabled (`links.settings` or the dashboard toggle), switch their own access mode
+and name directly; local assistants can also re-run `amplifier-reach connect`
+to update their link in place. `observe-only` allows read-only
 discovery and observation (`desktop.displays`, `desktop.targets`, `desktop.foreground`,
-`desktop.observe`, `browser.profiles`, `browser.targets`, `browser.observe`, and
-status reads) and refuses every mutation; `full-computer` includes apps, files and
+`desktop.observe`, `browser.profiles`, `browser.targets`, `browser.observe`,
+`links.self`, and status reads) and refuses every mutation; `full-computer` includes apps, files and
 programs. Existing defaults are unchanged. Built-in app/host sensitive-target
 filtering and private-tab refusal apply automatically only to `observe-only`;
 explicit `denylist` filtering applies in every mode. App names match exactly

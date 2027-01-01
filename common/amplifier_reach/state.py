@@ -13,6 +13,7 @@ from pathlib import Path
 from amplifier_reach.errors import AmplifierReachError
 
 ACCESS_MODES = {"observe-only", "browser-only", "full-computer"}
+ACCESS_MODE_ORDER = {"observe-only": 0, "browser-only": 1, "full-computer": 2}
 
 
 def access_mode(value):
@@ -326,6 +327,43 @@ class Store:
     def links(self):
         with self.connect() as db:
             return [dict(r) for r in db.execute("SELECT id,name,created,access_mode FROM links")]
+
+    def get_link(self, link_id):
+        with self.connect() as db:
+            row = db.execute("SELECT id,name,created,access_mode FROM links WHERE id=?", (link_id,)).fetchone()
+        if not row:
+            raise AmplifierReachError("not_found", "No link with that ID exists on this device.")
+        return dict(row)
+
+    def update_link(self, link_id, *, mode=None, name=None):
+        """Update an existing link's access mode and/or name without replacing its token."""
+        if mode is None and name is None:
+            raise AmplifierReachError("invalid_request", "Specify access_mode or name to update.")
+        validated_mode = access_mode(mode) if mode is not None else None
+        cleaned_name = None
+        if name is not None:
+            cleaned_name = " ".join(str(name).split())[:120]
+            if not cleaned_name:
+                raise AmplifierReachError("invalid_request", "Give a non-empty name for the link.")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT id,name,created,access_mode FROM links WHERE id=?", (link_id,)).fetchone()
+            if not row:
+                raise AmplifierReachError("not_found", "No link with that ID exists on this device.")
+            next_mode = validated_mode if validated_mode is not None else row["access_mode"]
+            next_name = cleaned_name if cleaned_name is not None else row["name"]
+            db.execute("UPDATE links SET access_mode=?, name=? WHERE id=?", (next_mode, next_name, link_id))
+            updated = db.execute("SELECT id,name,created,access_mode FROM links WHERE id=?", (link_id,)).fetchone()
+        return dict(updated)
+
+    def self_service_access(self):
+        return bool(self.get("agent_self_service", False))
+
+    def set_self_service_access(self, enabled):
+        if type(enabled) is not bool:
+            raise AmplifierReachError("invalid_request", "self_service must be true or false.")
+        self.set("agent_self_service", enabled)
+        return enabled
 
     def revoke(self, link_id):
         with self.connect() as db:

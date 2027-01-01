@@ -30,10 +30,15 @@ reads them from standard input:
 echo '{"url": "https://example.com"}' | amplifier-reach call browser.open --params -
 ```
 
-Select **Browser only** or **Full computer use** when creating the code. A caller
-can request a narrower mode, never a broader one. Browser only exposes browser
+Select **Observe only**, **Browser only** or **Full computer use** when creating the code. A caller
+can request a narrower mode during pairing, never a broader one. Browser only exposes browser
 capabilities; full computer use includes native input, files and programs. Browser
 only is not an OS sandbox: logged-in websites retain their own power and access.
+You can change any connected assistant's access mode in place from the **Assistants**
+card in the web dashboard, via `amplifier-reach links update`, or via the `links.update`
+method without disconnecting or re-pairing. Connected assistants can inspect their own
+link with `links.self`, and when **Allow connected assistants to change their own access**
+(`links.settings`) is enabled, they can self-serve their own access mode and name in place.
 Removing a link rejects its subsequent requests, including existing connections.
 
 All network requests, including loopback and HTTP MCP, require credentials.

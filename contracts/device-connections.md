@@ -22,8 +22,16 @@ real operation from the actual calling host without repeated setup rituals.
   native desktop, files and programs. Browser-only exposes browser operations and
   cannot escalate through native fallback, general process/file APIs or link
   administration. It is an API scope, not an OS sandbox or harmless-web guarantee.
-- Pairing fixes the permitted mode; a new caller cannot raise it. Existing trusted
-  links migrate as full-computer. Device names/identities and normal pairings
+- Pairing fixes the initial permitted mode; a new caller cannot raise it during
+  pairing. Existing trusted links migrate as full-computer. An existing link's
+  access mode or display name may be updated in place (without re-pairing or
+  rotating credentials) from the dashboard, a full-computer link, or local
+  `connect` re-registration, taking effect immediately on subsequent calls. Any
+  connected caller may inspect its own link (`links.self`); narrowing its own
+  access or renaming itself (from browser-only/full-computer) is permitted, and
+  when the device owner enables assistant self-service (`links.settings` or the
+  dashboard toggle), any connected caller may also switch its own access mode
+  in place. Device names/identities and normal pairings
   survive updates, restarts and a power loss. A helper whose saved state was
   damaged still starts: it makes its own local link again and says so when it had
   to replace its TLS identity. Replaced identity does not silently inherit a link.

@@ -95,6 +95,55 @@ def _run_diagnostics_command(args):
         return report
 
 
+def _run_links_command(client, args):
+    if args.action == "list":
+        return client.call("links.list")
+    if args.action == "self":
+        return client.links_self()
+    if args.action == "update":
+        if args.access_mode is None and args.name is None:
+            raise AmplifierReachError("invalid_options", "Pass --access-mode and/or --name to update a link.")
+        return client.update_link(args.link_id, access_mode=args.access_mode, name=args.name)
+    if args.action == "revoke":
+        if not args.link_id:
+            raise AmplifierReachError("invalid_options", "Pass --link-id to revoke a link.")
+        return client.call("links.revoke", {"link_id": args.link_id})
+    if args.action == "settings":
+        setting = True if args.self_service else False if args.no_self_service else None
+        return client.link_settings(self_service=setting)
+    if args.action == "create":
+        if not args.name:
+            raise AmplifierReachError("invalid_options", "Pass --name for the new link.")
+        if not args.output_file:
+            raise AmplifierReachError("invalid_options", "Use --output-file for the private connection credential.")
+        descriptor = os.open(args.output_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(descriptor, "w") as output:
+                created = client.call(
+                    "links.create",
+                    {"name": args.name, "access_mode": args.access_mode or "full-computer"},
+                )
+                saved = {
+                    **created,
+                    "url": client.url,
+                    "fingerprint": client.fingerprint,
+                    **({"target_port": client.target_port} if client.target_port is not None else {}),
+                }
+                json.dump(saved, output)
+        except BaseException:
+            args.output_file.unlink(missing_ok=True)
+            raise
+        return {
+            "status": "linked",
+            "link_id": created["link_id"],
+            "name": created["name"],
+            "device_id": created["device_id"],
+            "access_mode": created["access_mode"],
+            "connection_file": str(args.output_file),
+        }
+    raise AmplifierReachError("invalid_options", f"Unknown links action {args.action!r}.")
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv:
@@ -162,6 +211,15 @@ def main(argv=None):
     wait.add_argument("--require-native", action="store_true")
     manage = command_parser("manage")
     manage.add_argument("--section", default="workspace", choices=["workspace", "profiles", "access", "connections", "settings"])
+    links_cmd = command_parser("links", help=CAPABILITIES["links"].split(".")[0])
+    links_cmd.add_argument("action", choices=["list", "self", "update", "create", "revoke", "settings"])
+    links_cmd.add_argument("--link-id")
+    links_cmd.add_argument("--name")
+    links_cmd.add_argument("--access-mode", choices=["observe-only", "browser-only", "full-computer"])
+    links_cmd.add_argument("--output-file", type=Path)
+    self_service_group = links_cmd.add_mutually_exclusive_group()
+    self_service_group.add_argument("--self-service", action="store_true")
+    self_service_group.add_argument("--no-self-service", action="store_true")
     installation = command_parser("installation")
     installation.add_argument("action", choices=["inspect", "ensure", "link", "autostart"])
     switch = installation.add_mutually_exclusive_group()
@@ -347,6 +405,8 @@ def main(argv=None):
                 result = client.wait(timeout=args.timeout, since=args.since, require_native=args.require_native)
             elif args.command == "manage":
                 result = client.handoff(args.section)
+            elif args.command == "links":
+                result = _run_links_command(client, args)
             elif args.command in {"interrupt", "stop"}:
                 result = client.stop(args.scope)
             elif args.command == "resume":

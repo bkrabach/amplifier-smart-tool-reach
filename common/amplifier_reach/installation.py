@@ -529,21 +529,30 @@ def connect(name, *, state_dir=None, access_mode="full-computer", executable=Non
     except (OSError, ValueError):
         saved = None
     saved = saved if isinstance(saved, dict) and saved.get("token") and saved.get("link_id") else None
-    live = {link["id"] for link in client.call("links.list")}
-    reused = bool(saved and saved["link_id"] in live and saved.get("access_mode") == access_mode
-                  and saved.get("device_id") == info["device_id"])
-    if not reused:
-        if saved and saved["link_id"] in live:
-            client.call("links.revoke", {"link_id": saved["link_id"]})  # the same assistant, asking for another scope
+    live = {link["id"]: link for link in client.call("links.list")}
+    live_link = live.get(saved["link_id"]) if saved else None
+    reused = bool(live_link and saved.get("device_id") == info["device_id"])
+    updated = False
+    if reused:
+        if live_link["access_mode"] != access_mode:
+            client.call("links.update", {"link_id": saved["link_id"], "access_mode": access_mode})
+            updated = True
+    else:
         saved = client.enroll(name, access_mode=access_mode)
-    if not reused or saved.get("url") != client.url or saved.get("fingerprint") != client.fingerprint:
-        saved = {**saved, "url": client.url, "fingerprint": client.fingerprint}
+    if (
+        not reused
+        or updated
+        or saved.get("access_mode") != access_mode
+        or saved.get("url") != client.url
+        or saved.get("fingerprint") != client.fingerprint
+    ):
+        saved = {**saved, "access_mode": access_mode, "url": client.url, "fingerprint": client.fingerprint}
         write_durable(path, json.dumps(saved))
     program = this_command()
     command = [*program, "--connection-file", str(path)]
     return {
         "status": "connected", "name": name, "access_mode": access_mode, "device": info.get("hostname"),
-        "link_id": saved["link_id"], "reused": reused, "started": bool(observed.get("started")),
+        "link_id": saved["link_id"], "reused": reused, "updated": updated, "started": bool(observed.get("started")),
         "connection_file": str(path), "command": command,
         "mcp": {"command": command[0], "args": [*command[1:], "mcp"]},
         "guide": assistant_guide(name=name, access_mode=access_mode, program=program, connection_file=path,
